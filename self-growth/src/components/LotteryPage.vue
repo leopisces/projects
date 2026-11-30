@@ -344,7 +344,9 @@ async function syncGame(game, sinceIssue) {
 /** 这笔单子的期次列表（老数据只有 issue/day 一期） */
 function betPeriods(bet) {
   if (Array.isArray(bet.periods) && bet.periods.length) return bet.periods
-  return [{ issue: bet.issue, date: bet.day, label: '' }]
+  // 老记录没存 periods：日期优先按该期开奖日推，退不回来才用记账日
+  const draw = drawsOf(bet.game).find((d) => String(d.issue) === String(bet.issue))
+  return [{ issue: bet.issue, date: draw?.date || bet.day, label: '' }]
 }
 
 function periodResult(bet, issue) {
@@ -423,9 +425,9 @@ function ensureToday() {
   const today = dayKey()
   if (state.lottery.day !== today) {
     state.lottery.day = today
-    // 每天默认：未来 3 期 · 每期 1 注
+    // 每天默认：未来 1 期 · 每期 1 注
     state.lottery.count = 1
-    state.lottery.periods = 3
+    state.lottery.periods = 1
     // 每天自动选玩法：今天开哪个就选哪个
     if (isDrawDay.value) state.lottery.game = autoPick.value.id
     state.lottery.groups = { ssq: [], dlt: [] }

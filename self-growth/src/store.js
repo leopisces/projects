@@ -42,7 +42,7 @@ function defaultSettings() {
 
 function defaultLottery() {
   return {
-    v: 3, // 2 = 每天默认一组；3 = 默认「未来 3 期 · 每期 1 注」
+    v: 4, // 2 = 每天默认一组；3 = 默认「未来 3 期」；4 = 默认「未来 1 期 · 每期 1 注」
     day: '', // 这一批号码的生成日期（YYYY-MM-DD），换天即重出
     game: 'ssq',
     count: 1, // 每天默认只推荐一组，用户可加到 10 注
@@ -55,8 +55,8 @@ function defaultLottery() {
     selectedIndex: 0,
     // 大乐透追加投注（+1 元/注，中一/二等奖多拿 80%）—— 用户习惯「一注加倍」，默认开
     append: true,
-    // 多期投注：连买几期（1–10），每期各自一组号码 —— 默认「未来 3 期 · 每期 1 注」
-    periods: 3,
+    // 多期投注：连买几期（1–10），每期各自一组号码 —— 默认 1 期（2026-11-30 从 3 期改回 1 期）
+    periods: 1,
     // 当前正在看/分析的是第几期（0 = 本期）
     periodIndex: 0,
     // 已确认购买：{ id, day, game, issue, price, sets:[{main,extra}], confirmedAt, result }
@@ -83,15 +83,23 @@ function normalizeLottery(src) {
         shape: g.shape || null,
         score: Number(g.score) || 0,
       }))
+  // 已买记录里的注（不含 index/shape 等生成期字段，只留号码）
+  const cleanSets = (list) =>
+    (Array.isArray(list) ? list : [])
+      .map((g) => ({
+        main: (Array.isArray(g?.main) ? g.main : []).map(Number).filter(Number.isInteger),
+        extra: (Array.isArray(g?.extra) ? g.extra : []).map(Number).filter(Number.isInteger),
+      }))
+      .filter((g) => g.main.length)
   // v1（默认 5 组）升上来时，把注数与当天号码重置成「一组推荐」
   const migrated = Number(s.v) >= 2
   const vNum = Number(s.v) || 1
   return {
     ...base,
-    v: 2,
+    v: 4,
     day: String(s.day || ''),
     game: s.game === 'dlt' ? 'dlt' : 'ssq',
-    // v3 起「每期 1 注 × 未来 3 期」是默认；老数据统一重置一次
+    // v3 起「每期 1 注」是默认；老数据统一重置一次
     count: migrated && vNum >= 3 ? clampInt(s.count, 1, 10, 1) : 1,
     strategy: ['balance', 'hot', 'cold'].includes(s.strategy) ? s.strategy : 'balance',
     windowSize: [0, 30, 50, 100].includes(Number(s.windowSize)) ? Number(s.windowSize) : 100,
@@ -101,9 +109,8 @@ function normalizeLottery(src) {
     ai: migrated && s.ai && typeof s.ai === 'object' ? s.ai : null,
     selectedIndex: Math.max(0, Math.min(9, Math.round(Number(s.selectedIndex) || 0))),
     append: s.append === undefined ? true : Boolean(s.append),
-    // v3 起默认 3 期；老数据（v2 及以前没有 periods）直接给 3
-    periods:
-      vNum >= 3 ? Math.max(1, Math.min(10, Math.round(Number(s.periods) || 3))) : 3,
+    // v4 起默认 1 期；老数据（v3 及以前）统一重置成 1 期
+    periods: vNum >= 4 ? clampInt(s.periods, 1, 10, 1) : 1,
     periodIndex: Math.max(0, Math.min(9, Math.round(Number(s.periodIndex) || 0))),
     // 已买记录与开奖缓存不受 v1→v2 迁移影响，老数据也保留
     bets: (Array.isArray(s.bets) ? s.bets : [])
@@ -114,15 +121,25 @@ function normalizeLottery(src) {
         game: b?.game === 'dlt' ? 'dlt' : 'ssq',
         issue: String(b?.issue || ''),
         price: Number(b?.price) || 2,
-        sets: (Array.isArray(b?.sets) ? b.sets : [])
-          .map((g) => ({
-            main: (Array.isArray(g?.main) ? g.main : []).map(Number).filter(Number.isInteger),
-            extra: (Array.isArray(g?.extra) ? g.extra : []).map(Number).filter(Number.isInteger),
+        // 追加标记必须留住，否则重开 App 后一/二等奖不再按 80% 追加结算
+        append: Boolean(b?.append),
+        sets: cleanSets(b?.sets),
+        // 多期投注的每期号码/开奖日必须留住：丢了就退化成「一期、日期=记账日」
+        // （2026-11-30 现象：已买卡上「待开奖」左边显示的是记账日 11-30 而不是该期开奖日）
+        periods: (Array.isArray(b?.periods) ? b.periods : [])
+          .map((p) => ({
+            issue: String(p?.issue || b?.issue || ''),
+            date: String(p?.date || ''),
+            label: String(p?.label || ''),
+            sets: cleanSets(p?.sets),
           }))
-          .filter((g) => g.main.length),
+          .filter((p) => p.issue),
         confirmedAt: Number(b?.confirmedAt) || 0,
         ai: b?.ai && typeof b.ai === 'object' ? b.ai : null,
         result: b?.result && typeof b.result === 'object' ? b.result : null,
+        // 每期结算结果按 issue 存（多期票）
+        results: b?.results && typeof b.results === 'object' ? b.results : {},
+        done: Boolean(b?.done),
       }))
       .filter((b) => b.sets.length),
     drawCache: {

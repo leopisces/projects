@@ -114,6 +114,7 @@ AGP 8.13 用 35.0.0 也能过，不必强装 36）。本机 adb 不在 PATH：`/
 - 负向行为扣分（体系明确「只标记不扣分」）。
 - 雷达图按绝对值缩放导致空数据全塌成一点（用 `dimMax` 且最小 0.04 兜底）。
 - 改完 `entries` 字段结构却复用旧 `STORAGE_KEY` 且不加 `normalize()` 兜底 → 老数据 NaN。
+- `normalizeLottery()` 重建 bets 时漏字段（2026-11-30 踩过）：只保留 `id/day/game/issue/price/sets/confirmedAt/ai/result` 会把 App 自己写的 `periods`/`append`/`results`/`done` 全丢掉，现象是「已买」卡里「待开奖」左边显示记账日（`11-30`）而不是该期开奖日、多期票退化成单期、追加标记消失。新增 bet 字段必须同步加进 `normalizeLottery()` 的映射（注：`src/lottery.js` 的 `drawRevision` 式响应式刷新同理，别只改写入端）。
 - 在 APK 里留 `/llm-proxy` 相对路径（无反代必失败，必须绝对地址 + CapacitorHttp）。
 - 让 AI 既改号码又写解读（必然对不上）：界面上的 AI 只解读选中注，取号由统计模型负责。
 - 改 `registerDraws()` 却不 bump `drawRevision`（页面会静默停在旧统计上，2026-11-30 踩过）。
