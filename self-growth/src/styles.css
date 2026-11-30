@@ -2801,3 +2801,70 @@ body::after {
 .lot-pool-note > span {
   flex: 1;
 }
+
+/* 追加开关（像素拨杆） */
+.lot-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border: var(--px) solid var(--line);
+  background: var(--bg-inset);
+  color: var(--text-mute);
+  font-size: 12px;
+  box-shadow: var(--shadow);
+}
+
+.lot-switch i {
+  width: 26px;
+  height: 12px;
+  background: var(--line-dim);
+  position: relative;
+  display: block;
+}
+
+.lot-switch i::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 12px;
+  height: 12px;
+  background: var(--text-mute);
+}
+
+.lot-switch.on {
+  color: var(--yellow);
+  border-color: var(--yellow);
+}
+
+.lot-switch.on i {
+  background: rgba(255, 210, 74, 0.25);
+}
+
+.lot-switch.on i::after {
+  left: 14px;
+  background: var(--yellow);
+}
+
+/* 确认卡里的金额明细 */
+.lot-confirm-cost {
+  margin-top: 6px;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.lot-confirm-cost b {
+  color: var(--yellow);
+  font-weight: 400;
+}
+
+.lot-confirm-cost .dim1 {
+  color: var(--text-mute);
+  font-size: 11px;
+}
+
+.lot-confirm-hint {
+  margin-top: 3px;
+  color: var(--text-mute);
+}

@@ -108,6 +108,16 @@ const maxShare = computed(() =>
 )
 // 推荐注只从「份额前 N」里抽（见 lottery.js candidatePool），页面把这个口径写出来
 const poolSize = computed(() => candidatePool(gameCfg.value, model.value.main.length))
+// 单价：基本 2 元；大乐透开追加就是 3 元（用户习惯「一注加倍」）
+const unitPrice = computed(
+  () => gameCfg.value.price + (gameCfg.value.append && state.lottery.append ? gameCfg.value.append.price : 0),
+)
+const totalCost = computed(() => groups.value.length * unitPrice.value)
+
+function toggleAppend() {
+  if (!gameCfg.value.append) return
+  state.lottery.append = !state.lottery.append
+}
 const notes = computed(() => localNotes(stats.value, model.value, groups.value, gameId.value))
 const drawInfo = computed(() => nextDrawInfo(gameId.value))
 const autoPick = computed(() => pickGameForDay())
@@ -152,7 +162,9 @@ function payoutText(bet) {
   const sum = summarizeTickets(bet.result?.items)
   if (!sum.won) return '未中奖'
   const money = sum.amount ? `¥${sum.amount}` : ''
-  const float = sum.floating ? `${sum.floating} 注浮动大奖` : ''
+  const float = sum.floating
+    ? `${sum.floating} 注浮动大奖${sum.appendFloating ? `（其中 ${sum.appendFloating} 注含追加 80%）` : ''}`
+    : ''
   return [money, float].filter(Boolean).join(' + ')
 }
 
@@ -167,7 +179,8 @@ function confirmBet() {
     day: dayKey(),
     game: gameId.value,
     issue: String(nextIssue.value || ''),
-    price: gameCfg.value.price,
+    price: unitPrice.value,
+    append: Boolean(gameCfg.value.append && state.lottery.append),
     sets: groups.value.map((g) => ({ main: [...g.main], extra: [...g.extra] })),
     confirmedAt: Date.now(),
     ai: aiActive.value ? { model: aiToday.value.model } : null,
@@ -212,7 +225,7 @@ function settlePending() {
       main: draw.main,
       extra: draw.extra,
       at: Date.now(),
-      items: bet.sets.map((set) => evaluateTicket(set, draw, bet.game)),
+      items: bet.sets.map((set) => evaluateTicket(set, draw, bet.game, { append: Boolean(bet.append) })),
     }
     settled += 1
   }
@@ -464,7 +477,20 @@ onUnmounted(() => {
           <b class="lot-count">{{ state.lottery.count }}</b>
           <button class="btn ghost lot-step" :disabled="state.lottery.count >= 10" @click="setCount(1)">+</button>
         </div>
-        <span class="mini">{{ state.lottery.count * gameCfg.price }} 元 · 每注 {{ gameCfg.price }} 元</span>
+        <span class="mini">
+          {{ state.lottery.count }} 注 × {{ unitPrice }} 元 =
+          {{ state.lottery.count * unitPrice }} 元
+          <template v-if="gameCfg.append && state.lottery.append">（基本 2 + 追加 1）</template>
+        </span>
+      </div>
+
+      <div v-if="gameCfg.append" class="lot-row">
+        <span class="lot-label">追加</span>
+        <button class="lot-switch" :class="{ on: state.lottery.append }" @click="toggleAppend">
+          <i />
+          <span>{{ state.lottery.append ? '开 +1 元' : '关' }}</span>
+        </button>
+        <span class="mini">{{ state.lottery.append ? gameCfg.append.note : '不追加，只中基本奖金' }}</span>
       </div>
 
       <div class="lot-row">
@@ -570,7 +596,24 @@ onUnmounted(() => {
             <span>今天这 {{ groups.length }} 注要买吗？</span>
             <span class="mini">确认后记入「已买」</span>
           </div>
-          <div class="mini lot-confirm-sub">{{ gameCfg.name }} · 第 {{ nextIssue }} 期 · 合 {{ groups.length * gameCfg.price }} 元</div>
+          <div class="mini lot-confirm-sub">
+            {{ gameCfg.name }} · 第 {{ nextIssue }} 期 ·
+            <template v-if="gameCfg.append && state.lottery.append">已追加</template>
+            <template v-else>未追加</template>
+          </div>
+          <div class="lot-confirm-cost">
+            <template v-if="gameCfg.append && state.lottery.append">
+              {{ groups.length }} 注 × 3 元
+              <span class="dim1">（基本 2 + 追加 1）</span>
+              = <b>{{ totalCost }} 元</b>
+            </template>
+            <template v-else>
+              {{ groups.length }} 注 × {{ gameCfg.price }} 元 = <b>{{ totalCost }} 元</b>
+            </template>
+          </div>
+          <div v-if="gameCfg.append && state.lottery.append" class="mini lot-confirm-hint">
+            中一/二等奖时多拿基本奖金的 80%（三至九等奖固定奖不追加）
+          </div>
           <button class="btn primary lot-confirm-btn" @click="confirmBet">
             <PixelIcon name="check" :size="12" /> 确认已买
           </button>
@@ -580,11 +623,13 @@ onUnmounted(() => {
             <span class="lot-confirmed">
               <PixelIcon name="check" :size="11" />
               已确认 {{ todayBet.sets.length }} 注 · 第 {{ todayBet.issue }} 期
+              <template v-if="todayBet.append">· 含追加</template>
             </span>
             <button class="mini-btn" @click="cancelTodayBet">撤销</button>
           </div>
           <div class="mini lot-confirm-sub">
-            {{ dayKey() }} · {{ todayBet.sets.length * todayBet.price }} 元 · 明天自动算奖
+            {{ dayKey() }} · {{ todayBet.sets.length }} 注 × {{ todayBet.price }} 元 =
+            {{ todayBet.sets.length * todayBet.price }} 元 · 明天自动算奖
           </div>
         </template>
       </div>
@@ -702,7 +747,9 @@ onUnmounted(() => {
     <div v-for="b in betList" :key="b.id" class="card lot-bet">
       <div class="lot-bet-head">
         <span>{{ b.day }} · {{ GAMES[b.game].name }} {{ b.issue }} 期</span>
-        <span class="mini">{{ b.sets.length }} 注 · {{ b.sets.length * b.price }} 元</span>
+        <span class="mini">
+          {{ b.sets.length }} 注 · {{ b.sets.length * b.price }} 元{{ b.append ? ' · 含追加' : '' }}
+        </span>
       </div>
       <div v-for="(set, si) in b.sets" :key="si" class="lot-bet-row">
         <span v-for="n in set.main" :key="`m${n}`" class="ball ball-red sm">{{ pad2(n) }}</span>

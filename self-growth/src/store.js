@@ -53,6 +53,8 @@ function defaultLottery() {
     ai: null,
     // 已买/已选：多注时用 selectedIndex 指定「当前分析的是哪一注」
     selectedIndex: 0,
+    // 大乐透追加投注（+1 元/注，中一/二等奖多拿 80%）—— 用户习惯「一注加倍」，默认开
+    append: true,
     // 已确认购买：{ id, day, game, issue, price, sets:[{main,extra}], confirmedAt, result }
     bets: [],
     // 运行时从 500.com 同步到的新开奖（补在 bundle 快照之上）
@@ -92,6 +94,7 @@ function normalizeLottery(src) {
       : { ssq: [], dlt: [] },
     ai: migrated && s.ai && typeof s.ai === 'object' ? s.ai : null,
     selectedIndex: Math.max(0, Math.min(9, Math.round(Number(s.selectedIndex) || 0))),
+    append: s.append === undefined ? true : Boolean(s.append),
     // 已买记录与开奖缓存不受 v1→v2 迁移影响，老数据也保留
     bets: (Array.isArray(s.bets) ? s.bets : [])
       .slice(0, 60)

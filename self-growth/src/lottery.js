@@ -36,7 +36,9 @@ export const GAMES = {
     name: '大乐透',
     main: { min: 1, max: 35, count: 5, label: '前区' },
     extra: { min: 1, max: 12, count: 2, label: '后区' },
-    price: 2, // 基本投注 2 元（追加 +1 元未建模）
+    price: 2, // 基本投注 2 元/注
+    // 追加投注：+1 元/注，只对浮动奖（一、二等奖）加发 80%（2019 新规）
+    append: { price: 1, bonusRate: 0.8, levels: ['一等奖', '二等奖'], note: '中一/二等奖多拿 80%' },
     drawDays: [1, 3, 6], // 周一 / 周三 / 周六
     drawTime: '21:25',
     jackpotOdds: '1 / 21,425,712',
@@ -870,18 +872,26 @@ const PRIZE_TABLE = {
   ],
 }
 
-/** 单注对某期开奖的命中与奖级 */
-export function evaluateTicket(set, draw, gameId) {
+/**
+ * 单注对某期开奖的命中与奖级。
+ * append=true 时：浮动奖（一、二等奖）额外加发 80%（追加投注只参与浮动奖，固定奖不追加）。
+ */
+export function evaluateTicket(set, draw, gameId, { append = false } = {}) {
   const mainHit = overlap(set.main, draw.main)
   const extraHit = overlap(set.extra, draw.extra)
   const rule = (PRIZE_TABLE[gameId] || []).find((r) => r.key === `${mainHit}+${extraHit}`)
+  const floating = Boolean(rule && rule.amount === null)
+  const game = GAMES[gameId]
+  const appendPays = Boolean(append && game?.append && floating)
   return {
     mainHit,
     extraHit,
     won: Boolean(rule),
     prize: rule ? rule.name : '',
     amount: rule ? rule.amount : 0, // null = 浮动奖
-    floating: Boolean(rule && rule.amount === null),
+    floating,
+    // 追加只对浮动奖生效：这里给出「追加加发比例」，金额本身是浮动的，只能显示比例
+    appendRate: appendPays ? game.append.bonusRate : 0,
   }
 }
 
@@ -890,11 +900,14 @@ export function summarizeTickets(items) {
   let amount = 0
   let floating = 0
   let won = 0
+  let appendFloating = 0
   for (const it of items || []) {
     if (!it?.won) continue
     won += 1
-    if (it.floating) floating += 1
-    else amount += Number(it.amount) || 0
+    if (it.floating) {
+      floating += 1
+      if (it.appendRate) appendFloating += 1
+    } else amount += Number(it.amount) || 0
   }
-  return { amount, floating, won }
+  return { amount, floating, won, appendFloating }
 }
