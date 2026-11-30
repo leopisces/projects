@@ -9,7 +9,8 @@ import {
   modelScores,
   generateGroups,
   localNotes,
-  analyzeWithLLM,
+  explainGroupWithLLM,
+  groupSignature,
   nextDrawInfo,
   pickGameForDay,
   todayHint,
@@ -22,6 +23,8 @@ import {
   registerDraws,
   cachedDraws,
   drawsOf,
+  drawRevision,
+  candidatePool,
 } from '../lottery.js'
 import PixelIcon from './PixelIcon.vue'
 
@@ -32,25 +35,79 @@ const gameId = computed(() => state.lottery.game)
 const gameCfg = computed(() => GAMES[gameId.value])
 const groups = computed(() => state.lottery.groups[gameId.value] || [])
 
-const stats = computed(() => computeStats(gameId.value, state.lottery.windowSize))
+// 同步进来的新开奖在 lottery.js 里是模块级缓存 → 用它导出的版本号接进 computed 依赖，
+// 保证「同步到新开奖」后 统计/模型概率/上期开奖/解读 一起刷新（否则会和号码对不上）
+const stats = computed(() => {
+  void drawRevision.value
+  return computeStats(gameId.value, state.lottery.windowSize)
+})
 const aiToday = computed(() => state.lottery.ai)
 
 const aiActive = computed(
   () => aiToday.value && aiToday.value.day === dayKey() && aiToday.value.game === gameId.value,
 )
 
+// AI 评分是「那一刻的参数 + 那一刻的数据」算出来的：窗口/策略变了就不再混入，
+// 否则号码按新模型出、解读还按旧参数讲，两边对不上（用户 2026-11-30 反馈的现象）。
+const aiStale = computed(() => {
+  if (!aiActive.value) return false
+  const ai = aiToday.value
+  if (Number(ai.window) !== Number(state.lottery.windowSize)) return true
+  if (String(ai.strategy || '') !== String(state.lottery.strategy)) return true
+  // 解读是「针对某一注」的：号码或选中注变了就过期
+  if (ai.signature && selectedGroup.value && ai.signature !== groupSignature(selectedGroup.value)) return true
+  return false
+})
+const aiUsable = computed(() => aiActive.value && !aiStale.value)
+
+// AI 只解读「选中的那一注」，不再混进评分改号码（那会让解读与号码对不上）
 const model = computed(() =>
-  modelScores(stats.value, {
-    strategy: state.lottery.strategy,
-    aiScores: aiActive.value ? { ...aiToday.value.main, ...aiToday.value.extra } : null,
-  }),
+  modelScores(stats.value, { strategy: state.lottery.strategy }),
 )
 
-const topRows = computed(() => model.value.main.slice(0, 8))
+// 多注时「当前分析的那一注」：点号码卡切换
+const selectedIndex = computed(() =>
+  Math.min(Math.max(0, Number(state.lottery.selectedIndex) || 0), Math.max(0, groups.value.length - 1)),
+)
+const selectedGroup = computed(() => groups.value[selectedIndex.value] || null)
+
+/** 选中那一注每个号的模型份额与排名（模型概率区就展示这些） */
+const groupPicks = computed(() => {
+  const g = selectedGroup.value
+  const mainRank = new Map(model.value.main.map((r, i) => [r.n, i + 1]))
+  const mainShare = new Map(model.value.main.map((r) => [r.n, r.share]))
+  const extraRank = new Map(model.value.extra.map((r, i) => [r.n, i + 1]))
+  const extraShare = new Map(model.value.extra.map((r) => [r.n, r.share]))
+  if (!g) return { main: [], extra: [], sumShare: 0, avgRank: 0, mainTotal: 0, extraTotal: 0 }
+  const main = g.main.map((n) => {
+    const row = stats.value.main.rows.find((r) => r.n === n)
+    return {
+      n,
+      share: mainShare.get(n) || 0,
+      rank: mainRank.get(n) || 0,
+      heat: row?.heat || 'warm',
+      omit: row?.omit ?? 0,
+      freq: row?.freq ?? 0,
+    }
+  })
+  const extra = g.extra.map((n) => ({ n, share: extraShare.get(n) || 0, rank: extraRank.get(n) || 0 }))
+  const sumShare = [...main, ...extra].reduce((a, x) => a + x.share, 0)
+  const avgRank = main.length ? main.reduce((a, x) => a + x.rank, 0) / main.length : 0
+  return { main, extra, sumShare, avgRank, mainTotal: stats.value.main.rows.length, extraTotal: stats.value.extra.rows.length }
+})
+
 const coldRows = computed(() =>
   [...stats.value.main.rows].sort((a, b) => b.omit - a.omit).slice(0, 3),
 )
-const topShare = computed(() => Math.max(...topRows.value.map((r) => r.share), 0.0001))
+// 前 8 名是随模型走的：展示时现算，不用生成时存下的旧值（那会在同步新开奖后过期）
+const top8Set = computed(() => new Set(model.value.main.slice(0, 8).map((r) => r.n)))
+const topHitsOf = (g) => (g?.main || []).filter((n) => top8Set.value.has(n)).length
+
+const maxShare = computed(() =>
+  Math.max(...model.value.main.map((r) => r.share), ...model.value.extra.map((r) => r.share), 0.0001),
+)
+// 推荐注只从「份额前 N」里抽（见 lottery.js candidatePool），页面把这个口径写出来
+const poolSize = computed(() => candidatePool(gameCfg.value, model.value.main.length))
 const notes = computed(() => localNotes(stats.value, model.value, groups.value, gameId.value))
 const drawInfo = computed(() => nextDrawInfo(gameId.value))
 const autoPick = computed(() => pickGameForDay())
@@ -70,6 +127,12 @@ const nextIssue = computed(() => {
 })
 
 const hasKey = computed(() => Boolean(String(state.settings.apiKey || '').trim()))
+
+const windowLabel = (v) => WINDOWS.find((w) => w.value === Number(v))?.label || '—'
+const aiWindowLabel = computed(() => windowLabel(aiToday.value?.window))
+const currentParamsLabel = computed(
+  () => `${windowLabel(state.lottery.windowSize)} · ${STRATEGIES[state.lottery.strategy]?.label || '—'}`,
+)
 
 // ---------------- 已买 / 结算 ----------------
 const todayBet = computed(() =>
@@ -228,26 +291,36 @@ async function runAI() {
     aiError.value = '未配置 API Key：在 src/config.local.js 写 apiKey，或到「我的」页填写模型配置。'
     return
   }
+  const group = selectedGroup.value
+  if (!group) {
+    aiError.value = '还没有生成号码'
+    return
+  }
   aiBusy.value = true
   aiError.value = ''
   try {
-    const res = await analyzeWithLLM({
+    const res = await explainGroupWithLLM({
       gameId: gameId.value,
       stats: stats.value,
       model: model.value,
+      group,
       settings: state.settings,
     })
     state.lottery.ai = {
       day: dayKey(),
       game: gameId.value,
+      // 快照：参数 + 期号 + 这一注的号码签名，任一变了就视为过期
+      window: state.lottery.windowSize,
+      strategy: state.lottery.strategy,
+      issue: String(lastDraw.value?.issue || ''),
+      mode: 'explain',
+      index: selectedIndex.value,
+      signature: groupSignature(group),
       summary: res.summary,
-      main: res.main,
-      extra: res.extra,
       model: res.model,
       at: Date.now(),
     }
-    regenerate()
-    flash('AI 评分已混入模型')
+    flash('已解读第 ' + (selectedIndex.value + 1) + ' 注')
   } catch (err) {
     aiError.value = err?.message || 'AI 分析失败'
   } finally {
@@ -255,10 +328,10 @@ async function runAI() {
   }
 }
 
-function clearAI() {
-  state.lottery.ai = null
+function selectGroup(idx) {
+  if (idx === selectedIndex.value) return
+  state.lottery.selectedIndex = idx
   aiError.value = ''
-  regenerate()
 }
 
 async function copyAll() {
@@ -428,9 +501,9 @@ onUnmounted(() => {
         <button class="btn primary" :disabled="busy" @click="regenerate">
           <PixelIcon name="ball" :size="12" /> 重新生成
         </button>
-        <button class="btn" :disabled="aiBusy" @click="aiActive ? clearAI() : runAI()">
+        <button class="btn" :disabled="aiBusy || !selectedGroup" @click="runAI">
           <PixelIcon name="spark" :size="12" />
-          {{ aiBusy ? '分析中…' : aiActive ? '取消 AI' : 'AI 分析' }}
+          {{ aiBusy ? '解读中…' : 'AI 解读' }}
         </button>
         <button class="btn ghost" :disabled="!groups.length" @click="copyAll">
           <PixelIcon name="upload" :size="12" /> 复制
@@ -452,13 +525,22 @@ onUnmounted(() => {
 
       <div class="section-title">
         <span class="tt"><PixelIcon name="ball" :size="12" class="ic" />本期号码</span>
-        <span class="mini">第 {{ nextIssue }} 期 · {{ aiActive ? 'AI + 统计' : '统计' }}模型</span>
+        <span class="mini">
+          第 {{ nextIssue }} 期 · 统计模型<template v-if="aiActive && !aiStale"> · 第 {{ selectedIndex + 1 }} 注已解读</template>
+        </span>
       </div>
 
-    <div v-for="g in groups" :key="`${g.index}-${g.main.join('-')}`" class="card lot-group">
+    <div
+      v-for="g in groups"
+      :key="`${g.index}-${g.main.join('-')}`"
+      class="card lot-group"
+      :class="{ selected: selectedIndex === g.index - 1 }"
+      @click="selectGroup(g.index - 1)"
+    >
       <div class="lot-group-head">
         <span class="lot-idx">
           <i v-if="state.lottery.count === 1" class="lot-rec">推荐</i>
+          <i v-else-if="selectedIndex === g.index - 1" class="lot-rec">当前</i>
           {{ state.lottery.count === 1 ? '今日一组' : `第 ${g.index} 注` }}
         </span>
         <span class="mini">
@@ -477,6 +559,7 @@ onUnmounted(() => {
         <span class="tag" :class="{ warn: g.shape && !g.shape.inRange }">
           和值{{ g.shape?.inRange === false ? '偏离' : '正常' }}
         </span>
+        <span class="tag" :class="{ hit: topHitsOf(g) > 0 }">前8命中 {{ topHitsOf(g) }}</span>
         <span v-if="lastDraw" class="tag mute">对照上期 {{ hitText(g) }}</span>
       </div>
     </div>
@@ -507,32 +590,73 @@ onUnmounted(() => {
       </div>
 
     <div class="section-title">
-      <span class="tt"><PixelIcon name="target" :size="12" class="ic" />模型概率</span>
-      <span class="mini">份额归一化 · 估计值</span>
+      <span class="tt"><PixelIcon name="target" :size="12" class="ic" />本注概率</span>
+      <span class="mini">第 {{ selectedIndex + 1 }} 注 · 份额归一化</span>
     </div>
-    <div class="card lot-prob">
-      <div v-for="r in topRows" :key="r.n" class="lot-bar">
-        <span class="lot-bar-n">{{ pad2(r.n) }}</span>
+    <div v-if="selectedGroup" class="card lot-prob">
+      <div
+        v-for="p in groupPicks.main"
+        :key="`pm${p.n}`"
+        class="lot-bar"
+      >
+        <span class="lot-bar-n">{{ pad2(p.n) }}</span>
         <span class="lot-bar-track">
-          <i :style="{ width: `${Math.max(4, (r.share / topShare) * 100)}%` }" />
+          <i :style="{ width: `${Math.max(6, (p.share / maxShare) * 100)}%` }" />
         </span>
-        <span class="lot-bar-v">{{ (r.share * 100).toFixed(1) }}%</span>
+        <span class="lot-bar-v">
+          {{ (p.share * 100).toFixed(1) }}%
+          <em class="lot-rank">#{{ p.rank }}/{{ groupPicks.mainTotal }}</em>
+        </span>
+      </div>
+      <div v-for="p in groupPicks.extra" :key="`pe${p.n}`" class="lot-bar">
+        <span class="lot-bar-n blue">{{ pad2(p.n) }}</span>
+        <span class="lot-bar-track">
+          <i class="blue" :style="{ width: `${Math.max(6, (p.share / maxShare) * 100)}%` }" />
+        </span>
+        <span class="lot-bar-v">
+          {{ (p.share * 100).toFixed(1) }}%
+          <em class="lot-rank">#{{ p.rank }}/{{ groupPicks.extraTotal }}</em>
+        </span>
+      </div>
+      <div class="lot-sum">
+        <span>份额合计 <b>{{ (groupPicks.sumShare * 100).toFixed(1) }}%</b></span>
+        <span>平均排名 <b>#{{ groupPicks.avgRank.toFixed(1) }}</b></span>
+        <span>前8命中 <b>{{ topHitsOf(selectedGroup) }}</b></span>
       </div>
       <div class="lot-cold">
         <span class="mini">遗漏最久</span>
         <span v-for="r in coldRows" :key="`c${r.n}`" class="tag">{{ pad2(r.n) }} · {{ r.omit }} 期</span>
+      </div>
+      <div class="lot-pool-note">
+        <PixelIcon name="target" :size="10" />
+        <span>
+          推荐注只从份额前 <b>{{ poolSize }}</b> 号里抽（再按份额加权 + 形态过滤），
+          所以「前8命中」通常 2–4 个，不是前 8 号直接拼一注。
+        </span>
       </div>
       <div class="weak-hint">
         <div v-for="(n, i) in notes" :key="i">{{ n }}</div>
       </div>
     </div>
 
-      <div v-if="aiActive && aiToday.summary" class="card lot-ai">
+      <div v-if="aiActive && aiToday.summary" :key="`ai-${aiToday.at}`" class="card lot-ai" :class="{ stale: aiStale }">
         <div class="lot-ai-head">
-          <span class="lot-ai-tag"><PixelIcon name="spark" :size="10" />AI 解读</span>
-          <span class="mini">{{ aiToday.model }}</span>
+          <span class="lot-ai-tag"><PixelIcon name="spark" :size="10" />AI 解读 · 第 {{ aiToday.index + 1 || 1 }} 注</span>
+          <span class="mini">
+            {{ aiWindowLabel }} · {{ STRATEGIES[aiToday.strategy]?.label || '—' }} · {{ aiToday.model }}
+          </span>
         </div>
         <p class="lot-ai-text">{{ aiToday.summary }}</p>
+        <div v-if="aiStale" class="lot-ai-stale">
+          <template v-if="aiToday.signature && selectedGroup && aiToday.signature !== groupSignature(selectedGroup)">
+            这一段是针对另一注（或这注已重新生成）写的 —— 号码变了，解读就作废。
+          </template>
+          <template v-else>
+            这一段是「{{ aiWindowLabel }} · {{ STRATEGIES[aiToday.strategy]?.label || '—' }}」下算的，
+            当前设置已变（{{ currentParamsLabel }}）。
+          </template>
+          <button class="mini-btn" :disabled="aiBusy" @click="runAI">解读当前第 {{ selectedIndex + 1 }} 注</button>
+        </div>
       </div>
     </template>
 

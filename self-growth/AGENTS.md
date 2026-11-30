@@ -98,7 +98,9 @@ AGP 8.13 用 35.0.0 也能过，不必强装 36）。本机 adb 不在 PATH：`/
 | `src/components/MinePage.vue` | 规则文档可编辑覆盖，存 `settings.rulebookOverride`，可恢复内置版 |
 | `src/lottery.js` | `pickGameForDay()` 按星期几定玩法（二/四/日双色球，一/三/六大乐透，周五无）；`computeStats()` 出频次/遗漏/z 分/近 10 期走势 + 和值奇偶分位；`modelScores()` softmax 成「模型份额」（TEMPER=0.5 压平，不压会一注独占 20%）；`generateGroups()` Efraimidis–Spirakis 加权不放回 + 三层形态过滤（和值/奇偶 → 三区/连号 → 大小/上期重号）+ 注间重叠限制，600 次不过就逐级放宽 |
 | `src/data/lottery-history.json` | 500.com 历史（双色球 3534 期 / 大乐透 2954 期），构建时 import 进 bundle，运行时不联网；APK 内也不发请求 |
+| `src/lottery.js` 解读段 | `buildExplainMessages()`/`explainGroupWithLLM()` 只针对**某一注**写解读；`groupSignature()` 出号码指纹，页面据此判断解读是否过期。`analyzeWithLLM`（全号评分）仍在但界面已不用 |
 | `src/lottery.js` 结算段 | `fetchLatestDraws()` 抓 500.com 区间（APK 直连 / 网页走 `/lottery-src` 代理，缺浏览器 UA 会被回 567）→ `registerDraws()` 合并进 `drawsOf()`；`evaluateTicket()` 按 `PRIZES` 表判奖级，一/二等奖是浮动奖只报等级 |
+| `src/lottery.js` 响应式 | `drawRevision`（ref）在 `registerDraws()` 成功合并后 +1；页面 `stats` computed 读它 —— 否则 `DRAW_CACHE`/`EXTRA` 是模块级缓存，同步了新开奖 Vue 也不知道（现象：号码变更但模型概率/上期开奖/解读不跟着变） |
 | `src/components/LotteryPage.vue` | 每天默认只推 1 注（`ensureToday()` 把 count 重置为 1，`normalizeLottery` v1→v2 迁移也重置）；开奖日才显示选号器；周五（两彩都不开）整页只显示「今日无百万」+ 下一场预告；每天首次打开自动换天重出，跨零点定时器每分钟对一次日期 |
 
 ## ANTI-PATTERNS
@@ -112,6 +114,8 @@ AGP 8.13 用 35.0.0 也能过，不必强装 36）。本机 adb 不在 PATH：`/
 - 雷达图按绝对值缩放导致空数据全塌成一点（用 `dimMax` 且最小 0.04 兜底）。
 - 改完 `entries` 字段结构却复用旧 `STORAGE_KEY` 且不加 `normalize()` 兜底 → 老数据 NaN。
 - 在 APK 里留 `/llm-proxy` 相对路径（无反代必失败，必须绝对地址 + CapacitorHttp）。
+- 让 AI 既改号码又写解读（必然对不上）：界面上的 AI 只解读选中注，取号由统计模型负责。
+- 改 `registerDraws()` 却不 bump `drawRevision`（页面会静默停在旧统计上，2026-11-30 踩过）。
 - 把「模型份额」当成真实中奖概率写进界面（每一注中头奖概率恒等，只是选号分布不同）。
 - 非开奖日还去 `generateGroups()`（`regenerate()` 已拦 `isDrawDay`）。
 

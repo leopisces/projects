@@ -11,6 +11,7 @@
  * 不做什么：不改变任何一注的真实中奖概率——每一注号码被开出的概率恒等，
  *       这里输出的是「模型认为哪个号更可能被选中」的估计值，供娱乐参考。
  */
+import { ref } from 'vue'
 import { Capacitor } from '@capacitor/core'
 import history from './data/lottery-history.json'
 
@@ -69,6 +70,8 @@ const WEEK_LABELS = ['周日', '周一', '周二', '周三', '周四', '周五',
 const DRAW_CACHE = new Map()
 // 运行时同步到的开奖（快照里没有的新期），按 gameId 存
 const EXTRA = new Map()
+// 这两个是模块级缓存、Vue 看不见 —— 用版本号把「同步到新开奖」这件事暴露给 computed 依赖
+export const drawRevision = ref(0)
 
 export function drawsOf(gameId) {
   if (!DRAW_CACHE.has(gameId)) {
@@ -366,13 +369,27 @@ const MAX_TRIES_PER_GROUP = 600
  * 生成 count 注。
  * 每侧按模型份额加权抽样，尽量满足形态约束，并保证注与注之间有差异。
  */
+/** 推荐用的小号池大小：份额前 N 名（2026-11-30 起推荐只从池内抽，保证"推荐号"贴合概率榜） */
+export function candidatePool(game, total) {
+  return Math.max(game.main.count * 3, Math.ceil(total * 0.55))
+}
+
 export function generateGroups(stats, model, { count = 1, gameId } = {}) {
   const game = GAMES[gameId || stats.game]
   const lastMain = stats.last?.main || null
-  const mainPool = model.main.map((r) => r.n)
-  const mainWeight = new Map(model.main.map((r) => [r.n, r.share]))
-  const extraPool = model.extra.map((r) => r.n)
-  const extraWeight = new Map(model.extra.map((r) => [r.n, r.share]))
+  // 只在「份额前列」里抽：号码池放大到全部 33/35 时，随机结果常与概率榜前 8 一个都不重合，
+  // 用户看到的就是「推荐注和模型概率对不上」（2026-11-30 反馈）。
+  const poolSize = candidatePool(game, model.main.length)
+  const mainTop = model.main.slice(0, poolSize)
+  const mainPool = mainTop.map((r) => r.n)
+  const mainShare = new Map(model.main.map((r) => [r.n, r.share]))
+  // 池内再按 share^1.6 加权：让高份额号在推荐里更显眼，低份额号仍有机会
+  const mainWeight = new Map(model.main.map((r) => [r.n, r.share ** 1.6]))
+  const extraPoolSize = Math.max(game.extra.count * 3, Math.ceil(model.extra.length * 0.6))
+  const extraPool = model.extra.slice(0, extraPoolSize).map((r) => r.n)
+  const extraShare = new Map(model.extra.map((r) => [r.n, r.share]))
+  const extraWeight = new Map(model.extra.map((r) => [r.n, r.share ** 1.4]))
+  const top8 = new Set(model.main.slice(0, 8).map((r) => r.n))
 
   const groups = []
   const usedKeys = new Set()
@@ -418,7 +435,9 @@ export function generateGroups(stats, model, { count = 1, gameId } = {}) {
       main: picked.main,
       extra: picked.extra,
       shape: describeSet(picked, game, stats, lastMain),
-      score: avgScore(picked.main, mainWeight),
+      // 展示用：本注主区号码里落在概率榜前 8 的个数
+      topHits: picked.main.filter((n) => top8.has(n)).length,
+      score: avgScore(picked.main, mainShare),
     })
   }
   return groups
@@ -476,7 +495,7 @@ export function buildAIMessages(gameId, stats, model) {
       .slice()
       .sort((a, b) => a.n - b.n)
       .map((r) => `${pad2(r.n)}:频次${r.freq}/遗漏${r.omit}/近10期${r.freq10}`)
-      .join(' ')
+      .join('\n')
     return `${label}（近${block.draws}期）\n${rows}`
   }
   const recent = drawsOf(gameId)
@@ -510,6 +529,98 @@ export function buildAIMessages(gameId, stats, model) {
     { role: 'system', content: system },
     { role: 'user', content: user },
   ]
+}
+
+/**
+ * 让模型**针对某一注具体号码**给解读（2026-11-30 用户口径：
+ * 「模型概率和 AI 分析应该分析的是今日推荐的一组号码」）。
+ * 与 analyzeWithLLM 的分工：那个出「每个号的分数」（会改号码），这个只解释这一注，不改号。
+ */
+export function buildExplainMessages(gameId, stats, model, group) {
+  const game = GAMES[gameId]
+  const rankOf = new Map(model.main.map((r, i) => [r.n, i + 1]))
+  const shareOf = new Map(model.main.map((r) => [r.n, r.share]))
+  const extraRank = new Map(model.extra.map((r, i) => [r.n, i + 1]))
+  const extraShare = new Map(model.extra.map((r) => [r.n, r.share]))
+
+  const detail = (n) => {
+    const row = stats.main.rows.find((r) => r.n === n)
+    return `第${String(n).padStart(2, '0')}：模型份额 ${((shareOf.get(n) || 0) * 100).toFixed(1)}%（排第 ${rankOf.get(n)}/${stats.main.rows.length}），近${stats.window}期出现 ${row?.freq ?? '?'} 次（${row?.heat === 'hot' ? '热号' : row?.heat === 'cold' ? '冷号' : '温号'}），当前遗漏 ${row?.omit ?? '?'} 期`
+  }
+  const extraDetail = (n) =>
+    `${String(n).padStart(2, '0')}：份额 ${((extraShare.get(n) || 0) * 100).toFixed(1)}%（排第 ${extraRank.get(n)}/${stats.extra.rows.length}）`
+
+  const summaryLine = `${game.main.label} ${group.main.map(pad2).join(' ')} ＋ ${game.extra.label} ${group.extra.map(pad2).join(' ')}`
+  const hitStats = stats.last
+    ? `与上期(${stats.last.issue}) 重号 ${overlap(group.main, stats.last.main)} 个`
+    : ''
+
+  const system = [
+    '你是彩票数据分析助手。用户会给你**一注已经生成好的号码**及其每个号的统计特征。',
+    '请只针对这一注写 3–4 句中文解读，覆盖：',
+    '1) 这一注的号码构成（有几个热号/冷号、和值落在历史什么区间、三区与奇偶是否均衡）；',
+    '2) 与统计模型的关系（这些号在份额排序里大致处于什么位置，是否集中在头部还是覆盖了中段）；',
+    '3) 风险提示（这种组合的历史出现频率大概如何）。',
+    '禁止：预测下期开奖、声称能提高中奖率、编造不存在的统计。不要复述每个号的完整数据（用户已能看到）。只输出纯文本，不要 Markdown。',
+  ].join('\n')
+
+  const user = [
+    `玩法：${game.name}；统计窗口：近 ${stats.window} 期（共 ${stats.total} 期）。`,
+    `待解读的一注：${summaryLine}。${hitStats}`,
+    `${game.main.label}逐号：`,
+    group.main.map(detail).join('\n'),
+    `${game.extra.label}逐号：`,
+    group.extra.map(extraDetail).join('\n'),
+    `该注在模型里的份额合计：${((group.main.reduce((a, n) => a + (shareOf.get(n) || 0), 0)) * 100).toFixed(1)}%，平均排名 ${(
+      group.main.reduce((a, n) => a + (rankOf.get(n) || 0), 0) / group.main.length
+    ).toFixed(1)}。`,
+  ].join('\n')
+
+  return [
+    { role: 'system', content: system },
+    { role: 'user', content: user },
+  ]
+}
+
+export async function explainGroupWithLLM({ gameId, stats, model, group, settings, timeout = 30000 }) {
+  const base = String(settings?.apiBase || '').replace(/\/+$/, '')
+  const key = String(settings?.apiKey || '').trim()
+  const modelName = String(settings?.model || '').trim()
+  if (!base || !key || !modelName) throw new LotteryAIError('未配置模型（apiBase / apiKey / model）')
+
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeout)
+  try {
+    const res = await fetch(`${base}/chat/completions`, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+      body: JSON.stringify({
+        model: modelName,
+        temperature: 0.5,
+        messages: buildExplainMessages(gameId, stats, model, group),
+      }),
+    })
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '')
+      throw new LotteryAIError(`接口返回 ${res.status}${detail ? `：${detail.slice(0, 120)}` : ''}`)
+    }
+    const data = await res.json()
+    const content = data?.choices?.[0]?.message?.content
+    if (!content) throw new LotteryAIError('模型没有返回内容')
+    return { summary: String(content).replace(/^```[\s\S]*?```$/g, '').trim(), model: modelName }
+  } catch (err) {
+    if (err.name === 'AbortError') throw new LotteryAIError('模型响应超时')
+    if (err instanceof LotteryAIError) throw err
+    throw new LotteryAIError(err?.message || '请求失败（可能是 CORS 或网络问题）')
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** 一注号码的「签名」，用来判断 AI 解读是不是针对这一注（变了就标过期） */
+export function groupSignature(group) {
+  return `${(group?.main || []).join(',')}|${(group?.extra || []).join(',')}`
 }
 
 export async function analyzeWithLLM({ gameId, stats, model, settings, timeout = 30000 }) {
@@ -664,6 +775,7 @@ export function registerDraws(gameId, rows) {
   const list = [...merged.values()].sort((a, b) => Number(b.issue) - Number(a.issue)).slice(0, 60)
   EXTRA.set(gameId, list)
   DRAW_CACHE.delete(gameId)
+  drawRevision.value += 1
   return added
 }
 

@@ -2710,3 +2710,94 @@ body::after {
 .lot-win {
   color: var(--green);
 }
+
+/* AI 解读过期提示 */
+.lot-ai.stale {
+  border-color: var(--yellow);
+}
+
+.lot-ai-stale {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: var(--px) dashed var(--line-dim);
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--yellow);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+/* 前8命中 / 号池说明 */
+.tag.hit {
+  color: var(--green);
+  border-color: var(--green-deep);
+}
+
+.lot-pool-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: var(--px) dashed var(--line-dim);
+  font-size: 11px;
+  line-height: 1.7;
+  color: var(--text-mute);
+}
+
+.lot-pool-note b {
+  color: var(--yellow);
+  font-weight: 400;
+}
+
+/* 本注概率：号码行数值列放宽，别让排名换行 */
+.lot-bar {
+  grid-template-columns: 26px 1fr 84px;
+}
+
+.lot-bar-v {
+  white-space: nowrap;
+  text-align: right;
+}
+
+.lot-rank {
+  font-style: normal;
+  color: var(--text-mute);
+  margin-left: 4px;
+}
+
+.lot-bar-n.blue {
+  color: var(--blue);
+}
+
+.lot-bar-track > i.blue {
+  background: repeating-linear-gradient(90deg, var(--blue) 0 6px, #2f6fbe 6px 8px);
+}
+
+.lot-sum {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: var(--px) solid var(--line-dim);
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.lot-sum b {
+  color: var(--yellow);
+  font-weight: 400;
+}
+
+/* 选中的那一注 */
+.lot-group.selected {
+  border-color: var(--yellow);
+  box-shadow: 3px 3px 0 var(--ink), inset 0 0 0 1px var(--yellow);
+}
+
+.lot-pool-note > span {
+  flex: 1;
+}

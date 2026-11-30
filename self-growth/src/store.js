@@ -51,6 +51,8 @@ function defaultLottery() {
     groups: { ssq: [], dlt: [] },
     // AI 参与过的评分（当天有效）：{ day, game, summary, main:{n:score}, extra:{n:score}, at }
     ai: null,
+    // 已买/已选：多注时用 selectedIndex 指定「当前分析的是哪一注」
+    selectedIndex: 0,
     // 已确认购买：{ id, day, game, issue, price, sets:[{main,extra}], confirmedAt, result }
     bets: [],
     // 运行时从 500.com 同步到的新开奖（补在 bundle 快照之上）
@@ -89,6 +91,7 @@ function normalizeLottery(src) {
       ? { ssq: cleanGroups(s.groups?.ssq), dlt: cleanGroups(s.groups?.dlt) }
       : { ssq: [], dlt: [] },
     ai: migrated && s.ai && typeof s.ai === 'object' ? s.ai : null,
+    selectedIndex: Math.max(0, Math.min(9, Math.round(Number(s.selectedIndex) || 0))),
     // 已买记录与开奖缓存不受 v1→v2 迁移影响，老数据也保留
     bets: (Array.isArray(s.bets) ? s.bets : [])
       .slice(0, 60)
