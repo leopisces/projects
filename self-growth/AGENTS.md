@@ -102,7 +102,8 @@ AGP 8.13 用 35.0.0 也能过，不必强装 36）。本机 adb 不在 PATH：`/
 | `src/lottery.js` 解读段 | `buildExplainMessages()`/`explainGroupWithLLM()` 只针对**某一注**写解读；`groupSignature()` 出号码指纹，页面据此判断解读是否过期。`analyzeWithLLM`（全号评分）仍在但界面已不用 |
 | `src/lottery.js` 结算段 | `fetchLatestDraws()` 抓 500.com 区间（APK 直连 / 网页走 `/lottery-src` 代理，缺浏览器 UA 会被回 567）→ `registerDraws()` 合并进 `drawsOf()`；`evaluateTicket()` 按 `PRIZES` 表判奖级，一/二等奖是浮动奖只报等级 |
 | `src/lottery.js` 响应式 | `drawRevision`（ref）在 `registerDraws()` 成功合并后 +1；页面 `stats` computed 读它 —— 否则 `DRAW_CACHE`/`EXTRA` 是模块级缓存，同步了新开奖 Vue 也不知道（现象：号码变更但模型概率/上期开奖/解读不跟着变） |
-| `src/components/LotteryPage.vue` | 每天默认只推 1 注（`ensureToday()` 把 count 重置为 1，`normalizeLottery` v1→v2 迁移也重置）；开奖日才显示选号器；周五（两彩都不开）整页只显示「今日无百万」+ 下一场预告；每天首次打开自动换天重出，跨零点定时器每分钟对一次日期 |
+| `src/components/LotteryPage.vue` | 每天默认只推 1 注（`ensureToday()` 把 count/periods 重置为 1，`normalizeLottery` v1→v2 迁移也重置）；开奖日才显示选号器；周五（两彩都不开）整页只显示「今日无百万」+ 下一场预告；每天首次打开自动换天重出，跨零点定时器每分钟对一次日期 |
+| `src/components/LotteryPage.vue` 开奖刷新 | 四个触发点：页面 mount（切 tab 会重挂载）、**下拉刷新**（`pageRef` 上 touchstart/move/end + `.main` scrollTop 守卫 + 0.42 阻尼，到 46px 触发 `refreshDraws()`）、60s 定时器 `maybeAutoSync()`（过开奖点且今天开奖还没抓到 → 每分钟；有已买未结算且开奖日已过 → 10 分钟一次；均限 `document.hidden` 为假）、`visibilitychange` 回前台。`syncAll({ quiet })` 不碰 `syncMsg`，避免静默刷新时闪提示。调试钩子 `window.__lottery = { awaitingDraw, overduePending, refreshDraws, maybeAutoSync, drawsOf, dayKey, state }` 供 CDP 直调（两个判定函数都收 `now` 参数，可传任意日期验） |
 
 ## ANTI-PATTERNS
 - 把图片 base64 塞进 `entries` 字段（localStorage ~5MB + 每次全量 `JSON.stringify`，必卡死）。图片一律走 `photos.js` → SQLite blob，entry 只留 `photoIds`。
@@ -127,6 +128,7 @@ AGP 8.13 用 35.0.0 也能过，不必强装 36）。本机 adb 不在 PATH：`/
 - 演示数据可直接写 `localStorage['self-growth.v2']` 后刷新（Playwright 验证时用过）。
 - APK 体积：sqlite 插件自带 4 个 ABI 原生库，`android/app/build.gradle` 里 `ndk { abiFilters 'arm64-v8a','armeabi-v7a' }` 把包从 14MB 压到 8.4MB。
 - **打包必做**：`rm -rf android/app/src/main/assets/public` 后再 `npx cap sync android`。cap sync 会跳过未变化检测，实测出现过“sync 报成功但 APK 里 JS 仍是旧版”的情况（v10–v14 白折腾了好几轮）。每次打包后用 `grep -o 'assets/index-[A-Za-z0-9_-]*\.js' dist/index.html` 与 `android/app/src/main/assets/public/index.html` 比对，或直接 `python -c "import zipfile..."` 扫 APK 里的 bundle 名。
+- **真机调试 WebView**：`adb shell cat /proc/net/unix | grep -o "webview_devtools_remote_[0-9]*"` 拿 pid → `adb forward tcp:9222 localabstract:webview_devtools_remote_<pid>` → Chrome `chrome://inspect` 或 `temps/cdp.js`（Node 24 自带 WebSocket，直接 CDP `Runtime.evaluate`）。比截图靠猜快得多；`temps/cdp-touch.js` 用 `Input.dispatchTouchEvent` 发真实触摸序列验手势（`adb shell input swipe` 不可靠：慢速拖动会被 WebView 当长按选字，手势代码看着像没生效）。
 - 不再有启动 Toast（测试提示已按用户要求移除）；`MainActivity.onCreate` 里保留 `webView.clearCache(true)` 防止旧资源被缓存。
 - 语音功能已弃用（用户机型没有可用语音引擎 + 调试成本高），`src/speech.js` 与 `@capacitor-community/speech-recognition` 已删除，录入只走打字。
 - 诊断上报：`src/diag.js` 会把 boot/tap/diag 事件 POST 到 `192.168.0.107:8787`（`node tools/diag-server.mjs`，日志写 `tools/diag.log`），仅同一 WiFi 下有效，失败静默。

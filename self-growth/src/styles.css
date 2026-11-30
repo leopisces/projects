@@ -2536,6 +2536,30 @@ body::after {
 
 .lot-page {
   padding-bottom: 4px;
+  /* 下拉刷新是纵向手势：禁掉长按选字，否则慢慢往下拉会选中页面文字 */
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* 下拉刷新开奖：收起时 height 0，拉出多少给多少，不占布局 */
+.lot-pull {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 0;
+  overflow: hidden;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+  color: var(--text-dim);
+  transition: height 0.18s ease-out;
+}
+
+.lot-pull.dragging {
+  transition: none;
+}
+
+.lot-pull.ready {
+  color: var(--yellow);
 }
 
 /* 玩法按钮上的「今日开奖」小点 */

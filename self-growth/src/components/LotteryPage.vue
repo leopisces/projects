@@ -413,6 +413,143 @@ const aiError = ref('')
 const toast = ref('')
 const busy = ref(false)
 let dayTimer = null
+let lastAutoSyncAt = 0
+
+/* ---------- 开奖信息：下拉刷新 + 到点自动抓 ---------- */
+const pageRef = ref(null)
+const pullDist = ref(0)
+const refreshing = ref(false)
+const PULL_FIRE = 46
+let pageEl = null
+let touchY = 0
+let dragging = false
+let refreshStartedAt = 0
+
+/** 页面滚动容器（App.vue 的 .main，body 不滚） */
+function scroller() {
+  return document.querySelector('.main')
+}
+
+function onTouchStart(e) {
+  if (e.touches.length !== 1) return
+  // 上一次手势被系统打断（来电话/切后台）可能留下半截状态，先归一
+  if (!refreshing.value && pullDist.value) pullDist.value = 0
+  if (refreshing.value) return
+  const sc = scroller()
+  if (sc && sc.scrollTop > 0) return
+  touchY = e.touches[0].clientY
+  dragging = true
+}
+
+function onTouchMove(e) {
+  if (!dragging || refreshing.value) return
+  const dy = e.touches[0].clientY - touchY
+  const sc = scroller()
+  if (dy <= 0 || (sc && sc.scrollTop > 0)) {
+    if (pullDist.value) pullDist.value = 0
+    return
+  }
+  // 阻尼：手指拉 ~110px 才到触发线，避免滑动页面时误刷
+  pullDist.value = Math.min(84, dy * 0.42)
+  if (pullDist.value > 6 && e.cancelable) e.preventDefault()
+}
+
+async function onTouchEnd() {
+  if (!dragging) return
+  dragging = false
+  if (refreshing.value) return
+  if (pullDist.value < PULL_FIRE) {
+    pullDist.value = 0
+    return
+  }
+  refreshing.value = true
+  refreshStartedAt = Date.now()
+  pullDist.value = PULL_FIRE
+  try {
+    await refreshDraws()
+  } catch (err) {
+    syncMsg.value = `刷新失败：${err?.message || err}`
+  } finally {
+    refreshing.value = false
+    pullDist.value = 0
+  }
+}
+
+/** 下拉/自动刷新共用：缓存灌回引擎 → 联网抓最新 → 结算已买 */
+async function refreshDraws({ quiet = false } = {}) {
+  for (const g of ['ssq', 'dlt']) {
+    const cached = state.lottery.drawCache?.[g] || []
+    if (cached.length) registerDraws(g, cached)
+  }
+  if (isDrawDay.value && !groups.value.length) ensurePeriods()
+  await syncAll({ silent: true, quiet: true })
+  const settled = settlePending()
+  if (!quiet) {
+    syncMsg.value = settled ? `已结算 ${settled} 条` : '已是最新开奖'
+    setTimeout(() => {
+      if (syncMsg.value) syncMsg.value = ''
+    }, 2200)
+  }
+}
+
+/** 该玩法的开奖时间（当天分钟数） */
+function drawMinutes(game) {
+  const [h, m] = String(GAMES[game]?.drawTime || '21:25')
+    .split(':')
+    .map(Number)
+  return (h || 21) * 60 + (m || 25)
+}
+
+/** 过了今天的开奖点，但最新开奖日期还不是今天 → 该抓了 */
+function awaitingDraw(now) {
+  if (!isDrawDay.value) return false
+  if (now.getHours() * 60 + now.getMinutes() < drawMinutes(gameId.value)) return false
+  const today = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`
+  return String(drawsOf(gameId.value)[0]?.date || '') !== today
+}
+
+/** 已买未结算、且该期开奖时间已过（数据源延迟 / 当天错过同步） */
+function overduePending(now) {
+  // 日期一律从 now 推，不用 dayKey()，否则这个函数没法用别的日期验
+  const today = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`
+  const nowMin = now.getHours() * 60 + now.getMinutes()
+  return state.lottery.bets.some((b) => {
+    if (b.result || b.done) return false
+    const periods = Array.isArray(b.periods) && b.periods.length ? b.periods : [{ date: '' }]
+    return periods.some((p) => {
+      const d = String(p.date || '')
+      if (!d) return false
+      if (d < today) return true
+      return d === today && nowMin >= drawMinutes(b.game)
+    })
+  })
+}
+
+/** 每分钟跑一次：开奖点后每分钟抓（500.com 出号会晚几分钟），老账降频到 10 分钟；仅前台 */
+function maybeAutoSync() {
+  if (document.hidden || refreshing.value || syncing.value) return
+  const now = new Date()
+  const hot = awaitingDraw(now)
+  const warm = !hot && overduePending(now)
+  const gap = hot ? 60000 : warm ? 600000 : 0
+  if (!gap || Date.now() - lastAutoSyncAt < gap) return
+  lastAutoSyncAt = Date.now()
+  refreshDraws({ quiet: true }).catch(() => {})
+}
+
+/** 从后台切回前台：先对日期，再补抓开奖 */
+function onVisible() {
+  if (document.hidden) {
+    // 切后台时手势必然被打断，别把半截下拉或「刷新中」带到前台
+    dragging = false
+    pullDist.value = 0
+    refreshing.value = false
+    return
+  }
+  lastAutoSyncAt = 0
+  if (ensureToday() && isDrawDay.value) regenerate()
+  maybeAutoSync()
+}
 
 function flash(msg) {
   toast.value = msg
@@ -601,7 +738,7 @@ function hitText(g) {
   return parts.join(' · ')
 }
 
-async function syncAll({ silent = false } = {}) {
+async function syncAll({ silent = false, quiet = false } = {}) {
   const games = new Set(state.lottery.bets.filter((b) => !b.result).map((b) => b.game))
   if (isDrawDay.value) games.add(gameId.value)
   if (!games.size) games.add(gameId.value)
@@ -619,25 +756,59 @@ async function syncAll({ silent = false } = {}) {
         await syncGame(game, since - 1)
         ok += 1
       } catch (err) {
-        if (!silent) syncMsg.value = `同步失败：${err?.message || err}`
+        if (!silent && !quiet) syncMsg.value = `同步失败：${err?.message || err}`
       }
     }
     const settled = settlePending()
-    if (ok || settled) {
+    if (!quiet && (ok || settled)) {
       syncMsg.value = settled ? `已结算 ${settled} 条` : '已是最新开奖'
     }
   } finally {
-    if (silent) setTimeout(() => (syncMsg.value = ''), 3000)
+    if (silent && !quiet) setTimeout(() => (syncMsg.value = ''), 3000)
   }
 }
 
 onMounted(() => {
   ensureToday()
   if (isDrawDay.value) ensurePeriods()
-  // 跨零点 / 后台放了一夜：每分钟对一次日期，换天自动重出
+  // 跨零点 / 后台放了一夜：每分钟对一次日期，换天自动重出；顺便看开奖该不该抓
   dayTimer = setInterval(() => {
     if (ensureToday() && isDrawDay.value) regenerate()
+    // 兵得：同步卡死（断网/插件挂起）时别把下拉指示器永久转下去
+    if (refreshing.value && Date.now() - refreshStartedAt > 45000) {
+      refreshing.value = false
+      pullDist.value = 0
+    }
+    maybeAutoSync()
   }, 60000)
+
+  // 下拉刷新：挂到页面根节点，因为滚动交给 App.vue 的 .main
+  pageEl = pageRef.value
+  if (pageEl) {
+    pageEl.addEventListener('touchstart', onTouchStart, { passive: true })
+    pageEl.addEventListener('touchmove', onTouchMove, { passive: false })
+    pageEl.addEventListener('touchend', onTouchEnd)
+    pageEl.addEventListener('touchcancel', onTouchEnd)
+  }
+  document.addEventListener('visibilitychange', onVisible)
+
+  // 调试钩子：手机端没控制台，用 CDP（chrome://inspect / adb forward 9222）
+  // 调 __lottery.awaitingDraw(new Date('2026-12-03T22:00')) 之类验轮询条件
+  if (typeof window !== 'undefined') {
+    window.__lottery = {
+      awaitingDraw,
+      overduePending,
+      refreshDraws,
+      maybeAutoSync,
+      drawsOf,
+      dayKey,
+      state,
+      // 手势状态（排查「下拉没反应」：多半是 refreshing 卡住或 pageEl 被换掉）
+      get gesture() {
+        return { dragging, refreshing: refreshing.value, pullDist: pullDist.value, pageElLive: Boolean(pageEl?.isConnected) }
+      },
+    }
+  }
 
   // 上次同步到的新开奖先灌回引擎（统计与结算都用合并后的数据）
   for (const g of ['ssq', 'dlt']) {
@@ -659,11 +830,29 @@ watch(
 
 onUnmounted(() => {
   if (dayTimer) clearInterval(dayTimer)
+  if (pageEl) {
+    pageEl.removeEventListener('touchstart', onTouchStart)
+    pageEl.removeEventListener('touchmove', onTouchMove)
+    pageEl.removeEventListener('touchend', onTouchEnd)
+    pageEl.removeEventListener('touchcancel', onTouchEnd)
+    pageEl = null
+  }
+  document.removeEventListener('visibilitychange', onVisible)
 })
 </script>
 
 <template>
-  <div class="lot-page">
+  <div ref="pageRef" class="lot-page">
+    <!-- 下拉刷新开奖：收起高度 0，拉多少给多少 -->
+    <div
+      class="lot-pull"
+      :class="{ ready: pullDist >= PULL_FIRE, dragging: pullDist > 0 && !refreshing }"
+      :style="{ height: `${pullDist}px` }"
+    >
+      <span v-if="refreshing">正在同步开奖…</span>
+      <span v-else-if="pullDist >= PULL_FIRE">松开刷新开奖</span>
+      <span v-else>下拉刷新开奖</span>
+    </div>
     <div class="lot-draw-line">
       <span :class="{ 'lot-open': dayHint.open }">
         <PixelIcon name="clock" :size="11" />
