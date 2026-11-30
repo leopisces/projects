@@ -2269,3 +2269,444 @@ body::after {
     opacity: 0;
   }
 }
+
+/* ---------- 百万（今日号码） ---------- */
+.lot-setup {
+  margin-bottom: 10px;
+}
+
+.lot-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.lot-label {
+  font-size: 12px;
+  color: var(--text-dim);
+  letter-spacing: 0.08em;
+  flex-shrink: 0;
+  width: 30px;
+}
+
+.lot-stepper {
+  display: flex;
+  align-items: center;
+  border: var(--px) solid var(--line);
+  background: var(--bg-inset);
+  box-shadow: var(--shadow);
+}
+
+.lot-step {
+  border: none;
+  box-shadow: none;
+  padding: 2px 9px;
+  font-size: 14px;
+  line-height: 1.2;
+  background: transparent;
+}
+
+.lot-step:active {
+  transform: none;
+  background: var(--bg-soft);
+}
+
+.lot-count {
+  min-width: 22px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--yellow);
+}
+
+.lot-seg-sm {
+  flex: 1;
+  margin-bottom: 0;
+  box-shadow: none;
+}
+
+.lot-seg-sm .seg-btn {
+  padding: 3px 0;
+  font-size: 11px;
+}
+
+.lot-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.lot-actions .btn {
+  flex: 1;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 7px 6px;
+  font-size: 12px;
+}
+
+.lot-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--text-mute);
+}
+
+.lot-toast {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--green);
+  letter-spacing: 0.06em;
+}
+
+.lot-draw-line {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-dim);
+  padding: 0 2px;
+  margin-bottom: 2px;
+}
+
+.lot-draw-line .mini {
+  text-align: right;
+}
+
+/* 号码球 */
+.lot-group {
+  margin-bottom: 10px;
+  padding: 10px 12px;
+}
+
+.lot-group-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+
+.lot-idx {
+  font-size: 12px;
+  color: var(--yellow);
+  letter-spacing: 0.08em;
+}
+
+.lot-balls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 9px 0 7px;
+}
+
+.ball {
+  width: 30px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  border: var(--px) solid var(--ink);
+  box-shadow: 2px 2px 0 var(--ink);
+  letter-spacing: 0.02em;
+}
+
+.ball-red {
+  background: #c2334c;
+  color: #fff2f4;
+}
+
+.ball-blue {
+  background: #2f6fbe;
+  color: #eef6ff;
+}
+
+.ball.dim {
+  opacity: 0.72;
+}
+
+.lot-ball-sep {
+  width: 0;
+  height: 22px;
+  border-left: var(--px) dashed var(--line);
+  margin: 0 3px;
+}
+
+.lot-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.tag.mute {
+  color: var(--text-mute);
+  border-color: var(--line-dim);
+}
+
+.tag.warn {
+  color: var(--yellow);
+  border-color: var(--yellow);
+}
+
+/* 概率条 */
+.lot-prob {
+  padding: 10px 12px;
+}
+
+.lot-bar {
+  display: grid;
+  grid-template-columns: 26px 1fr 48px;
+  align-items: center;
+  gap: 8px;
+  margin: 5px 0;
+}
+
+.lot-bar-n {
+  font-size: 12px;
+  color: var(--yellow);
+}
+
+.lot-bar-track {
+  height: 9px;
+  background: var(--bg-inset);
+  border: var(--px) solid var(--line-dim);
+  overflow: hidden;
+}
+
+.lot-bar-track > i {
+  display: block;
+  height: 100%;
+  background: repeating-linear-gradient(
+    90deg,
+    var(--green) 0 6px,
+    var(--green-deep) 6px 8px
+  );
+}
+
+.lot-bar-v {
+  font-size: 11px;
+  color: var(--text-dim);
+  text-align: right;
+}
+
+.lot-cold {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: var(--px) dashed var(--line-dim);
+}
+
+.lot-ai {
+  margin-top: 10px;
+  border-color: var(--purple);
+}
+
+.lot-ai-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-bottom: 6px;
+}
+
+.lot-ai-tag {
+  font-size: 12px;
+  color: var(--purple);
+  letter-spacing: 0.08em;
+}
+
+.lot-ai-text {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--text-dim);
+}
+
+.lot-last {
+  padding: 10px 12px;
+}
+
+.lot-page {
+  padding-bottom: 4px;
+}
+
+/* 玩法按钮上的「今日开奖」小点 */
+.seg-btn {
+  position: relative;
+}
+
+.lot-auto-dot {
+  position: absolute;
+  top: 3px;
+  right: 4px;
+  width: 4px;
+  height: 4px;
+  background: var(--yellow);
+  box-shadow: 0 0 0 1px var(--ink);
+}
+
+.lot-draw-line .lot-open {
+  color: var(--yellow);
+}
+
+/* 非开奖日：今日无百万 */
+.lot-empty {
+  margin-top: 10px;
+  padding: 26px 14px;
+  text-align: center;
+  border-style: dashed;
+}
+
+.lot-empty-title {
+  font-size: 20px;
+  letter-spacing: 0.16em;
+  color: var(--yellow);
+  text-shadow: 2px 2px 0 var(--ink);
+}
+
+.lot-empty-sub {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text-mute);
+}
+
+.lot-empty-next {
+  margin-top: 14px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-dim);
+  border: var(--px) dashed var(--line);
+  padding: 4px 8px;
+}
+
+.lot-empty.tip {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-style: solid;
+  border-color: var(--line-dim);
+  font-size: 12px;
+  color: var(--text-mute);
+  text-align: left;
+  box-shadow: none;
+}
+
+/* 单注推荐标记 */
+.lot-rec {
+  font-style: normal;
+  font-size: 10px;
+  color: var(--ink);
+  background: var(--yellow);
+  padding: 0 4px;
+  margin-right: 5px;
+  vertical-align: 1px;
+}
+
+/* 确认已买 */
+.lot-confirm {
+  margin: 10px 0 2px;
+  padding: 10px 12px;
+  border-color: var(--green-deep);
+}
+
+.lot-confirm-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.lot-confirm-sub {
+  margin-top: 3px;
+}
+
+.lot-confirm-btn {
+  margin-top: 8px;
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+
+.lot-confirmed {
+  color: var(--green);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* 已买列表 */
+.lot-sync-msg {
+  font-size: 12px;
+  color: var(--text-mute);
+  padding: 0 2px 6px;
+}
+
+.lot-bet {
+  margin-bottom: 8px;
+  padding: 10px 12px;
+}
+
+.lot-bet-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-dim);
+  padding-bottom: 6px;
+  border-bottom: var(--px) dashed var(--line-dim);
+}
+
+.lot-bet-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 7px;
+}
+
+.ball.sm {
+  width: 24px;
+  height: 24px;
+  font-size: 11px;
+  box-shadow: 1px 1px 0 var(--ink);
+}
+
+.lot-bet-hit {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-mute);
+  letter-spacing: 0.04em;
+}
+
+.lot-bet-hit.win {
+  color: var(--yellow);
+}
+
+.lot-bet-foot {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: var(--px) dashed var(--line-dim);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-mute);
+}
+
+.lot-win {
+  color: var(--green);
+}

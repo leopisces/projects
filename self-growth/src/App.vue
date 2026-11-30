@@ -4,6 +4,7 @@ import LogPage from './components/LogPage.vue'
 import HistoryPage from './components/HistoryPage.vue'
 import CalendarPage from './components/CalendarPage.vue'
 import StatsPage from './components/StatsPage.vue'
+import LotteryPage from './components/LotteryPage.vue'
 import MinePage from './components/MinePage.vue'
 import PixelIcon from './components/PixelIcon.vue'
 import SplashScreen from './components/SplashScreen.vue'
@@ -14,6 +15,7 @@ const tabs = [
   { id: 'history', sprite: 'history', label: '流水' },
   { id: 'calendar', sprite: 'calendar', label: '日历' },
   { id: 'stats', sprite: 'stats', label: '统计' },
+  { id: 'lottery', sprite: 'ball', label: '百万' },
   { id: 'mine', sprite: 'mine', label: '我的' },
 ]
 const tab = ref('log')
@@ -59,6 +61,7 @@ watch(tab, () => {
         <HistoryPage v-else-if="tab === 'history'" key="history" />
         <CalendarPage v-else-if="tab === 'calendar'" key="calendar" />
         <StatsPage v-else-if="tab === 'stats'" key="stats" />
+        <LotteryPage v-else-if="tab === 'lottery'" key="lottery" />
         <MinePage v-else key="mine" />
       </Transition>
     </main>

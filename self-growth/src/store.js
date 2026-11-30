@@ -40,8 +40,84 @@ function defaultSettings() {
   }
 }
 
+function defaultLottery() {
+  return {
+    v: 2, // 2 = 每天默认一组（v1 默认 5 组），老数据读进来后重置成 1
+    day: '', // 这一批号码的生成日期（YYYY-MM-DD），换天即重出
+    game: 'ssq',
+    count: 1, // 每天默认只推荐一组，用户可加到 10 注
+    strategy: 'balance',
+    windowSize: 100,
+    groups: { ssq: [], dlt: [] },
+    // AI 参与过的评分（当天有效）：{ day, game, summary, main:{n:score}, extra:{n:score}, at }
+    ai: null,
+    // 已确认购买：{ id, day, game, issue, price, sets:[{main,extra}], confirmedAt, result }
+    bets: [],
+    // 运行时从 500.com 同步到的新开奖（补在 bundle 快照之上）
+    drawCache: { ssq: [], dlt: [] },
+  }
+}
+
+function normalizeLottery(src) {
+  const base = defaultLottery()
+  const s = src && typeof src === 'object' ? src : {}
+  const clampInt = (v, lo, hi, dflt) => {
+    const n = Math.round(Number(v))
+    return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : dflt
+  }
+  const cleanGroups = (list) =>
+    (Array.isArray(list) ? list : [])
+      .filter((g) => g && Array.isArray(g.main) && Array.isArray(g.extra))
+      .map((g, i) => ({
+        index: i + 1,
+        main: g.main.map(Number).filter(Number.isInteger),
+        extra: g.extra.map(Number).filter(Number.isInteger),
+        shape: g.shape || null,
+        score: Number(g.score) || 0,
+      }))
+  // v1（默认 5 组）升上来时，把注数与当天号码重置成「一组推荐」
+  const migrated = Number(s.v) >= 2
+  return {
+    ...base,
+    v: 2,
+    day: String(s.day || ''),
+    game: s.game === 'dlt' ? 'dlt' : 'ssq',
+    count: migrated ? clampInt(s.count, 1, 10, 1) : 1,
+    strategy: ['balance', 'hot', 'cold'].includes(s.strategy) ? s.strategy : 'balance',
+    windowSize: [0, 30, 50, 100].includes(Number(s.windowSize)) ? Number(s.windowSize) : 100,
+    groups: migrated
+      ? { ssq: cleanGroups(s.groups?.ssq), dlt: cleanGroups(s.groups?.dlt) }
+      : { ssq: [], dlt: [] },
+    ai: migrated && s.ai && typeof s.ai === 'object' ? s.ai : null,
+    // 已买记录与开奖缓存不受 v1→v2 迁移影响，老数据也保留
+    bets: (Array.isArray(s.bets) ? s.bets : [])
+      .slice(0, 60)
+      .map((b, i) => ({
+        id: String(b?.id || `bet-${i}`),
+        day: String(b?.day || ''),
+        game: b?.game === 'dlt' ? 'dlt' : 'ssq',
+        issue: String(b?.issue || ''),
+        price: Number(b?.price) || 2,
+        sets: (Array.isArray(b?.sets) ? b.sets : [])
+          .map((g) => ({
+            main: (Array.isArray(g?.main) ? g.main : []).map(Number).filter(Number.isInteger),
+            extra: (Array.isArray(g?.extra) ? g.extra : []).map(Number).filter(Number.isInteger),
+          }))
+          .filter((g) => g.main.length),
+        confirmedAt: Number(b?.confirmedAt) || 0,
+        ai: b?.ai && typeof b.ai === 'object' ? b.ai : null,
+        result: b?.result && typeof b.result === 'object' ? b.result : null,
+      }))
+      .filter((b) => b.sets.length),
+    drawCache: {
+      ssq: Array.isArray(s.drawCache?.ssq) ? s.drawCache.ssq.slice(0, 60) : [],
+      dlt: Array.isArray(s.drawCache?.dlt) ? s.drawCache.dlt.slice(0, 60) : [],
+    },
+  }
+}
+
 function defaultState() {
-  return { version: 2, settings: defaultSettings(), entries: [] }
+  return { version: 2, settings: defaultSettings(), entries: [], lottery: defaultLottery() }
 }
 
 function normalize(src) {
@@ -61,6 +137,7 @@ function normalize(src) {
   return {
     version: 2,
     settings,
+    lottery: normalizeLottery(s.lottery),
     entries: (Array.isArray(s.entries) ? s.entries : []).map((e) => ({
       id: e.id || uid(),
       ts: Number(e.ts) || Date.now(),
@@ -160,7 +237,12 @@ export async function hydrateNative() {
       persistNow() // 空库（首次升级）：把当前 localStorage 的数据写进去
       return false
     }
-    const next = normalize({ version: 2, settings: data.settings || {}, entries: data.entries })
+    const next = normalize({
+      version: 2,
+      settings: data.settings || {},
+      lottery: data.lottery || state.lottery,
+      entries: data.entries,
+    })
     if (next.entries.length >= state.entries.length) {
       Object.assign(state, next)
       persistNow()

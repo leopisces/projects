@@ -7,6 +7,7 @@
   "scripts": {
     "copy-wasm": "node -e \"const fs=require('fs');const path=require('path');const cands=['node_modules/jeep-sqlite/node_modules/sql.js/dist/sql-wasm.wasm','node_modules/sql.js/dist/sql-wasm.wasm'];const src=cands.find(p=>fs.existsSync(p));if(!src){console.error('找不到 sql-wasm.wasm，候选路径：'+cands.join(', '));process.exit(1)}fs.mkdirSync('public/assets',{recursive:true});fs.copyFileSync(src,'public/assets/sql-wasm.wasm');console.log('wasm <- '+src)\"",    "predev": "npm run copy-wasm",
     "dev": "vite",
+    "fetch:lottery": "node tools/fetch-lottery.mjs",
     "prebuild": "npm run copy-wasm",
     "build": "vite build",
     "preview": "vite preview"

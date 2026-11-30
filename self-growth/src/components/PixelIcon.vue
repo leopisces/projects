@@ -382,6 +382,17 @@ const SPRITES = {
     '...XX...',
     '...XX...',
   ],
+  // 彩票球（百万）
+  ball: [
+    '..XXXX..',
+    '.XX.XXX.',
+    'XXX.XXXX',
+    'XXXXXXXX',
+    'XXXXXXXX',
+    'XXXXXXXX',
+    '.XXXXXX.',
+    '..XXXX..',
+  ],
   // 文档（规则）
   book: [
     'XXXXXXXX',

@@ -15,6 +15,22 @@ const llmProxy = {
   },
 }
 
+// 开奖结果同步：网页端直连 500.com 会被 CORS 拦，dev/preview 走同源代理
+const lotteryProxy = {
+  '/lottery-src': {
+    target: 'https://datachart.500.com',
+    changeOrigin: true,
+    secure: true,
+    // 500.com 没带浏览器 UA 会回 567（无 UA 的探针请求一律拦）
+    headers: {
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36',
+      Referer: 'https://datachart.500.com/',
+    },
+    rewrite: (path) => path.replace(/^\/lottery-src/, ''),
+  },
+}
+
 export default defineConfig({
   // 相对路径：build 产物可以放在任意静态目录 / 子路径下直接用
   base: './',
@@ -27,6 +43,6 @@ export default defineConfig({
     // sql.js 的 wasm 约 660KB，作为单独资源输出而不内联成 base64
     assetsInlineLimit: 0,
   },
-  server: { host: true, proxy: llmProxy },
-  preview: { host: true, proxy: llmProxy },
+  server: { host: true, proxy: { ...llmProxy, ...lotteryProxy } },
+  preview: { host: true, proxy: { ...llmProxy, ...lotteryProxy } },
 })

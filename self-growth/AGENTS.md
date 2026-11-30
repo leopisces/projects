@@ -23,9 +23,12 @@ self-growth/
 │   ├── storage-native.js     # SQLite 层：建表、整表事务写入、启动回灌、图片 blob 读写
 │   ├── photos.js             # 图片：压缩 / 落库 / objectURL 引用计数
 │   ├── dimensions.js         # 五维定义、挑战等级轴、分值档位
-│   ├── App.vue               # 顶栏 + 五个 Tab（无路由）
-│   └── components/           # LogPage / HistoryPage / CalendarPage / StatsPage / MinePage
+│   ├── lottery.js            # 百万：历史统计 → 模型份额 → 形态过滤选号 → AI 评分混合
+│   ├── data/lottery-history.json  # 双色球 3534 期 / 大乐透 2954 期（tools/ 生成，入库）
+│   ├── App.vue               # 顶栏 + 六个 Tab（无路由：记录/流水/日历/统计/百万/我的）
+│   └── components/           # LogPage / HistoryPage / CalendarPage / StatsPage / LotteryPage / MinePage
 │                             # + PhotoStrip（缩略图条）/ PhotoViewer（全屏看图）
+├── tools/fetch-lottery.mjs   # 抓 500.com 历史开奖 → src/data/lottery-history.json
 ├── public/assets/            # sql-wasm.wasm（npm run copy-wasm 生成，gitignored）
 ├── android/                  # Capacitor Android 工程（com.leopisces.growth，minSdk 24 / target 36）
 ├── assets/icon-only.png      # 1024 图标源（由 icon-src.html 渲染）→ npx @capacitor/assets generate
@@ -40,6 +43,10 @@ self-growth/
           → 失败则 localScore() 降级（source='rule'）
           → 预览卡（可改维度/基础分/挑战系数）→ addScoredEntry()
           → 同类每日上限、负向不计分在此生效
+
+百万：pickGameForDay() 定当天玩法 → computeStats()（频次/遗漏/走势 + 和值奇偶分位）
+      → modelScores()（策略加权 + 可选 AI 评分，softmax 成模型份额）
+      → generateGroups()（按份额不放回抽样 + 形态过滤 + 注间差异）→ 当天固化在 state.lottery
 ```
 
 ## HARD RULES
@@ -59,14 +66,16 @@ npm run dev          # 开发 :5173（predev 自动拷 sql-wasm.wasm）
 npm run build        # → dist/（含 rulebook.md + assets/sql-wasm.wasm）
 npm run preview      # 预览产物
 npm run copy-wasm    # 手动同步 wasm（predev/prebuild 已自动跑）
+npm run fetch:lottery # 重抓双色球/大乐透全量历史 → src/data/lottery-history.json（会改 bundle，重抓后要重打 APK）
 
 # ---- 打 APK（Capacitor，本机已装 JDK21 + Android SDK 36）----
 npm run build && npx cap sync android      # 先 build 再拷进 android 工程
 cd android && ./gradlew assembleDebug      # → app/build/outputs/apk/debug/app-debug.apk
 ```
 
-环境：`JAVA_HOME=C:\Users\Leopisces\tools\jdk-21.0.13+9`、
-`ANDROID_HOME=C:\Users\Leopisces\tools\android-sdk`（platform-tools + platforms;android-36 + build-tools;36.0.0）。
+环境（2026-11-30 实测）：`JAVA_HOME=E:\Dev\JDK\jdk-21.0.13+9`、
+`ANDROID_HOME=E:\Dev\Android`（platform-tools 37 + platforms;android-36 + build-tools 34/35；
+AGP 8.13 用 35.0.0 也能过，不必强装 36）。本机 adb 不在 PATH：`/e/Dev/Android/platform-tools/adb.exe`。
 `android/local.properties` 的 `sdk.dir` **必须用正斜杠**（`C:/...`）——反斜杠会被 properties 当转义，
 报 `java.io.IOException: 文件名、目录名或卷标语法不正确`。该文件机器相关，已 gitignore。
 首次构建下载 Gradle 8.14.3（~200MB），之后增量约 1.5 分钟。
@@ -87,6 +96,10 @@ cd android && ./gradlew assembleDebug      # → app/build/outputs/apk/debug/app
 | `src/store.js` | `addScoredEntry()` 处理同类上限与负向；`monthStats()` 出月度账本；`dimensionTotalsBetween()` 供能力图环比 |
 | `src/components/StatsPage.vue` | 能力雷达（实线本期 / 虚线上期）+ 月度账本日历 + 14 天柱状 |
 | `src/components/MinePage.vue` | 规则文档可编辑覆盖，存 `settings.rulebookOverride`，可恢复内置版 |
+| `src/lottery.js` | `pickGameForDay()` 按星期几定玩法（二/四/日双色球，一/三/六大乐透，周五无）；`computeStats()` 出频次/遗漏/z 分/近 10 期走势 + 和值奇偶分位；`modelScores()` softmax 成「模型份额」（TEMPER=0.5 压平，不压会一注独占 20%）；`generateGroups()` Efraimidis–Spirakis 加权不放回 + 三层形态过滤（和值/奇偶 → 三区/连号 → 大小/上期重号）+ 注间重叠限制，600 次不过就逐级放宽 |
+| `src/data/lottery-history.json` | 500.com 历史（双色球 3534 期 / 大乐透 2954 期），构建时 import 进 bundle，运行时不联网；APK 内也不发请求 |
+| `src/lottery.js` 结算段 | `fetchLatestDraws()` 抓 500.com 区间（APK 直连 / 网页走 `/lottery-src` 代理，缺浏览器 UA 会被回 567）→ `registerDraws()` 合并进 `drawsOf()`；`evaluateTicket()` 按 `PRIZES` 表判奖级，一/二等奖是浮动奖只报等级 |
+| `src/components/LotteryPage.vue` | 每天默认只推 1 注（`ensureToday()` 把 count 重置为 1，`normalizeLottery` v1→v2 迁移也重置）；开奖日才显示选号器；周五（两彩都不开）整页只显示「今日无百万」+ 下一场预告；每天首次打开自动换天重出，跨零点定时器每分钟对一次日期 |
 
 ## ANTI-PATTERNS
 - 把图片 base64 塞进 `entries` 字段（localStorage ~5MB + 每次全量 `JSON.stringify`，必卡死）。图片一律走 `photos.js` → SQLite blob，entry 只留 `photoIds`。
@@ -99,6 +112,8 @@ cd android && ./gradlew assembleDebug      # → app/build/outputs/apk/debug/app
 - 雷达图按绝对值缩放导致空数据全塌成一点（用 `dimMax` 且最小 0.04 兜底）。
 - 改完 `entries` 字段结构却复用旧 `STORAGE_KEY` 且不加 `normalize()` 兜底 → 老数据 NaN。
 - 在 APK 里留 `/llm-proxy` 相对路径（无反代必失败，必须绝对地址 + CapacitorHttp）。
+- 把「模型份额」当成真实中奖概率写进界面（每一注中头奖概率恒等，只是选号分布不同）。
+- 非开奖日还去 `generateGroups()`（`regenerate()` 已拦 `isDrawDay`）。
 
 ## NOTES
 - 默认模型：DeepSeek `deepseek-chat`，`apiBase = /llm-proxy/v1`（走 vite 反代）；换厂商只改 `config.local.js` 的 `apiBase` / `model`。
@@ -109,3 +124,7 @@ cd android && ./gradlew assembleDebug      # → app/build/outputs/apk/debug/app
 - 不再有启动 Toast（测试提示已按用户要求移除）；`MainActivity.onCreate` 里保留 `webView.clearCache(true)` 防止旧资源被缓存。
 - 语音功能已弃用（用户机型没有可用语音引擎 + 调试成本高），`src/speech.js` 与 `@capacitor-community/speech-recognition` 已删除，录入只走打字。
 - 诊断上报：`src/diag.js` 会把 boot/tap/diag 事件 POST 到 `192.168.0.107:8787`（`node tools/diag-server.mjs`，日志写 `tools/diag.log`），仅同一 WiFi 下有效，失败静默。
+- **百万（2026-11-30 上线）**：五维/评分体系之外的独立 Tab，不写 `entries`，不碰成长值；数据存在 `state.lottery`（`localStorage` + SQLite `kv.lottery`，与 settings 同一套双写）。
+- 开奖节奏：双色球 二/四/日 21:15，大乐透 一/三/六 21:25，周五两彩都停 → 那天全页变「今日无百万」。
+- 已买：确认后写 `state.lottery.bets`，进页面先静默同步开奖再结算（先按 issue 匹配、再按开奖日期兜底）；一/二等奖只显示「浮动大奖」不给金额。
+- 用户口径（2026-11-30）：接口历史数据做概率分析是功能本身的需求，界面上按「模型估计」标注即可，**不写“能提高中奖率”**；官方/学术结论（历史数据无法预测开奖）记录在 `docs/百万.md`。

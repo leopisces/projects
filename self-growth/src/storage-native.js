@@ -106,6 +106,7 @@ export async function saveNative(snapshot) {
   const set = [
     { statement: 'DELETE FROM entries', values: [] },
     { statement: "INSERT OR REPLACE INTO kv (key, value) VALUES ('settings', ?)", values: [JSON.stringify(snapshot.settings || {})] },
+    { statement: "INSERT OR REPLACE INTO kv (key, value) VALUES ('lottery', ?)", values: [JSON.stringify(snapshot.lottery || null)] },
   ]
   for (const e of snapshot.entries || []) {
     set.push({
@@ -124,6 +125,7 @@ export async function loadNative() {
   if (!db) return null
   const rows = await db.query('SELECT data FROM entries ORDER BY ts ASC, id ASC')
   const settingsRow = await db.query("SELECT value FROM kv WHERE key = 'settings'")
+  const lotteryRow = await db.query("SELECT value FROM kv WHERE key = 'lottery'")
   const entries = (rows.values || [])
     .map((r) => {
       try {
@@ -142,7 +144,16 @@ export async function loadNative() {
       settings = null
     }
   }
-  return { entries, settings }
+  const rawLottery = lotteryRow.values?.[0]?.value
+  let lottery = null
+  if (rawLottery) {
+    try {
+      lottery = JSON.parse(rawLottery)
+    } catch {
+      lottery = null
+    }
+  }
+  return { entries, settings, lottery }
 }
 
 export async function clearNative() {
