@@ -371,6 +371,77 @@ const MAX_TRIES_PER_GROUP = 600
  * 生成 count 注。
  * 每侧按模型份额加权抽样，尽量满足形态约束，并保证注与注之间有差异。
  */
+/**
+ * 未来 N 期（含最近一期）的期号与开奖日期，用于「多期投注」。
+ * 期号按「上一期 + i」推，跨年时按当年 150 期左右估算翻年到下一年的 001。
+ */
+export function upcomingPeriods(gameId, count = 1, now = new Date()) {
+  const game = GAMES[gameId]
+  const latest = drawsOf(gameId)[0]
+  if (!latest) return []
+  const n = Math.max(1, Math.min(10, Math.round(Number(count) || 1)))
+  const nextIssueNo = (prev) => {
+    const year = Math.floor(prev / 1000)
+    const seq = prev % 1000
+    return seq >= 150 ? (year + 1) * 1000 + 1 : prev + 1
+  }
+
+  const out = []
+  let issue = Number(latest.issue) || 0
+  let cursor = new Date(now)
+  while (out.length < n) {
+    // 找 cursor 之后最近的开奖日
+    let found = null
+    for (let offset = 0; offset < 14 && !found; offset += 1) {
+      const d = new Date(cursor)
+      d.setDate(d.getDate() + offset)
+      if (!game.drawDays.includes(d.getDay())) continue
+      const [hh, mm] = game.drawTime.split(':').map(Number)
+      const at = new Date(d)
+      at.setHours(hh, mm, 0, 0)
+      if (out.length === 0 && offset === 0 && at.getTime() <= now.getTime()) continue // 今天已开奖 → 从下一期算
+      if (offset === 0 && out.length > 0) continue
+      found = at
+    }
+    if (!found) break
+    issue = nextIssueNo(issue)
+    const p = (x) => String(x).padStart(2, '0')
+    out.push({
+      issue: String(issue),
+      date: `${found.getFullYear()}-${p(found.getMonth() + 1)}-${p(found.getDate())}`,
+      label: `${p(found.getMonth() + 1)}/${p(found.getDate())} 周${DAY_NAMES[found.getDay()]}`,
+    })
+    cursor = new Date(found.getTime() + 60 * 60 * 1000)
+  }
+  return out
+}
+
+/**
+ * 「本周常规」：本周还剩几期（含今天未过的），给一键套用用。
+ * 用户习惯：一周买两种各 1 注 —— 双色球 3 期 × 2 元 = 6，大乐透 3 期 × 3 元（含追加）= 9，共 15 元。
+ */
+export function weekPlan(now = new Date(), { append = true, skip = {} } = {}) {
+  const out = {}
+  const end = new Date(now)
+  end.setDate(end.getDate() + (7 - ((now.getDay() + 6) % 7) - 1)) // 本周日
+  end.setHours(23, 59, 59, 999)
+  for (const game of Object.values(GAMES)) {
+    const skipSet = new Set((skip[game.id] || []).map(String))
+    const list = upcomingPeriods(game.id, 12, now)
+    let periods = 0
+    for (const p of list) {
+      const at = new Date(`${p.date}T${game.drawTime}:00`)
+      if (Number.isNaN(at.getTime())) continue
+      if (at.getTime() > end.getTime()) break
+      if (skipSet.has(String(p.issue))) continue // 已经买过的期次不再算
+      periods += 1
+    }
+    const unit = game.price + (game.append && append ? game.append.price : 0)
+    out[game.id] = { periods, unit, cost: periods * unit }
+  }
+  return out
+}
+
 /** 推荐用的小号池大小：份额前 N 名（2026-11-30 起推荐只从池内抽，保证"推荐号"贴合概率榜） */
 export function candidatePool(game, total) {
   return Math.max(game.main.count * 3, Math.ceil(total * 0.55))

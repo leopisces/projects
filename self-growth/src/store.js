@@ -42,7 +42,7 @@ function defaultSettings() {
 
 function defaultLottery() {
   return {
-    v: 2, // 2 = 每天默认一组（v1 默认 5 组），老数据读进来后重置成 1
+    v: 3, // 2 = 每天默认一组；3 = 默认「未来 3 期 · 每期 1 注」
     day: '', // 这一批号码的生成日期（YYYY-MM-DD），换天即重出
     game: 'ssq',
     count: 1, // 每天默认只推荐一组，用户可加到 10 注
@@ -55,6 +55,10 @@ function defaultLottery() {
     selectedIndex: 0,
     // 大乐透追加投注（+1 元/注，中一/二等奖多拿 80%）—— 用户习惯「一注加倍」，默认开
     append: true,
+    // 多期投注：连买几期（1–10），每期各自一组号码 —— 默认「未来 3 期 · 每期 1 注」
+    periods: 3,
+    // 当前正在看/分析的是第几期（0 = 本期）
+    periodIndex: 0,
     // 已确认购买：{ id, day, game, issue, price, sets:[{main,extra}], confirmedAt, result }
     bets: [],
     // 运行时从 500.com 同步到的新开奖（补在 bundle 快照之上）
@@ -81,12 +85,14 @@ function normalizeLottery(src) {
       }))
   // v1（默认 5 组）升上来时，把注数与当天号码重置成「一组推荐」
   const migrated = Number(s.v) >= 2
+  const vNum = Number(s.v) || 1
   return {
     ...base,
     v: 2,
     day: String(s.day || ''),
     game: s.game === 'dlt' ? 'dlt' : 'ssq',
-    count: migrated ? clampInt(s.count, 1, 10, 1) : 1,
+    // v3 起「每期 1 注 × 未来 3 期」是默认；老数据统一重置一次
+    count: migrated && vNum >= 3 ? clampInt(s.count, 1, 10, 1) : 1,
     strategy: ['balance', 'hot', 'cold'].includes(s.strategy) ? s.strategy : 'balance',
     windowSize: [0, 30, 50, 100].includes(Number(s.windowSize)) ? Number(s.windowSize) : 100,
     groups: migrated
@@ -95,6 +101,10 @@ function normalizeLottery(src) {
     ai: migrated && s.ai && typeof s.ai === 'object' ? s.ai : null,
     selectedIndex: Math.max(0, Math.min(9, Math.round(Number(s.selectedIndex) || 0))),
     append: s.append === undefined ? true : Boolean(s.append),
+    // v3 起默认 3 期；老数据（v2 及以前没有 periods）直接给 3
+    periods:
+      vNum >= 3 ? Math.max(1, Math.min(10, Math.round(Number(s.periods) || 3))) : 3,
+    periodIndex: Math.max(0, Math.min(9, Math.round(Number(s.periodIndex) || 0))),
     // 已买记录与开奖缓存不受 v1→v2 迁移影响，老数据也保留
     bets: (Array.isArray(s.bets) ? s.bets : [])
       .slice(0, 60)

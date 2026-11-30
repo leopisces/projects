@@ -2868,3 +2868,177 @@ body::after {
   margin-top: 3px;
   color: var(--text-mute);
 }
+
+/* 多期投注：期次 chips / 已买逐期结果 */
+.lot-periods {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: -2px 0 8px 38px;
+}
+
+.lot-period-chip {
+  font-size: 11px;
+  padding: 1px 6px;
+  border: var(--px) solid var(--line-dim);
+  color: var(--text-mute);
+}
+
+.lot-period-chip.on {
+  color: var(--yellow);
+  border-color: var(--yellow);
+}
+
+.lot-bet-periods {
+  margin-top: 8px;
+  border-top: var(--px) dashed var(--line-dim);
+  padding-top: 6px;
+}
+
+.lot-bet-period {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-mute);
+  padding: 1px 0;
+}
+
+.lot-bet-period .lot-win {
+  color: var(--green);
+}
+
+/* 本周常规快捷条 */
+.lot-week {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  margin-bottom: 8px;
+  border: var(--px) dashed var(--line-dim);
+  background: var(--bg-inset);
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.lot-week-main b {
+  color: var(--yellow);
+  font-weight: 400;
+  margin-left: 2px;
+}
+
+.lot-week .mini {
+  flex: 1;
+}
+
+/* 期次 chip 上的注数 */
+.lot-period-chip em {
+  font-style: normal;
+  color: var(--text-mute);
+  margin-left: 3px;
+}
+
+/* 已买里的逐期号码 */
+.lot-bet-period-sets {
+  margin-left: 8px;
+}
+
+/* 生成选项：未来 N 期 · 每期 M 注 */
+.lot-gen-row {
+  margin-bottom: 4px;
+}
+
+.lot-gen-opts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.lot-gen-sum {
+  margin: 0 0 8px 38px;
+  font-size: 12px;
+  color: var(--text-mute);
+}
+
+.lot-gen-sum b {
+  color: var(--yellow);
+  font-weight: 400;
+}
+
+/* 已买：按期分块 */
+.lot-bet-period-block {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: var(--px) dashed var(--line-dim);
+}
+
+.lot-bet-period-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--text-mute);
+  margin-bottom: 4px;
+}
+
+.lot-week-bought {
+  font-size: 11px;
+  color: var(--green);
+  border: var(--px) solid var(--green-deep);
+  padding: 0 4px;
+}
+
+/* 生成行 / 本周条：别把词拆到下一行 */
+.lot-gen-opts {
+  gap: 4px;
+  font-size: 11px;
+}
+
+.lot-gen-opts .lot-step {
+  padding: 2px 6px;
+  font-size: 13px;
+}
+
+.lot-gen-opts .lot-count {
+  min-width: 16px;
+  font-size: 12px;
+}
+
+.lot-week {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.lot-week .mini {
+  flex: 1 1 100%;
+  order: 3;
+  font-size: 11px;
+}
+
+.lot-week-main {
+  flex: 0 0 auto;
+}
+
+/* 每期一块：期标题 + 该期的号码卡 */
+.lot-period-block {
+  margin-bottom: 4px;
+}
+
+.lot-period-title {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 2px 4px;
+  font-size: 12px;
+  color: var(--text-mute);
+  border-bottom: var(--px) dashed var(--line-dim);
+  margin-bottom: 6px;
+}
+
+.lot-period-block.active .lot-period-title {
+  color: var(--yellow);
+  border-color: var(--yellow);
+}
