@@ -2771,6 +2771,16 @@ body::after {
   margin-left: auto;
 }
 
+/* 已买卡第二行：开奖日 · 购买日（预买 11-30 / 开奖 12-02 分开看） */
+.lot-bet-sub {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 8px;
+  row-gap: 2px;
+  padding: 4px 0 0;
+  color: var(--text-dim);
+}
+
 .lot-bet-row {
   display: flex;
   flex-wrap: wrap;
@@ -3080,9 +3090,34 @@ body::after {
 .lot-bet-period-head {
   display: flex;
   justify-content: space-between;
+  align-items: center;
   font-size: 11px;
   color: var(--text-mute);
   margin-bottom: 4px;
+}
+
+/* 期状态：已结算（绿）/ 待开奖（灰） */
+.lot-bet-state-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lot-bet-state {
+  font-style: normal;
+  font-size: 10px;
+  line-height: 1.5;
+  padding: 0 4px;
+  border: var(--px) solid currentColor;
+  white-space: nowrap;
+}
+
+.lot-bet-state.settled {
+  color: var(--green);
+}
+
+.lot-bet-state.pending {
+  color: var(--text-dim);
 }
 
 .lot-week-bought {

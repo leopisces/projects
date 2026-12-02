@@ -79,11 +79,21 @@ export function drawsOf(gameId) {
   if (!DRAW_CACHE.has(gameId)) {
     const raw = history?.[gameId]?.draws || []
     const map = new Map()
-    for (const [issue, date, main, extra] of raw) {
-      map.set(String(issue), { issue: String(issue), date: String(date), main: main.slice(), extra: extra.slice() })
+    for (const [issue, date, main, extra, pool] of raw) {
+      map.set(String(issue), {
+        issue: String(issue),
+        date: String(date),
+        main: main.slice(),
+        extra: extra.slice(),
+        // 奖池奖金（开奖后公布，元）；老快照没有这列就是 null
+        pool: Number(pool) > 0 ? Number(pool) : null,
+      })
     }
-    // 运行时补进来的新开奖（500.com 同步）盖在快照之上
-    for (const d of EXTRA.get(gameId) || []) map.set(d.issue, d)
+    // 运行时补进来的新开奖（500.com 同步）盖在快照之上；同步数据没带奖池就沿用快照的
+    for (const d of EXTRA.get(gameId) || []) {
+      const prev = map.get(d.issue)
+      map.set(d.issue, { ...prev, ...d, pool: d.pool != null ? d.pool : prev?.pool ?? null })
+    }
     const list = [...map.values()].sort((a, b) => Number(b.issue) - Number(a.issue)) // 新 → 旧
     DRAW_CACHE.set(gameId, list)
   }
@@ -841,6 +851,8 @@ export function registerDraws(gameId, rows) {
       date: String(row.date || ''),
       main: (row.main || []).slice(),
       extra: (row.extra || []).slice(),
+      // 奖池（开奖后公布）；缺失就存 null，合并时沿用快照里的值
+      pool: Number(row.pool) > 0 ? Number(row.pool) : null,
     })
     added += 1
   }
@@ -880,7 +892,9 @@ function parseHistoryHtml(html, gameId) {
     const extra = nums.slice(game.main.count).sort((a, b) => a - b)
     if (main.some((n) => n < game.main.min || n > game.main.max)) continue
     if (extra.some((n) => n < game.extra.min || n > game.extra.max)) continue
-    out.push({ issue, date, main, extra })
+    // 大乐透第 9 列是奖池奖金（双色球的列序不同，不取）
+    const pool = gameId === 'dlt' ? Number(String(cells[1 + game.main.count + game.extra.count] || '').replace(/,/g, '')) : null
+    out.push({ issue, date, main, extra, pool: Number(pool) > 0 ? Number(pool) : null })
   }
   out.sort((a, b) => Number(a.issue) - Number(b.issue))
   return out
@@ -913,6 +927,17 @@ export async function fetchLatestDraws(gameId, sinceIssue, timeout = 20000) {
 // ---------------------------------------------------------------
 // 中奖判定（固定奖级；一/二等奖是浮奖，只报等级不报金额）
 // ---------------------------------------------------------------
+//
+// 大乐透 2026-02-02（第 26014 期）起执行新规则：13 个中奖条件不变，9 个奖级合并为 7 个，
+// 三~七等奖固定奖金分「奖池 < 8 亿 / ≥ 8 亿」两档（官方规则第十五条）。
+// 26014 之前的开奖仍按旧 9 奖级表结算，否则历史票会算错。
+const DLT_NEW_RULES_FROM = 26014
+// 奖级表版本：变了就重算已结算的票（不升这个号，旧结果会一直按旧表留在 records 里）
+export const RULES_VERSION = 4
+
+// 大乐透奖池 ≥ 8 亿时，三~七等奖改用上浮后的固定奖金（官方规则第十五条）
+const HIGH_POOL_FROM = 800000000
+
 const PRIZE_TABLE = {
   ssq: [
     { key: '6+1', name: '一等奖', amount: null },
@@ -926,6 +951,7 @@ const PRIZE_TABLE = {
     { key: '1+1', name: '六等奖', amount: 5 },
     { key: '0+1', name: '六等奖', amount: 5 },
   ],
+  // 旧规则（≤ 26013 期，9 个奖级）
   dlt: [
     { key: '5+2', name: '一等奖', amount: null },
     { key: '5+1', name: '二等奖', amount: null },
@@ -941,29 +967,81 @@ const PRIZE_TABLE = {
     { key: '2+1', name: '九等奖', amount: 5 },
     { key: '0+2', name: '九等奖', amount: 5 },
   ],
+  // 新规则（≥ 26014 期，7 个奖级）：5+0 与 4+2 并为三等奖，4+0 与 3+2 并为五等奖
+  dltNew: [
+    { key: '5+2', name: '一等奖', amount: null },
+    { key: '5+1', name: '二等奖', amount: null },
+    { key: '5+0', name: '三等奖', amount: 5000, amountHighPool: 6666 },
+    { key: '4+2', name: '三等奖', amount: 5000, amountHighPool: 6666 },
+    { key: '4+1', name: '四等奖', amount: 300, amountHighPool: 380 },
+    { key: '4+0', name: '五等奖', amount: 150, amountHighPool: 200 },
+    { key: '3+2', name: '五等奖', amount: 150, amountHighPool: 200 },
+    { key: '3+1', name: '六等奖', amount: 15, amountHighPool: 18 },
+    { key: '2+2', name: '六等奖', amount: 15, amountHighPool: 18 },
+    { key: '3+0', name: '七等奖', amount: 5, amountHighPool: 7 },
+    { key: '1+2', name: '七等奖', amount: 5, amountHighPool: 7 },
+    { key: '2+1', name: '七等奖', amount: 5, amountHighPool: 7 },
+    { key: '0+2', name: '七等奖', amount: 5, amountHighPool: 7 },
+  ],
+}
+
+/** 开奖所属的奖级表：大乐透 26014 期起换新规，之前的仍走旧表 */
+function prizeTableOf(gameId, draw) {
+  if (gameId !== 'dlt') return PRIZE_TABLE[gameId] || []
+  return Number(draw?.issue) >= DLT_NEW_RULES_FROM ? PRIZE_TABLE.dltNew : PRIZE_TABLE.dlt
+}
+
+/**
+ * 本期是否适用「奖池 ≥ 8 亿」的固定奖金档（仅大乐透新规）。
+ * 奖池是开奖后公布的；本期奖金档位由开奖前的奖池决定 → 取上一期（更旧一期）的奖池。
+ */
+export function highPoolFor(gameId, draw) {
+  if (gameId !== 'dlt' || !draw) return false
+  const list = drawsOf(gameId)
+  const i = list.findIndex((d) => d.issue === String(draw.issue))
+  if (i < 0) return false
+  const prev = list[i + 1]
+  return Boolean(prev && Number(prev.pool) >= HIGH_POOL_FROM)
 }
 
 /**
  * 单注对某期开奖的命中与奖级。
  * append=true 时：浮动奖（一、二等奖）额外加发 80%（追加投注只参与浮动奖，固定奖不追加）。
+ * highPool=true 时：大乐透新规下按「奖池 ≥ 8 亿」的固定奖金档结算（仅三~七等奖有差异）。
  */
-export function evaluateTicket(set, draw, gameId, { append = false } = {}) {
+export function evaluateTicket(set, draw, gameId, { append = false, highPool = false } = {}) {
   const mainHit = overlap(set.main, draw.main)
   const extraHit = overlap(set.extra, draw.extra)
-  const rule = (PRIZE_TABLE[gameId] || []).find((r) => r.key === `${mainHit}+${extraHit}`)
+  const rule = prizeTableOf(gameId, draw).find((r) => r.key === `${mainHit}+${extraHit}`)
   const floating = Boolean(rule && rule.amount === null)
   const game = GAMES[gameId]
   const appendPays = Boolean(append && game?.append && floating)
+  // 大乐透新规：奖池 ≥ 8 亿时三~七等奖金额上浮；一/二等奖是浮奖，只报等级
+  const useHigh = Boolean(rule && highPool && rule.amountHighPool != null)
   return {
     mainHit,
     extraHit,
     won: Boolean(rule),
     prize: rule ? rule.name : '',
-    amount: rule ? rule.amount : 0, // null = 浮动奖
+    amount: rule ? (useHigh ? rule.amountHighPool : rule.amount) : 0, // null = 浮动奖
     floating,
+    highPool: useHigh,
     // 追加只对浮动奖生效：这里给出「追加加发比例」，金额本身是浮动的，只能显示比例
     appendRate: appendPays ? game.append.bonusRate : 0,
   }
+}
+
+/**
+ * 一期多注的结算：逐注判奖，items 顺序与 sets 完全一致。
+ * appendOf / highPool 由调用方按「每注」或「整单」给出。
+ */
+export function settleSets(sets, draw, gameId, { appendOf = null, highPool = false } = {}) {
+  return (Array.isArray(sets) ? sets : []).map((set) =>
+    evaluateTicket(set, draw, gameId, {
+      append: appendOf ? Boolean(appendOf(set)) : Boolean(set?.append),
+      highPool: Boolean(highPool),
+    }),
+  )
 }
 
 /** 多注汇总：固定奖金合计 + 浮动奖注数 */

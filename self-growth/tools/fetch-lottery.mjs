@@ -26,6 +26,8 @@ const GAMES = {
     url: 'https://datachart.500.com/dlt/history/newinc/history.php?start=07001&end=99999',
     main: [1, 35, 5],
     extra: [1, 12, 2],
+    // 第 9 个 <td>（0 基）= 奖池奖金；大乐透新规三~七等奖要看它
+    pool: 8,
   },
 }
 
@@ -68,7 +70,8 @@ function parseRows(html, game) {
     if (!okMain || !okExtra) continue
 
     seen.add(issue)
-    out.push([issue, date, main, extra])
+    const pool = game.pool != null ? Number((cells[game.pool] || '').replace(/,/g, '')) : null
+    out.push([issue, date, main, extra, Number(pool) > 0 ? Number(pool) : null])
   }
 
   // 期号 5 位（YYnnn）按数值升序 = 时间顺序

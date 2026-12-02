@@ -1,6 +1,7 @@
 import { computed, reactive, watch } from 'vue'
 import { Capacitor } from '@capacitor/core'
 import { DIMENSIONS } from './dimensions.js'
+import { mergeSameIssueBets, splitMultiPeriodBets } from './bets.js'
 import { localConfig } from './local-config.js'
 import { saveNative, loadNative, clearNative, savePhotosNative, getPhotoNative } from './storage-native.js'
 import { removePhotos, releaseAll } from './photos.js'
@@ -83,13 +84,22 @@ function normalizeLottery(src) {
         shape: g.shape || null,
         score: Number(g.score) || 0,
       }))
-  // 已买记录里的注（不含 index/shape 等生成期字段，只留号码）
+  // 已买记录里的注：号码 + 每注自己的单价/追加/购买日（合并后一张卡里可能混合）
   const cleanSets = (list) =>
     (Array.isArray(list) ? list : [])
-      .map((g) => ({
-        main: (Array.isArray(g?.main) ? g.main : []).map(Number).filter(Number.isInteger),
-        extra: (Array.isArray(g?.extra) ? g.extra : []).map(Number).filter(Number.isInteger),
-      }))
+      .map((g) => {
+        const set = {
+          main: (Array.isArray(g?.main) ? g.main : []).map(Number).filter(Number.isInteger),
+          extra: (Array.isArray(g?.extra) ? g.extra : []).map(Number).filter(Number.isInteger),
+        }
+        if (Number(g?.price) > 0) set.price = Number(g.price)
+        if (g?.append !== undefined) set.append = Boolean(g.append)
+        if (g?.day) set.day = String(g.day)
+        // 确认批次（撤销时只回退最新一批）
+        if (g?.batch) set.batch = String(g.batch)
+        if (Number(g?.at) > 0) set.at = Number(g.at)
+        return set
+      })
       .filter((g) => g.main.length)
   // v1（默认 5 组）升上来时，把注数与当天号码重置成「一组推荐」
   const migrated = Number(s.v) >= 2
@@ -112,36 +122,48 @@ function normalizeLottery(src) {
     // v4 起默认 1 期；老数据（v3 及以前）统一重置成 1 期
     periods: vNum >= 4 ? clampInt(s.periods, 1, 10, 1) : 1,
     periodIndex: Math.max(0, Math.min(9, Math.round(Number(s.periodIndex) || 0))),
-    // 已买记录与开奖缓存不受 v1→v2 迁移影响，老数据也保留
-    bets: (Array.isArray(s.bets) ? s.bets : [])
-      .slice(0, 60)
-      .map((b, i) => ({
-        id: String(b?.id || `bet-${i}`),
-        day: String(b?.day || ''),
-        game: b?.game === 'dlt' ? 'dlt' : 'ssq',
-        issue: String(b?.issue || ''),
-        price: Number(b?.price) || 2,
-        // 追加标记必须留住，否则重开 App 后一/二等奖不再按 80% 追加结算
-        append: Boolean(b?.append),
-        sets: cleanSets(b?.sets),
-        // 多期投注的每期号码/开奖日必须留住：丢了就退化成「一期、日期=记账日」
-        // （2026-11-30 现象：已买卡上「待开奖」左边显示的是记账日 11-30 而不是该期开奖日）
-        periods: (Array.isArray(b?.periods) ? b.periods : [])
-          .map((p) => ({
-            issue: String(p?.issue || b?.issue || ''),
-            date: String(p?.date || ''),
-            label: String(p?.label || ''),
-            sets: cleanSets(p?.sets),
-          }))
-          .filter((p) => p.issue),
-        confirmedAt: Number(b?.confirmedAt) || 0,
-        ai: b?.ai && typeof b.ai === 'object' ? b.ai : null,
-        result: b?.result && typeof b.result === 'object' ? b.result : null,
-        // 每期结算结果按 issue 存（多期票）
-        results: b?.results && typeof b.results === 'object' ? b.results : {},
-        done: Boolean(b?.done),
-      }))
-      .filter((b) => b.sets.length),
+    // 已买记录：同期多笔合成一张（老数据也在这里合并一次，幂等）
+    // 排序：先按确认时间升序，让早买的单子当「容器」，晚间补买的合并进去
+    bets: mergeSameIssueBets(
+      splitMultiPeriodBets(
+      (Array.isArray(s.bets) ? s.bets : [])
+        .slice(0, 60)
+        .map((b, i) => ({
+          id: String(b?.id || `bet-${i}`),
+          day: String(b?.day || ''),
+          // 全部购买日（预买 + 当天补买）；展示用，day 只保留最早一天
+          days: [...new Set([...(Array.isArray(b?.days) ? b.days : []), b?.day].map((d) => String(d || '')).filter(Boolean))],
+          game: b?.game === 'dlt' ? 'dlt' : 'ssq',
+          issue: String(b?.issue || ''),
+          price: Number(b?.price) || 2,
+          // 追加标记必须留住，否则重开 App 后一/二等奖不再按 80% 追加结算
+          append: Boolean(b?.append),
+          sets: cleanSets(b?.sets),
+          // 多期投注的每期号码/开奖日必须留住：丢了就退化成「一期、日期=记账日」
+          // （2026-11-30 现象：已买卡上「待开奖」左边显示的是记账日 11-30 而不是该期开奖日）
+          periods: (Array.isArray(b?.periods) ? b.periods : [])
+            .map((p) => ({
+              issue: String(p?.issue || b?.issue || ''),
+              date: String(p?.date || ''),
+              label: String(p?.label || ''),
+              sets: cleanSets(p?.sets),
+              // 刚确认、还没撤的批次；撤一次就清掉，避免一路撤到老票
+              lastBatch: String(p?.lastBatch || ''),
+            }))
+            .filter((p) => p.issue),
+          confirmedAt: Number(b?.confirmedAt) || 0,
+          ai: b?.ai && typeof b.ai === 'object' ? b.ai : null,
+          result: b?.result && typeof b.result === 'object' ? b.result : null,
+          // 每期结算结果按 issue 存（多期票）
+          results: b?.results && typeof b.results === 'object' ? b.results : {},
+          done: Boolean(b?.done),
+        }))
+        .filter((b) => b.sets.length)
+        .sort((a, b) => a.confirmedAt - b.confirmedAt),
+      ),
+    )
+      .sort((a, b) => b.confirmedAt - a.confirmedAt)
+      .slice(0, 60),
     drawCache: {
       ssq: Array.isArray(s.drawCache?.ssq) ? s.drawCache.ssq.slice(0, 60) : [],
       dlt: Array.isArray(s.drawCache?.dlt) ? s.drawCache.dlt.slice(0, 60) : [],

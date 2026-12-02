@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { state, dayKey, uid } from '../store.js'
+import { mergeSameIssueBets, undoLatestBatch } from '../bets.js'
 import {
   GAMES,
   WINDOWS,
@@ -18,7 +19,10 @@ import {
   formatBalls,
   pad2,
   evaluateTicket,
+  settleSets,
   summarizeTickets,
+  RULES_VERSION,
+  highPoolFor,
   fetchLatestDraws,
   registerDraws,
   cachedDraws,
@@ -276,11 +280,16 @@ const weekSpent = computed(() => {
   start.setHours(0, 0, 0, 0)
   const out = { ssq: 0, dlt: 0, total: 0 }
   for (const b of state.lottery.bets) {
-    const d = new Date(`${b.day || '1970-01-01'}T12:00:00`)
-    if (Number.isNaN(d.getTime()) || d < start) continue
-    const amount = (b.sets?.length || 0) * (Number(b.price) || 2)
-    if (out[b.game] !== undefined) out[b.game] += amount
-    out.total += amount
+    // 按「每注自己的购买日」算周消费：预买与当天补买合并后也不丢归属
+    for (const p of betPeriods(b)) {
+      for (const s of setsOfPeriod(b, p)) {
+        const d = new Date(`${s.day || b.day || '1970-01-01'}T12:00:00`)
+        if (Number.isNaN(d.getTime()) || d < start) continue
+        const amount = setPrice(s, b)
+        if (out[b.game] !== undefined) out[b.game] += amount
+        out.total += amount
+      }
+    }
   }
   return out
 })
@@ -295,6 +304,11 @@ function setPeriods(delta) {
 function toggleAppend() {
   if (!gameCfg.value.append) return
   state.lottery.append = !state.lottery.append
+}
+
+/** 大乐透已结算的票是否用了「奖池 ≥ 8 亿」档（已买卡片上标一下） */
+function betHighPool(bet) {
+  return Object.values(bet?.results || {}).some((r) => (r?.items || []).some((it) => it.highPool))
 }
 const notes = computed(() => localNotes(stats.value, model.value, groups.value, gameId.value))
 const drawInfo = computed(() => nextDrawInfo(gameId.value))
@@ -354,6 +368,33 @@ const todayBetSets = computed(() => {
   }
   return out
 })
+/** 本期已确认金额：每注按自己的单价算（可能混着基本/追加） */
+const todayBetCost = computed(() => {
+  const issue = todayPeriodIssue.value
+  let sum = 0
+  for (const b of state.lottery.bets) {
+    if (b.game !== gameId.value) continue
+    const p = betPeriods(b).find((x) => String(x.issue) === issue)
+    if (!p) continue
+    for (const s of setsOfPeriod(b, p)) sum += setPrice(s, b)
+  }
+  return sum
+})
+/** 这一期有没有「刚确认、还没撤」的批次：没有就不显示撤销，避免一路撤到老票 */
+const todayUndoable = computed(() => {
+  const issue = todayPeriodIssue.value
+  if (!issue) return false
+  return state.lottery.bets.some(
+    (b) =>
+      b.game === gameId.value &&
+      betPeriods(b).some(
+        (p) =>
+          String(p.issue) === issue &&
+          p.lastBatch &&
+          (p.sets || []).some((s) => String(s.batch || '') === String(p.lastBatch)),
+      ),
+  )
+})
 /**
  * 一笔单子的「开奖日期」：多期取最后一期（卡片头显示的期次区间里最晚那期）。
  * 老数据没有 periods.date 时回落到购买日，再没有就空串（排到最后）。
@@ -364,6 +405,60 @@ function betDrawDate(bet) {
     .filter(Boolean)
     .sort()
   return dates.length ? dates[dates.length - 1] : String(bet.day || '')
+}
+
+/** 按期号升序（合并后的期次可能不是顺序写入的） */
+function sortedPeriods(bet) {
+  return [...betPeriods(bet)].sort((a, b) => Number(a.issue) - Number(b.issue))
+}
+
+function periodLabel(p) {
+  return String(p?.label || (p?.date ? p.date.slice(5) : '') || '')
+}
+
+/** 卡片主标题：期号（多期给区间），不再把购买日放主位 */
+function betIssueText(bet) {
+  const ps = sortedPeriods(bet)
+  if (!ps.length) return `${bet.issue} 期`
+  return ps.length > 1
+    ? `${ps[0].issue}–${ps[ps.length - 1].issue} 期（${ps.length} 期）`
+    : `${ps[0].issue} 期`
+}
+
+/** 副标题：开奖日（预买 11-30、开奖 12-02 这种情况一眼能分开） */
+function betDrawText(bet) {
+  const ps = sortedPeriods(bet)
+  if (!ps.length) return ''
+  return ps.length > 1
+    ? `开奖 ${periodLabel(ps[0])}–${periodLabel(ps[ps.length - 1])}`
+    : `开奖 ${periodLabel(ps[0])}`
+}
+
+/** 每注单价：新数据每注自描述；老数据回落到单子的 price */
+function setPrice(set, bet) {
+  const p = Number(set?.price)
+  return p > 0 ? p : Number(bet?.price) > 0 ? Number(bet.price) : 2
+}
+
+/** 每注是否追加：新数据每注自描述；老数据回落到单子的 append */
+function setAppend(set, bet) {
+  return set?.append === undefined ? Boolean(bet?.append) : Boolean(set.append)
+}
+
+/** 一张卡的总金额 = 每注单价求和（同一期可混着 2 元基本 / 3 元追加） */
+function betCost(bet) {
+  let sum = 0
+  for (const p of betPeriods(bet)) for (const s of setsOfPeriod(bet, p)) sum += setPrice(s, bet)
+  return sum
+}
+
+/** 追加标记：全追加 / 部分追加 / 无 */
+function betAppendText(bet) {
+  const sets = betPeriods(bet).flatMap((p) => setsOfPeriod(bet, p))
+  if (!sets.length) return ''
+  const n = sets.filter((s) => setAppend(s, bet)).length
+  if (!n) return ''
+  return n === sets.length ? '追加' : `含追加 ${n}/${sets.length}`
 }
 
 /**
@@ -405,6 +500,11 @@ function periodHasPrize(bet, p) {
   return Boolean(r && summarizeTickets(r.items).won)
 }
 
+/** 这一期是否已结算（有开奖结果） */
+function periodSettled(bet, p) {
+  return Boolean(periodResult(bet, p.issue))
+}
+
 function hitLabel(item) {
   if (!item) return ''
   const hit = `${item.mainHit}+${item.extraHit}`
@@ -421,6 +521,15 @@ function payoutText(bet) {
   return [money, float].filter(Boolean).join(' + ')
 }
 
+/** 卡片底部结论：未开奖不要写「未中奖」 */
+function betResultText(bet) {
+  const total = betPeriods(bet).length
+  const settled = settledPeriods(bet)
+  if (!settled) return '待开奖'
+  if (settled < total) return `${payoutText(bet)}（还有 ${total - settled} 期待开奖）`
+  return payoutText(bet)
+}
+
 function winSum(bet) {
   return summarizeTickets(betAllItems(bet))
 }
@@ -428,26 +537,46 @@ function winSum(bet) {
 function confirmBet() {
   const list = toBuyPeriods.value
   if (!list.length) return
-  const bet = {
-    id: uid(),
-    day: dayKey(),
-    game: gameId.value,
-    issue: String(list[0]?.issue || nextIssue.value || ''),
-    // 多期投注：每期各自一组号码；本期号码里只放推荐/待买的那几注
-    periods: list.map((p) => ({
-      issue: p.issue,
-      date: p.date,
-      label: p.label,
-      sets: (p.sets || []).map((g) => ({ main: [...g.main], extra: [...g.extra] })),
-    })),
-    price: unitPrice.value,
-    append: Boolean(gameCfg.value.append && state.lottery.append),
-    sets: (list[0]?.sets || []).map((g) => ({ main: [...g.main], extra: [...g.extra] })),
-    confirmedAt: Date.now(),
-    ai: aiActive.value ? { model: aiToday.value.model } : null,
-    result: null,
+  const today = dayKey()
+  const price = unitPrice.value
+  const append = Boolean(gameCfg.value.append && state.lottery.append)
+  // 一次确认 = 一个批次（撤销时只回退这一批）
+  const batch = uid()
+  const at = Date.now()
+  // 每注带自己的单价/追加/购买日/批次：合并成一张卡也能按注算钱、按批撤销
+  const mk = (g) => ({ main: [...g.main], extra: [...g.extra], price, append, day: today, batch, at })
+  // 一期一张单：12-02 和 12-05 是两期，分开记；同一期多注再合并
+  const fresh = list.map((p) => {
+    const sets = (p.sets || []).map(mk)
+    return {
+      id: uid(),
+      day: today,
+      days: [today],
+      game: gameId.value,
+      issue: String(p.issue),
+      periods: [{ issue: p.issue, date: p.date, label: p.label, sets }],
+      price,
+      append,
+      sets,
+      confirmedAt: at,
+      ai: aiActive.value ? { model: aiToday.value.model } : null,
+      result: null,
+    }
+  })
+  const merged = mergeSameIssueBets([...state.lottery.bets, ...fresh])
+    .sort((a, b) => (Number(b.confirmedAt) || 0) - (Number(a.confirmedAt) || 0))
+    .slice(0, 60)
+  // 这次确认的期次标成「可撤销」；更早确认的不受影响
+  for (const b of fresh) {
+    const target = merged.find(
+      (x) => x.game === b.game && (x.periods || []).some((p) => String(p.issue) === b.issue),
+    )
+    const tp = target?.periods?.find((p) => String(p.issue) === b.issue)
+    if (tp) tp.lastBatch = batch
   }
-  state.lottery.bets = [bet, ...state.lottery.bets].slice(0, 60)
+  state.lottery.bets = merged
+  // 被合并的期次结算作废了 → 立刻按合并后的号码重算（没开奖就跳过）
+  settlePending()
   // 已确认的推荐从「本期号码」拿掉（买过的只在「已买」看），下一期号码重新生成
   const entries = (state.lottery.groups[gameId.value] || []).slice()
   for (const p of list) {
@@ -458,22 +587,19 @@ function confirmBet() {
   flash('已记账，明天自动算奖')
 }
 
-/** 撤销「今天这期」：多期单子只去掉这一期，别的期还留着 */
+/** 撤销：只回退「这一期刚确认」的那一批，原来买的注不动；撤完按钮就消失 */
 function cancelTodayBet() {
-  const bet = todayBet.value
   const issue = todayPeriodIssue.value
-  if (!bet || !issue) return
-  const rest = betPeriods(bet).filter((p) => String(p.issue) !== issue)
-  if (!rest.length) {
-    state.lottery.bets = state.lottery.bets.filter((b) => b.id !== bet.id)
-    flash('已撤销确认')
+  if (!issue) return
+  const { bets, removed } = undoLatestBatch(state.lottery.bets, gameId.value, issue)
+  if (!removed) {
+    flash('当前这期没有刚确认的注')
     return
   }
-  bet.periods = rest
-  bet.issue = String(rest[0].issue || '')
-  bet.sets = setsOfPeriod(bet, rest[0])
-  if (bet.results && typeof bet.results === 'object') delete bet.results[issue]
-  flash(`已撤销第 ${issue} 期（还剩 ${rest.length} 期）`)
+  state.lottery.bets = bets
+  // 这批号码撤掉后，这一期的结算要按剩下的注重算
+  settlePending()
+  flash(`已撤销最近一次确认（${removed} 注）`)
 }
 
 /** 把某玩法从 since 期起的新开奖同步进来，并写回持久化缓存 */
@@ -543,26 +669,44 @@ function settlePending() {
       bet.results[bet.result.issue] = bet.result
     }
     for (const p of periods) {
-      if (bet.results[p.issue]?.items) continue
+      const sets = Array.isArray(p.sets) && p.sets.length ? p.sets : bet.sets
+      const cached = bet.results[p.issue]
+      // 已结算：奖级表版本一致 **且** items 注数与当前注数一致
+      // （合并新增注后 items 会变短，必须重算，不能只看「有没有 items」）
+      if (
+        cached?.items &&
+        cached.items.length === (sets || []).length &&
+        Number(cached.rulesVersion) === RULES_VERSION
+      ) {
+        continue
+      }
       const draw =
         draws.find((d) => d.issue === p.issue) ||
         (p.date ? draws.find((d) => d.date === p.date) : null) ||
         null
       if (!draw) continue
-      const sets = Array.isArray(p.sets) && p.sets.length ? p.sets : bet.sets
       bet.results[p.issue] = {
         issue: draw.issue,
         date: draw.date,
         main: draw.main,
         extra: draw.extra,
         at: Date.now(),
-        items: (sets || []).map((set) =>
-          evaluateTicket(set, draw, bet.game, { append: Boolean(bet.append) }),
-        ),
+        rulesVersion: RULES_VERSION,
+        // 逐注结算：这一期有几注就出几条 items，顺序与 sets 一致
+        items: settleSets(sets, draw, bet.game, {
+          // 合并后同一期可能混着基本/追加，按每注自己的标记结算
+          appendOf: (set) => setAppend(set, bet),
+          // 奖池从开奖数据里自动判定（上一期开奖后的奖池 ≥ 8 亿 → 新规上浮档）
+          highPool: highPoolFor(bet.game, draw),
+        }),
       }
       settled += 1
     }
-    bet.done = periods.every((p) => Boolean(bet.results[p.issue]?.items))
+    bet.done = periods.every((p) => {
+      const sets = Array.isArray(p.sets) && p.sets.length ? p.sets : bet.sets || []
+      const r = bet.results[p.issue]
+      return Boolean(r?.items && r.items.length === sets.length)
+    })
   }
   return settled
 }
@@ -949,6 +1093,8 @@ async function syncAll({ silent = false, quiet = false } = {}) {
 onMounted(() => {
   ensureToday()
   if (isDrawDay.value) ensurePeriods()
+  // 加载时合并了同期多笔（results 已作废）→ 立刻按合并后的号码重算
+  settlePending()
   // 跨零点 / 后台放了一夜：每分钟对一次日期，换天自动重出；顺便看开奖该不该抓
   dayTimer = setInterval(() => {
     if (ensureToday() && isDrawDay.value) regenerate()
@@ -1276,6 +1422,10 @@ onUnmounted(() => {
             <PixelIcon name="target" :size="10" />
             <span>推荐注只从份额前 <b>{{ poolSize }}</b> 号里抽（再按份额加权 + 形态过滤），所以「前8命中」通常 2–4 个，不是前 8 号直接拼一注。</span>
           </div>
+          <div class="lot-pool-note">
+            <PixelIcon name="target" :size="10" />
+            <span>份额是历史描述统计，<b>不含预测信息</b>；头奖概率恒为 {{ gameCfg.jackpotOdds }}，选号方式不改变它。</span>
+          </div>
           <div class="weak-hint">
             <div v-for="(n, i) in notes" :key="i">{{ n }}</div>
           </div>
@@ -1329,7 +1479,7 @@ onUnmounted(() => {
             = <b>{{ totalCost }} 元</b>
           </div>
           <div v-if="gameCfg.append && state.lottery.append" class="mini lot-confirm-hint">
-            中一/二等奖时多拿基本奖金的 80%（三至九等奖固定奖不追加）
+            中一/二等奖时多拿基本奖金的 80%（{{ gameCfg.id === 'dlt' ? '三至七等奖' : '三至六等奖' }}固定奖不追加）
           </div>
           <button class="btn primary lot-confirm-btn" @click="confirmBet">
             <PixelIcon name="check" :size="12" /> 确认已买
@@ -1340,13 +1490,12 @@ onUnmounted(() => {
             <span class="lot-confirmed">
               <PixelIcon name="check" :size="11" />
               已确认 {{ todayBetSets.length }} 注 · 第 {{ todayPeriodIssue }} 期
-              <template v-if="todayBet.append">· 含追加</template>
+              <template v-if="betAppendText(todayBet)">· {{ betAppendText(todayBet) }}</template>
             </span>
-            <button class="mini-btn" @click="cancelTodayBet">撤销</button>
+            <button v-if="todayUndoable" class="mini-btn" title="撤销最近一次确认，不影响更早买的注" @click="cancelTodayBet">撤销</button>
           </div>
           <div class="mini lot-confirm-sub">
-            {{ todayBet.day || dayKey() }} · {{ todayBetSets.length }} 注 × {{ todayBet.price }} 元 =
-            {{ todayBetSets.length * todayBet.price }} 元 · 开奖后自动算奖
+            {{ todayBetSets.length }} 注 · 合计 {{ todayBetCost }} 元 · 开奖后自动算奖
           </div>
         </template>
         <template v-else>
@@ -1387,18 +1536,27 @@ onUnmounted(() => {
     <div v-for="b in betList" :key="b.id" class="card lot-bet">
       <div class="lot-bet-head">
         <span class="lot-bet-head-when">
-          {{ b.day.slice(5) }} · {{ GAMES[b.game].name }}
-          {{ betPeriods(b).length > 1 ? `${betPeriods(b)[0].issue}–${betPeriods(b)[betPeriods(b).length - 1].issue} 期` : `${b.issue} 期` }}
+          {{ GAMES[b.game].name }} · {{ betIssueText(b) }}
         </span>
         <span class="mini lot-bet-head-cost">
-          {{ totalTickets(b) }} 注 · {{ totalTickets(b) * b.price }} 元{{ b.append ? ' · 追加' : '' }}
+          {{ totalTickets(b) }} 注 · {{ betCost(b) }} 元<template v-if="betAppendText(b)"> · {{ betAppendText(b) }}</template>{{ b.game === 'dlt' && betHighPool(b) ? ' · 奖池≥8亿' : '' }}
         </span>
       </div>
+      <div class="lot-bet-sub mini">
+        <span>{{ betDrawText(b) }}</span>
+      </div>
       <!-- 每期各自的号码（用户口径：每个号码对应一期） -->
-      <div v-for="p in betPeriods(b)" :key="p.issue" class="lot-bet-period-block">
+      <div v-for="p in sortedPeriods(b)" :key="p.issue" class="lot-bet-period-block">
         <div class="lot-bet-period-head">
           <span>{{ p.issue }}{{ p.label ? ` · ${p.label}` : p.date ? ` · ${p.date.slice(5)}` : '' }}</span>
-          <span :class="{ 'lot-win': periodHasPrize(b, p) }">{{ periodText(b, p) }}</span>
+          <span class="lot-bet-state-wrap">
+            <i class="lot-bet-state" :class="periodSettled(b, p) ? 'settled' : 'pending'">
+              {{ periodSettled(b, p) ? '已结算' : '待开奖' }}
+            </i>
+            <span v-if="periodSettled(b, p)" :class="{ 'lot-win': periodHasPrize(b, p) }">
+              {{ periodText(b, p) }}
+            </span>
+          </span>
         </div>
         <!-- 这一期的开奖号码：优先用结算结果里存的，没结算但已抓到开奖也有 -->
         <div v-if="periodDraw(b, p)" class="lot-bet-row">
@@ -1422,9 +1580,9 @@ onUnmounted(() => {
         </div>
       </div>
       <div class="lot-bet-foot">
-        <template v-if="b.result || b.results">
+        <template v-if="settledPeriods(b) > 0">
           <span class="mini">共 {{ betPeriods(b).length }} 期 · 已结算 {{ settledPeriods(b) }} 期</span>
-          <b :class="{ 'lot-win': winSum(b).won > 0 }">{{ payoutText(b) }}</b>
+          <b :class="{ 'lot-win': winSum(b).won > 0 }">{{ betResultText(b) }}</b>
         </template>
         <span v-else class="mini">待开奖 · 同步后自动结算</span>
       </div>
