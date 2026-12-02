@@ -2459,6 +2459,72 @@ body::after {
   padding: 10px 12px;
 }
 
+/* 本期号码 / 已买 的标题：右侧说明变长时别把标题挤换行 */
+.lot-page .section-title > span:first-child {
+  flex: none;
+  white-space: nowrap;
+}
+
+.lot-page .section-title .mini {
+  text-align: right;
+  line-height: 1.5;
+}
+
+/* 号码卡底部：本注概率 / AI 解读 图标按钮 */
+.lot-card-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 9px;
+}
+
+.lot-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: 0;
+  padding: 4px 8px;
+  line-height: 1;
+}
+
+.lot-icon-btn.on {
+  color: var(--yellow);
+  border-color: var(--yellow);
+}
+
+.lot-icon-btn:disabled {
+  opacity: 0.5;
+}
+
+/* 卡内展开的概率 / AI 解读 */
+.lot-prob-inline,
+.lot-ai-inline {
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: var(--px) dashed var(--line-dim);
+  font-size: 11px;
+}
+
+.lot-ai-inline {
+  border-top-color: var(--purple);
+  color: var(--text-dim);
+}
+
+/* 本期号码：确认后暂时没推荐号码时的提示 */
+.lot-period-none {
+  margin: 2px 0 6px;
+  color: var(--text-mute);
+}
+
+/* 已买：开奖行 / 号码行前面的小标签，保证两行号码列对齐 */
+.lot-bet-tag {
+  flex: none;
+  width: 26px;
+  font-size: 11px;
+  color: var(--text-mute);
+  letter-spacing: 0.04em;
+}
+
 .lot-bar {
   display: grid;
   grid-template-columns: 26px 1fr 48px;

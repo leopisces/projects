@@ -36,8 +36,8 @@ const GAME_LIST = Object.values(GAMES).map((g) => ({ id: g.id, name: g.name, pri
 const gameId = computed(() => state.lottery.game)
 const gameCfg = computed(() => GAMES[gameId.value])
 /**
- * 已经买过的期次（每期各自号码后，从 bets[].periods 里取）：
- * 生成时跳过它们 —— 用户「今天这期已经买了，别再算一遍」。
+ * 已经买过的期次（每期各自号码后，从 bets[].periods 里取）。
+ * 只给「本周常规」算剩余期数用；本期号码列表不再跳过它们。
  */
 const boughtIssues = computed(() => {
   const out = { ssq: new Set(), dlt: new Set() }
@@ -49,23 +49,55 @@ const boughtIssues = computed(() => {
   return out
 })
 
+/** 已买期次 → 那期实际买的号码（本期号码碰上已买期次要显示票上的那组） */
+const boughtSets = computed(() => {
+  const out = { ssq: new Map(), dlt: new Map() }
+  for (const b of state.lottery.bets) {
+    const m = out[b.game] || out.ssq
+    const periods = Array.isArray(b.periods) && b.periods.length ? b.periods : [{ issue: b.issue, sets: b.sets }]
+    for (const p of periods) {
+      const issue = String(p.issue || '')
+      const sets = Array.isArray(p.sets) && p.sets.length ? p.sets : b.sets || []
+      if (issue && sets.length) m.set(issue, sets)
+    }
+  }
+  return out
+})
+const boughtOfGame = computed(() => boughtSets.value[gameId.value] || new Map())
+
+/**
+ * 本期号码的期次：永远从「今天这期」开始，按设置期数连续排。
+ * 原来会跳过已买期次 —— 12-02 当天买过 12-02/12-05 后，「本期」直接顺延到 12-07
+ * （2026-12-02 用户反馈：今天明明是 12-02，本期却推荐 12-07）。
+ */
 const periodList = computed(() => {
-  const bought = boughtIssues.value[gameId.value] || new Set()
-  const want = state.lottery.periods
-  const all = upcomingPeriods(gameId.value, Math.min(20, want + bought.size))
-  return all.filter((p) => !bought.has(String(p.issue))).slice(0, want)
+  // 开奖同步（drawRevision）/ 换天都会推后期号：不接这两个依赖，列表会停在旧期次上
+  void drawRevision.value
+  void state.lottery.day
+  return upcomingPeriods(gameId.value, state.lottery.periods)
 })
 
 /**
- * 多期：`groups[game]` 从「一组号码」升级成「按期存的一组数组」
- * [{ issue, date, label, sets: [...] }]。老数据（纯数组）在这里就地包装成第一期的。
+ * 多期：`groups[game]` 存的是「每期推荐（还没买）的号码」[{ issue, date, label, sets }]。
+ * 已买的票不在这里——它们只在「已买」里看，本期号码只放推荐/待买。
  */
 const periodData = computed(() => {
+  const list = periodList.value
+  if (!list.length) return []
   const raw = state.lottery.groups[gameId.value]
-  if (!Array.isArray(raw) || !raw.length) return []
-  if (raw[0] && Array.isArray(raw[0].sets)) return raw
-  const first = periodList.value[0]
-  return [{ issue: first?.issue || '', date: first?.date || '', label: first?.label || '', sets: raw }]
+  const arr = Array.isArray(raw) ? raw : []
+  // 老数据（纯数组、没有按期存）：整体当成列表第一期的号码
+  const legacy = arr.length > 0 && !(arr[0] && Array.isArray(arr[0].sets))
+  const byIssue = new Map(arr.filter((p) => p && Array.isArray(p.sets)).map((p) => [String(p.issue), p]))
+  return list.map((p, i) => {
+    const issue = String(p.issue)
+    // 旧版本把已买号码也存进过 groups：和票上相同的丢掉，否则会多出一注重复号码
+    const sets = draftSetsOf(
+      byIssue.get(issue)?.sets || (legacy && i === 0 ? arr : []),
+      boughtOfGame.value.get(issue) || [],
+    )
+    return { issue: p.issue, date: p.date, label: p.label, sets }
+  })
 })
 const activePeriodIndex = computed(() =>
   Math.min(Math.max(0, Number(state.lottery.periodIndex) || 0), Math.max(0, periodData.value.length - 1)),
@@ -109,6 +141,28 @@ const selectedIndex = computed(() =>
 )
 const selectedGroup = computed(() => groups.value[selectedIndex.value] || null)
 
+/* ---------- 号码卡里的「本注概率 / AI 解读」面板（同时只开一块） ---------- */
+const panel = ref('')
+const panelKey = (pi, gi, kind) => `${periodData.value[pi]?.issue || pi}|${gi}|${kind}`
+const panelOpen = (pi, gi, kind) => panel.value === panelKey(pi, gi, kind)
+function toggleProb(gi, pi) {
+  selectGroup(gi, pi)
+  const key = panelKey(pi, gi, 'prob')
+  panel.value = panel.value === key ? '' : key
+}
+async function toggleAI(gi, pi) {
+  selectGroup(gi, pi)
+  const key = panelKey(pi, gi, 'ai')
+  if (panel.value === key) {
+    panel.value = ''
+    return
+  }
+  panel.value = key
+  aiError.value = ''
+  // 已有这注的有效解读就直接显示；换了注 / 参数变了就地重算
+  if (hasKey.value && !aiUsable.value) await runAI()
+}
+
 /** 选中那一注每个号的模型份额与排名（模型概率区就展示这些） */
 const groupPicks = computed(() => {
   const g = selectedGroup.value
@@ -150,14 +204,21 @@ const poolSize = computed(() => candidatePool(gameCfg.value, model.value.main.le
 const unitPrice = computed(
   () => gameCfg.value.price + (gameCfg.value.append && state.lottery.append ? gameCfg.value.append.price : 0),
 )
-const totalCost = computed(() => groups.value.length * periodList.value.length * unitPrice.value)
+/* ---------- 待买（推荐）注数 ---------- */
+/** 还有推荐号码的期次：价格与「确认已买」只算这些 */
+const toBuyPeriods = computed(() => periodData.value.filter((p) => (p.sets || []).length > 0))
+const toBuyTickets = computed(() => periodData.value.reduce((a, p) => a + (p.sets || []).length, 0))
+const totalCost = computed(() => toBuyTickets.value * unitPrice.value)
 
-const week = computed(() =>
-  weekPlan(new Date(), {
+const week = computed(() => {
+  // 同步到新开奖后「未来几期」的期号会变（26137→26138），不接 drawRevision 会一直显示旧口径
+  void drawRevision.value
+  void state.lottery.day
+  return weekPlan(new Date(), {
     append: state.lottery.append,
     skip: { ssq: [...boughtIssues.value.ssq], dlt: [...boughtIssues.value.dlt] },
-  }),
-)
+  })
+})
 const weekTotal = computed(() => Object.values(week.value).reduce((a, x) => a + x.cost, 0))
 
 /** 本周已买了几期（当前玩法），用来说明「期数为什么少了」 */
@@ -181,6 +242,17 @@ const boughtThisWeek = computed(() => {
   return n
 })
 
+/**
+ * 从今天到本周日还有几期（含已买的）。
+ * 本期号码列表是连续排的，套用时不能只算未买期数，否则会少一期（列表被已买期次占掉）。
+ */
+function periodsThroughSunday(now = new Date()) {
+  const end = new Date(now)
+  end.setDate(end.getDate() + (7 - ((now.getDay() + 6) % 7) - 1))
+  end.setHours(23, 59, 59, 999)
+  return upcomingPeriods(gameId.value, 10, now).filter((p) => new Date(`${p.date}T23:59:59`) <= end).length
+}
+
 /** 一键套用「本周常规」：1 注 × 本周剩余期数 ×（大乐透含追加） */
 function applyWeek() {
   const w = week.value[gameId.value]
@@ -188,12 +260,13 @@ function applyWeek() {
     flash('本周没有剩余期次了')
     return
   }
+  const span = Math.min(10, Math.max(1, periodsThroughSunday()))
   state.lottery.count = 1
-  state.lottery.periods = w.periods
+  state.lottery.periods = span
   state.lottery.periodIndex = 0
   if (gameCfg.value.append) state.lottery.append = true
   ensurePeriods()
-  flash(`已套用本周 ${w.periods} 期（每期一组）`)
+  flash(`已套用本周 ${span} 期（已买的期显示为已买）`)
 }
 
 const weekSpent = computed(() => {
@@ -230,12 +303,17 @@ const dayHint = computed(() => todayHint())
 // 周五两彩都不开：整页只显示「今日无百万」
 const isDrawDay = computed(() => dayHint.value.open)
 const upcomingGame = computed(() => GAMES[dayHint.value.id])
-// 非开奖日：上期开奖卡片看「下一场」那个玩法的最近一期
+// 底部「头奖概率」文案跟着当天玩法走（周五看下一场）
 const displayGame = computed(() => (isDrawDay.value ? gameCfg.value : upcomingGame.value))
-const displayLast = computed(() =>
-  isDrawDay.value ? lastDraw.value : computeStats(upcomingGame.value.id, 30).last,
-)
 const lastDraw = computed(() => stats.value.last)
+/** 当前玩法最近 60 期开奖（按期号索引）：每期记录里显示该期开奖号码或「待开奖」 */
+const drawMap = computed(() => {
+  void drawRevision.value
+  const m = new Map()
+  for (const d of drawsOf(gameId.value).slice(0, 60)) m.set(String(d.issue), d)
+  return m
+})
+const periodDrawOf = (issue) => drawMap.value.get(String(issue || '')) || null
 const nextIssue = computed(() => {
   const issue = Number(lastDraw.value?.issue || 0)
   return issue ? issue + 1 : ''
@@ -250,9 +328,32 @@ const currentParamsLabel = computed(
 )
 
 // ---------------- 已买 / 结算 ----------------
-const todayBet = computed(() =>
-  state.lottery.bets.find((b) => b.day === dayKey() && b.game === gameId.value),
-)
+/** 本期（今天这期）的期号 —— 「本期号码」列表的第一条 */
+const todayPeriodIssue = computed(() => String(periodList.value[0]?.issue || ''))
+/**
+ * 今天这期的已买单子：按期号找，不看记账日。
+ * 多期票可能是前几天记的账（11-30 买的 12-02 这期），按 day 找会漏，导致重复提示购买。
+ */
+const todayBet = computed(() => {
+  const issue = todayPeriodIssue.value
+  if (!issue) return null
+  const list = state.lottery.bets.filter(
+    (b) => b.game === gameId.value && betPeriods(b).some((p) => String(p.issue) === issue),
+  )
+  // 同一期可能有多张单（先买 1 注、后来又追加了 2 注）：优先今天记的账
+  return list.find((b) => b.day === dayKey()) || list[0] || null
+})
+/** 这一期所有已买单里的注（同一期多张单也汇总） */
+const todayBetSets = computed(() => {
+  const issue = todayPeriodIssue.value
+  const out = []
+  for (const b of state.lottery.bets) {
+    if (b.game !== gameId.value) continue
+    const p = betPeriods(b).find((x) => String(x.issue) === issue)
+    if (p) out.push(...setsOfPeriod(b, p))
+  }
+  return out
+})
 /**
  * 一笔单子的「开奖日期」：多期取最后一期（卡片头显示的期次区间里最晚那期）。
  * 老数据没有 periods.date 时回落到购买日，再没有就空串（排到最后）。
@@ -325,14 +426,15 @@ function winSum(bet) {
 }
 
 function confirmBet() {
-  if (!groups.value.length) return
+  const list = toBuyPeriods.value
+  if (!list.length) return
   const bet = {
     id: uid(),
     day: dayKey(),
     game: gameId.value,
-    issue: String(periodList.value[0]?.issue || nextIssue.value || ''),
-    // 多期投注：每期各自一组号码（用户口径「每个号码对应一期」）
-    periods: periodData.value.map((p) => ({
+    issue: String(list[0]?.issue || nextIssue.value || ''),
+    // 多期投注：每期各自一组号码；本期号码里只放推荐/待买的那几注
+    periods: list.map((p) => ({
       issue: p.issue,
       date: p.date,
       label: p.label,
@@ -340,20 +442,38 @@ function confirmBet() {
     })),
     price: unitPrice.value,
     append: Boolean(gameCfg.value.append && state.lottery.append),
-    sets: groups.value.map((g) => ({ main: [...g.main], extra: [...g.extra] })),
+    sets: (list[0]?.sets || []).map((g) => ({ main: [...g.main], extra: [...g.extra] })),
     confirmedAt: Date.now(),
     ai: aiActive.value ? { model: aiToday.value.model } : null,
     result: null,
   }
   state.lottery.bets = [bet, ...state.lottery.bets].slice(0, 60)
+  // 已确认的推荐从「本期号码」拿掉（买过的只在「已买」看），下一期号码重新生成
+  const entries = (state.lottery.groups[gameId.value] || []).slice()
+  for (const p of list) {
+    const j = entries.findIndex((e) => String(e.issue) === String(p.issue))
+    if (j >= 0) entries[j] = { ...entries[j], sets: [] }
+  }
+  state.lottery.groups[gameId.value] = entries
   flash('已记账，明天自动算奖')
 }
 
+/** 撤销「今天这期」：多期单子只去掉这一期，别的期还留着 */
 function cancelTodayBet() {
   const bet = todayBet.value
-  if (!bet) return
-  state.lottery.bets = state.lottery.bets.filter((b) => b.id !== bet.id)
-  flash('已撤销确认')
+  const issue = todayPeriodIssue.value
+  if (!bet || !issue) return
+  const rest = betPeriods(bet).filter((p) => String(p.issue) !== issue)
+  if (!rest.length) {
+    state.lottery.bets = state.lottery.bets.filter((b) => b.id !== bet.id)
+    flash('已撤销确认')
+    return
+  }
+  bet.periods = rest
+  bet.issue = String(rest[0].issue || '')
+  bet.sets = setsOfPeriod(bet, rest[0])
+  if (bet.results && typeof bet.results === 'object') delete bet.results[issue]
+  flash(`已撤销第 ${issue} 期（还剩 ${rest.length} 期）`)
 }
 
 /** 把某玩法从 since 期起的新开奖同步进来，并写回持久化缓存 */
@@ -384,6 +504,13 @@ function periodResult(bet, issue) {
   if (bet.results && bet.results[issue]) return bet.results[issue]
   if (bet.result && bet.result.issue === issue) return bet.result
   return null
+}
+
+/** 这一期的开奖号码：优先用结算结果里存的开奖号，没结算但已抓到开奖也有 */
+function periodDraw(bet, p) {
+  const r = periodResult(bet, p.issue)
+  if (r && Array.isArray(r.main) && r.main.length) return r
+  return periodDrawOf(p.issue)
 }
 
 /** 这笔单子所有已结算期的中奖明细 */
@@ -512,7 +639,7 @@ async function refreshDraws({ quiet = false } = {}) {
     const cached = state.lottery.drawCache?.[g] || []
     if (cached.length) registerDraws(g, cached)
   }
-  if (isDrawDay.value && !groups.value.length) ensurePeriods()
+  if (isDrawDay.value && !state.lottery.groups[gameId.value]?.length) ensurePeriods()
   await syncAll({ silent: true, quiet: true })
   const settled = settlePending()
   if (!quiet) {
@@ -605,41 +732,60 @@ function ensureToday() {
   return false
 }
 
+/** 旧版本把已买号码也存进过 groups：和票上相同的直接丢掉（否则会多出一注重复号码） */
+function draftSetsOf(sets, bought) {
+  const keys = new Set((bought || []).map((s) => `${s.main}|${s.extra}`))
+  return (Array.isArray(sets) ? sets : []).filter(
+    (s) => s && Array.isArray(s.main) && Array.isArray(s.extra) && !keys.has(`${s.main}|${s.extra}`),
+  )
+}
+
 /**
- * 保证「每一期」都有自己的号码：
- * - 期数变了就补齐/裁掉对应条目，缺号码的期现生成；
- * - 不改已有期次的号码（用户可能已经看过）。
+ * 保证「每一期」都有号码：
+ * - 每期注数 = 设置注数（已买的票不占名额，只额外显示）；
+ * - 不改已有待买注的号码（用户可能已经看过）；
+ * - 已买期次一张票都不动。
  */
 function ensurePeriods({ force = false } = {}) {
   if (!isDrawDay.value) return
   const list = periodList.value
   if (!list.length) return
-  const prev = periodData.value
-  const byIssue = new Map(prev.map((p) => [p.issue, p]))
+  const stored = Array.isArray(state.lottery.groups[gameId.value]) ? state.lottery.groups[gameId.value] : []
+  const byIssue = new Map(
+    stored.filter((p) => p && Array.isArray(p.sets)).map((p) => [String(p.issue), p]),
+  )
+  const want = Math.min(10, Math.max(0, Math.round(Number(state.lottery.count) || 0)))
   const entries = list.map((p) => {
-    const existed = byIssue.get(p.issue)
-    const sets =
-      existed && Array.isArray(existed.sets) && existed.sets.length && !force ? existed.sets : generateGroups(stats.value, model.value, { count: state.lottery.count, gameId: gameId.value })
-    return { issue: p.issue, date: p.date, label: p.label, sets }
+    const issue = String(p.issue)
+    const bought = boughtOfGame.value.get(issue) || []
+    let sets = force ? [] : draftSetsOf(byIssue.get(issue)?.sets, bought)
+    if (sets.length > want) sets = sets.slice(0, want)
+    if (sets.length < want) {
+      const extra = generateGroups(stats.value, model.value, { count: want - sets.length, gameId: gameId.value })
+      sets = [...sets, ...extra]
+    }
+    return { issue, date: p.date, label: p.label, sets }
   })
   state.lottery.day = dayKey()
   state.lottery.groups[gameId.value] = entries
   state.lottery.periodIndex = Math.min(state.lottery.periodIndex, entries.length - 1)
 }
 
-/** 重新生成：只重出「当前选中的那一期」（期数/号码布局不变） */
+/** 重新生成：按「每期注数」重出当前期的待买注（已买的票不动、不占名额） */
 function regenerate() {
   if (!isDrawDay.value) return
   busy.value = true
   try {
     ensurePeriods()
+    const current = activePeriod.value
+    if (!current) return
+    const issue = String(current.issue)
+    const want = Math.min(10, Math.max(0, Math.round(Number(state.lottery.count) || 0)))
+    if (!want) return
     const entries = (state.lottery.groups[gameId.value] || []).slice()
-    const i = activePeriodIndex.value
-    if (!entries[i]) return
-    entries[i] = {
-      ...entries[i],
-      sets: generateGroups(stats.value, model.value, { count: state.lottery.count, gameId: gameId.value }),
-    }
+    const j = entries.findIndex((e) => String(e.issue) === issue)
+    if (j < 0) return
+    entries[j] = { ...entries[j], sets: generateGroups(stats.value, model.value, { count: want, gameId: gameId.value }) }
     state.lottery.groups[gameId.value] = entries
     state.lottery.day = dayKey()
   } finally {
@@ -665,7 +811,8 @@ function setCount(delta) {
   const next = Math.min(10, Math.max(1, state.lottery.count + delta))
   if (next === state.lottery.count) return
   state.lottery.count = next
-  regenerate()
+  // 只补/裁「待买」注；已买的注不动，也不无谓换号
+  ensurePeriods()
 }
 
 function setStrategy(id) {
@@ -738,7 +885,7 @@ async function copyAll() {
   if (!groups.value.length) return
   const title = `${gameCfg.value.name} · ${dayKey()} · ${groups.value.length} 注`
   const body = groups.value
-    .map((g) => `第${g.index}注 ${formatBalls(g, gameCfg.value)}`)
+    .map((g, i) => `第${i + 1}注 ${formatBalls(g, gameCfg.value)}`)
     .join('\n')
   const text = `${title}\n${body}`
   try {
@@ -759,8 +906,8 @@ async function copyAll() {
   }
 }
 
-function hitText(g) {
-  const info = hitInfo(g, lastDraw.value, gameCfg.value)
+function hitText(g, draw = lastDraw.value) {
+  const info = hitInfo(g, draw, gameCfg.value)
   if (!info) return ''
   const parts = []
   if (info.mainHit) parts.push(`中 ${info.mainHit}`)
@@ -834,6 +981,13 @@ onMounted(() => {
       drawsOf,
       dayKey,
       state,
+      // 本期期次 / 待买期次：控制台直接核「本期是不是今天这期」
+      get periodList() {
+        return periodList.value
+      },
+      get toBuyPeriods() {
+        return toBuyPeriods.value.map((p) => ({ issue: p.issue, date: p.date, sets: (p.sets || []).length }))
+      },
       // 手势状态（排查「下拉没反应」：多半是 refreshing 卡住或 pageEl 被换掉）
       get gesture() {
         return { dragging, refreshing: refreshing.value, pullDist: pullDist.value, pageElLive: Boolean(pageEl?.isConnected) }
@@ -853,9 +1007,17 @@ onMounted(() => {
 
 // SQLite 回灌（hydrateNative）会整体替换 state，可能把号码冲掉：空就补一组
 watch(
-  () => groups.value.length,
+  () => (state.lottery.groups[gameId.value] || []).length,
   (n) => {
     if (n === 0 && isDrawDay.value) ensurePeriods()
+  },
+)
+
+// 同步到新开奖后，期号会往后推（如 26136 → 26137）：本期号码要重新从「今天这期」对齐
+watch(
+  () => drawRevision.value,
+  () => {
+    if (isDrawDay.value) ensurePeriods()
   },
 )
 
@@ -888,9 +1050,6 @@ onUnmounted(() => {
       <span :class="{ 'lot-open': dayHint.open }">
         <PixelIcon name="clock" :size="11" />
         {{ dayHint.text }}
-      </span>
-      <span v-if="displayLast" class="mini">
-        上期 {{ displayLast.issue }}
       </span>
     </div>
 
@@ -928,10 +1087,10 @@ onUnmounted(() => {
         </div>
       </div>
       <div class="lot-gen-sum">
-        {{ periodData.length }} 期 × {{ groups.length }} 注 × {{ unitPrice }} 元 =
+        待买 {{ toBuyPeriods.length }} 期 · {{ toBuyTickets }} 注 × {{ unitPrice }} 元 =
         <b>{{ totalCost }} 元</b>
         <span v-if="gameCfg.append && state.lottery.append" class="mini">
-          （含追加 {{ periodData.length * groups.length }} 元）
+          （含追加 {{ toBuyTickets }} 元）
         </span>
       </div>
 
@@ -1000,10 +1159,6 @@ onUnmounted(() => {
         <button class="btn primary" :disabled="busy" @click="regenerate">
           <PixelIcon name="ball" :size="12" /> 重新生成
         </button>
-        <button class="btn" :disabled="aiBusy || !selectedGroup" @click="runAI">
-          <PixelIcon name="spark" :size="12" />
-          {{ aiBusy ? '解读中…' : 'AI 解读' }}
-        </button>
         <button class="btn ghost" :disabled="!groups.length" @click="copyAll">
           <PixelIcon name="upload" :size="12" /> 复制
         </button>
@@ -1018,14 +1173,13 @@ onUnmounted(() => {
         未配置模型 → 当前为<b>纯统计模型</b>（频次 + 遗漏 + 走势）。要接入 AI 评分，在
         <b>src/config.local.js</b> 填写 apiKey，或到「我的」页配置。
       </div>
-      <div v-if="aiError" class="notice warn">{{ aiError }}</div>
       <div v-if="toast" class="lot-toast">{{ toast }}</div>
     </div>
 
       <div class="section-title">
         <span class="tt"><PixelIcon name="ball" :size="12" class="ic" />本期号码</span>
         <span class="mini">
-          第 {{ activePeriod?.issue || nextIssue }} 期（{{ activePeriodIndex + 1 }}/{{ periodData.length }}）· 统计模型
+          第 {{ activePeriod?.issue || todayPeriodIssue || nextIssue }} 期（{{ activePeriodIndex + 1 }}/{{ periodData.length }}）· 统计模型
           <template v-if="aiActive && !aiStale"> · 第 {{ selectedIndex + 1 }} 注已解读</template>
         </span>
       </div>
@@ -1041,6 +1195,7 @@ onUnmounted(() => {
         <span class="lot-idx">第 {{ p.issue }} 期 · {{ p.label }}</span>
         <span class="mini">{{ (p.sets || []).length }} 注{{ pi === activePeriodIndex ? ' · 分析中' : '' }}</span>
       </div>
+      <div v-if="!(p.sets || []).length" class="mini lot-period-none">还没有推荐号码 · 点「重新生成」出一组</div>
       <div
         v-for="(g, gi) in p.sets || []"
         :key="`${p.issue}-${gi}-${g.main.join('-')}`"
@@ -1073,23 +1228,103 @@ onUnmounted(() => {
           <span class="tag" :class="{ hit: topHitsOf(g) > 0 }">前8命中 {{ topHitsOf(g) }}</span>
           <span v-if="lastDraw" class="tag mute">对照上期 {{ hitText(g) }}</span>
         </div>
+
+        <div class="lot-card-actions">
+          <button
+            class="mini-btn lot-icon-btn"
+            :class="{ on: panelOpen(pi, gi, 'prob') }"
+            title="本注概率"
+            aria-label="本注概率"
+            @click.stop="toggleProb(gi, pi)"
+          >
+            <PixelIcon name="target" :size="14" />
+          </button>
+          <button
+            class="mini-btn lot-icon-btn"
+            :class="{ on: panelOpen(pi, gi, 'ai') }"
+            :disabled="aiBusy"
+            title="AI 解读"
+            aria-label="AI 解读"
+            @click.stop="toggleAI(gi, pi)"
+          >
+            <PixelIcon name="spark" :size="14" />
+          </button>
+        </div>
+
+        <!-- 本注概率（就地展开） -->
+        <div v-if="panelOpen(pi, gi, 'prob')" class="lot-prob-inline">
+          <div v-for="x in groupPicks.main" :key="`bm${x.n}`" class="lot-bar">
+            <span class="lot-bar-n">{{ pad2(x.n) }}</span>
+            <span class="lot-bar-track"><i :style="{ width: `${Math.max(6, (x.share / maxShare) * 100)}%` }" /></span>
+            <span class="lot-bar-v">{{ (x.share * 100).toFixed(1) }}% <em class="lot-rank">#{{ x.rank }}/{{ groupPicks.mainTotal }}</em></span>
+          </div>
+          <div v-for="x in groupPicks.extra" :key="`be${x.n}`" class="lot-bar">
+            <span class="lot-bar-n blue">{{ pad2(x.n) }}</span>
+            <span class="lot-bar-track"><i class="blue" :style="{ width: `${Math.max(6, (x.share / maxShare) * 100)}%` }" /></span>
+            <span class="lot-bar-v">{{ (x.share * 100).toFixed(1) }}% <em class="lot-rank">#{{ x.rank }}/{{ groupPicks.extraTotal }}</em></span>
+          </div>
+          <div class="lot-sum">
+            <span>份额合计 <b>{{ (groupPicks.sumShare * 100).toFixed(1) }}%</b></span>
+            <span>平均排名 <b>#{{ groupPicks.avgRank.toFixed(1) }}</b></span>
+            <span>前8命中 <b>{{ topHitsOf(g) }}</b></span>
+          </div>
+          <div class="lot-cold">
+            <span class="mini">遗漏最久</span>
+            <span v-for="r in coldRows" :key="`c${r.n}`" class="tag">{{ pad2(r.n) }} · {{ r.omit }} 期</span>
+          </div>
+          <div class="lot-pool-note">
+            <PixelIcon name="target" :size="10" />
+            <span>推荐注只从份额前 <b>{{ poolSize }}</b> 号里抽（再按份额加权 + 形态过滤），所以「前8命中」通常 2–4 个，不是前 8 号直接拼一注。</span>
+          </div>
+          <div class="weak-hint">
+            <div v-for="(n, i) in notes" :key="i">{{ n }}</div>
+          </div>
+        </div>
+
+        <!-- AI 解读（就地展开）：有这注的有效解读就直接显示 -->
+        <div v-if="panelOpen(pi, gi, 'ai')" class="lot-ai-inline" :class="{ stale: aiStale }">
+          <div v-if="!hasKey" class="weak-hint">
+            未配置模型：在 <b>src/config.local.js</b> 填 apiKey，或到「我的」页配好
+          </div>
+          <template v-else>
+            <div v-if="aiBusy" class="mini">解读中…</div>
+            <template v-else-if="aiActive && aiToday.summary">
+              <div class="lot-ai-head">
+                <span class="lot-ai-tag"><PixelIcon name="spark" :size="10" />AI 解读</span>
+                <span class="mini">{{ aiWindowLabel }} · {{ STRATEGIES[aiToday.strategy]?.label || '—' }} · {{ aiToday.model }}</span>
+              </div>
+              <p class="lot-ai-text">{{ aiToday.summary }}</p>
+              <div v-if="aiStale" class="lot-ai-stale">
+                <template v-if="aiToday.signature && aiToday.signature !== groupSignature(g)">
+                  这一段是针对另一注（或这注已重新生成）写的 —— 号码变了，解读就作废。
+                </template>
+                <template v-else>
+                  这一段是「{{ aiWindowLabel }} · {{ STRATEGIES[aiToday.strategy]?.label || '—' }}」下算的，当前设置已变（{{ currentParamsLabel }}）。
+                </template>
+                <button class="mini-btn" :disabled="aiBusy" @click.stop="runAI">重新解读</button>
+              </div>
+            </template>
+            <div v-else class="mini">这段号码还没有解读，点「AI 解读」生成</div>
+          </template>
+          <div v-if="aiError" class="notice warn">{{ aiError }}</div>
+        </div>
       </div>
     </div>
 
     <div class="card lot-confirm">
-        <template v-if="!todayBet">
+        <template v-if="toBuyPeriods.length">
           <div class="lot-confirm-line">
-            <span>今天这 {{ groups.length }} 注要买吗？</span>
+            <span>待买 {{ toBuyPeriods.length }} 期 · {{ toBuyTickets }} 注，确认吗？</span>
             <span class="mini">确认后记入「已买」</span>
           </div>
           <div class="mini lot-confirm-sub">
-            {{ gameCfg.name }} · 第 {{ periodData[0]?.issue }}–{{ periodData[periodData.length - 1]?.issue }} 期
-            （共 {{ periodData.length }} 期，每期 {{ groups.length }} 注）·
+            {{ gameCfg.name }} · 第 {{ toBuyPeriods[0]?.issue }}–{{ toBuyPeriods[toBuyPeriods.length - 1]?.issue }} 期
+            （共 {{ toBuyPeriods.length }} 期）·
             <template v-if="gameCfg.append && state.lottery.append">已追加</template>
             <template v-else>未追加</template>
           </div>
           <div class="lot-confirm-cost">
-            {{ periodData.length }} 期 × {{ groups.length }} 注 × {{ unitPrice }} 元
+            {{ toBuyPeriods.length }} 期 · {{ toBuyTickets }} 注 × {{ unitPrice }} 元
             <span v-if="gameCfg.append && state.lottery.append" class="dim1">（基本 2 + 追加 1）</span>
             = <b>{{ totalCost }} 元</b>
           </div>
@@ -1100,91 +1335,27 @@ onUnmounted(() => {
             <PixelIcon name="check" :size="12" /> 确认已买
           </button>
         </template>
-        <template v-else>
+        <template v-else-if="todayBet">
           <div class="lot-confirm-line">
             <span class="lot-confirmed">
               <PixelIcon name="check" :size="11" />
-              已确认 {{ todayBet.sets.length }} 注 · 第 {{ todayBet.issue }} 期
+              已确认 {{ todayBetSets.length }} 注 · 第 {{ todayPeriodIssue }} 期
               <template v-if="todayBet.append">· 含追加</template>
             </span>
             <button class="mini-btn" @click="cancelTodayBet">撤销</button>
           </div>
           <div class="mini lot-confirm-sub">
-            {{ dayKey() }} · {{ todayBet.sets.length }} 注 × {{ todayBet.price }} 元 =
-            {{ todayBet.sets.length * todayBet.price }} 元 · 明天自动算奖
+            {{ todayBet.day || dayKey() }} · {{ todayBetSets.length }} 注 × {{ todayBet.price }} 元 =
+            {{ todayBetSets.length * todayBet.price }} 元 · 开奖后自动算奖
+          </div>
+        </template>
+        <template v-else>
+          <div class="lot-confirm-line">
+            <span class="mini">本期号码未生成</span>
           </div>
         </template>
       </div>
 
-    <div class="section-title">
-      <span class="tt"><PixelIcon name="target" :size="12" class="ic" />本注概率</span>
-      <span class="mini">第 {{ selectedIndex + 1 }} 注 · 份额归一化</span>
-    </div>
-    <div v-if="selectedGroup" class="card lot-prob">
-      <div
-        v-for="p in groupPicks.main"
-        :key="`pm${p.n}`"
-        class="lot-bar"
-      >
-        <span class="lot-bar-n">{{ pad2(p.n) }}</span>
-        <span class="lot-bar-track">
-          <i :style="{ width: `${Math.max(6, (p.share / maxShare) * 100)}%` }" />
-        </span>
-        <span class="lot-bar-v">
-          {{ (p.share * 100).toFixed(1) }}%
-          <em class="lot-rank">#{{ p.rank }}/{{ groupPicks.mainTotal }}</em>
-        </span>
-      </div>
-      <div v-for="p in groupPicks.extra" :key="`pe${p.n}`" class="lot-bar">
-        <span class="lot-bar-n blue">{{ pad2(p.n) }}</span>
-        <span class="lot-bar-track">
-          <i class="blue" :style="{ width: `${Math.max(6, (p.share / maxShare) * 100)}%` }" />
-        </span>
-        <span class="lot-bar-v">
-          {{ (p.share * 100).toFixed(1) }}%
-          <em class="lot-rank">#{{ p.rank }}/{{ groupPicks.extraTotal }}</em>
-        </span>
-      </div>
-      <div class="lot-sum">
-        <span>份额合计 <b>{{ (groupPicks.sumShare * 100).toFixed(1) }}%</b></span>
-        <span>平均排名 <b>#{{ groupPicks.avgRank.toFixed(1) }}</b></span>
-        <span>前8命中 <b>{{ topHitsOf(selectedGroup) }}</b></span>
-      </div>
-      <div class="lot-cold">
-        <span class="mini">遗漏最久</span>
-        <span v-for="r in coldRows" :key="`c${r.n}`" class="tag">{{ pad2(r.n) }} · {{ r.omit }} 期</span>
-      </div>
-      <div class="lot-pool-note">
-        <PixelIcon name="target" :size="10" />
-        <span>
-          推荐注只从份额前 <b>{{ poolSize }}</b> 号里抽（再按份额加权 + 形态过滤），
-          所以「前8命中」通常 2–4 个，不是前 8 号直接拼一注。
-        </span>
-      </div>
-      <div class="weak-hint">
-        <div v-for="(n, i) in notes" :key="i">{{ n }}</div>
-      </div>
-    </div>
-
-      <div v-if="aiActive && aiToday.summary" :key="`ai-${aiToday.at}`" class="card lot-ai" :class="{ stale: aiStale }">
-        <div class="lot-ai-head">
-          <span class="lot-ai-tag"><PixelIcon name="spark" :size="10" />AI 解读 · 第 {{ aiToday.index + 1 || 1 }} 注</span>
-          <span class="mini">
-            {{ aiWindowLabel }} · {{ STRATEGIES[aiToday.strategy]?.label || '—' }} · {{ aiToday.model }}
-          </span>
-        </div>
-        <p class="lot-ai-text">{{ aiToday.summary }}</p>
-        <div v-if="aiStale" class="lot-ai-stale">
-          <template v-if="aiToday.signature && selectedGroup && aiToday.signature !== groupSignature(selectedGroup)">
-            这一段是针对另一注（或这注已重新生成）写的 —— 号码变了，解读就作废。
-          </template>
-          <template v-else>
-            这一段是「{{ aiWindowLabel }} · {{ STRATEGIES[aiToday.strategy]?.label || '—' }}」下算的，
-            当前设置已变（{{ currentParamsLabel }}）。
-          </template>
-          <button class="mini-btn" :disabled="aiBusy" @click="runAI">解读当前第 {{ selectedIndex + 1 }} 注</button>
-        </div>
-      </div>
     </template>
 
     <template v-else>
@@ -1200,23 +1371,6 @@ onUnmounted(() => {
         今天可以先把想记的事写在「记录」里，周六再来挑号码。
       </div>
     </template>
-
-    <div class="section-title">
-      <span class="tt"><PixelIcon name="history" :size="12" class="ic" />上期开奖</span>
-      <span class="mini">{{ displayGame.name }} · 对照用</span>
-    </div>
-    <div v-if="displayLast" :key="displayGame.id" class="card lot-last">
-      <div class="lot-balls">
-        <span v-for="n in displayLast.main" :key="`lm${n}`" class="ball ball-red dim">{{ pad2(n) }}</span>
-        <span class="lot-ball-sep" />
-        <span v-for="n in displayLast.extra" :key="`le${n}`" class="ball ball-blue dim">{{ pad2(n) }}</span>
-      </div>
-      <div class="lot-tags">
-        <span class="tag mute">期号 {{ displayLast.issue }}</span>
-        <span class="tag mute">{{ displayLast.date }}</span>
-      </div>
-    </div>
-    <div v-else class="card empty">还没有开奖数据</div>
 
     <div class="section-title">
       <span class="tt"><PixelIcon name="book" :size="12" class="ic" />已买</span>
@@ -1246,8 +1400,17 @@ onUnmounted(() => {
           <span>{{ p.issue }}{{ p.label ? ` · ${p.label}` : p.date ? ` · ${p.date.slice(5)}` : '' }}</span>
           <span :class="{ 'lot-win': periodHasPrize(b, p) }">{{ periodText(b, p) }}</span>
         </div>
+        <!-- 这一期的开奖号码：优先用结算结果里存的，没结算但已抓到开奖也有 -->
+        <div v-if="periodDraw(b, p)" class="lot-bet-row">
+          <span class="lot-bet-tag">开奖</span>
+          <span v-for="n in periodDraw(b, p).main" :key="`dm${n}`" class="ball ball-red sm dim">{{ pad2(n) }}</span>
+          <span class="lot-ball-sep" />
+          <span v-for="n in periodDraw(b, p).extra" :key="`de${n}`" class="ball ball-blue sm dim">{{ pad2(n) }}</span>
+        </div>
         <div v-for="(set, si) in setsOfPeriod(b, p)" :key="si" class="lot-bet-row">
+          <span class="lot-bet-tag">{{ si === 0 ? '号码' : '' }}</span>
           <span v-for="n in set.main" :key="`m${n}`" class="ball ball-red sm">{{ pad2(n) }}</span>
+          <span class="lot-ball-sep" />
           <span v-for="n in set.extra" :key="`e${n}`" class="ball ball-blue sm">{{ pad2(n) }}</span>
           <span
             v-if="periodResult(b, p.issue)"
