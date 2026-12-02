@@ -253,7 +253,36 @@ const currentParamsLabel = computed(
 const todayBet = computed(() =>
   state.lottery.bets.find((b) => b.day === dayKey() && b.game === gameId.value),
 )
-const betList = computed(() => [...state.lottery.bets].sort((a, b) => (a.day < b.day ? 1 : -1)).slice(0, 20))
+/**
+ * 一笔单子的「开奖日期」：多期取最后一期（卡片头显示的期次区间里最晚那期）。
+ * 老数据没有 periods.date 时回落到购买日，再没有就空串（排到最后）。
+ */
+function betDrawDate(bet) {
+  const dates = betPeriods(bet)
+    .map((p) => String(p.date || ''))
+    .filter(Boolean)
+    .sort()
+  return dates.length ? dates[dates.length - 1] : String(bet.day || '')
+}
+
+/**
+ * 已买按开奖时间倒序（最新一期在最上面）。
+ * 同一天的多笔（用户常一次买双色球+大乐透好几期）再按确认时间倒序 ——
+ * 原来只比 `a.day < b.day ? 1 : -1`，same-day 时恒返回 -1，等于把顺序整体倒过来。
+ */
+const betList = computed(() =>
+  [...state.lottery.bets]
+    .sort((a, b) => {
+      const da = betDrawDate(a)
+      const db = betDrawDate(b)
+      if (da !== db) return da < db ? 1 : -1
+      const ca = Number(a.confirmedAt) || 0
+      const cb = Number(b.confirmedAt) || 0
+      if (ca !== cb) return cb - ca
+      return String(b.id || '') < String(a.id || '') ? -1 : 1
+    })
+    .slice(0, 20),
+)
 const syncing = ref('')
 const syncMsg = ref('')
 
@@ -344,9 +373,11 @@ async function syncGame(game, sinceIssue) {
 /** 这笔单子的期次列表（老数据只有 issue/day 一期） */
 function betPeriods(bet) {
   if (Array.isArray(bet.periods) && bet.periods.length) return bet.periods
-  // 老记录没存 periods：日期优先按该期开奖日推，退不回来才用记账日
+  // 老记录没存 periods：日期优先按该期开奖日推，退不回来再用已结算结果的开奖日，最后才用记账日
   const draw = drawsOf(bet.game).find((d) => String(d.issue) === String(bet.issue))
-  return [{ issue: bet.issue, date: draw?.date || bet.day, label: '' }]
+  const date =
+    draw?.date || (bet.result && bet.result.issue === bet.issue && bet.result.date) || bet.day
+  return [{ issue: bet.issue, date, label: '' }]
 }
 
 function periodResult(bet, issue) {
@@ -1201,12 +1232,12 @@ onUnmounted(() => {
     <div v-if="!betList.length" class="card empty">还没有确认过号码</div>
     <div v-for="b in betList" :key="b.id" class="card lot-bet">
       <div class="lot-bet-head">
-        <span>
-          {{ b.day }} · {{ GAMES[b.game].name }}
+        <span class="lot-bet-head-when">
+          {{ b.day.slice(5) }} · {{ GAMES[b.game].name }}
           {{ betPeriods(b).length > 1 ? `${betPeriods(b)[0].issue}–${betPeriods(b)[betPeriods(b).length - 1].issue} 期` : `${b.issue} 期` }}
         </span>
-        <span class="mini">
-          {{ totalTickets(b) }} 注 · {{ totalTickets(b) * b.price }} 元{{ b.append ? ' · 含追加' : '' }}
+        <span class="mini lot-bet-head-cost">
+          {{ totalTickets(b) }} 注 · {{ totalTickets(b) * b.price }} 元{{ b.append ? ' · 追加' : '' }}
         </span>
       </div>
       <!-- 每期各自的号码（用户口径：每个号码对应一期） -->

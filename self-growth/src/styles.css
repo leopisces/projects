@@ -2684,13 +2684,25 @@ body::after {
 
 .lot-bet-head {
   display: flex;
+  /* 整块折行而不是把「期」「追加」拆成半行：两个子项各自 nowrap，窄屏时金额/注数掉到第二行 */
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: baseline;
-  gap: 8px;
+  column-gap: 8px;
+  row-gap: 2px;
   font-size: 12px;
   color: var(--text-dim);
   padding-bottom: 6px;
   border-bottom: var(--px) dashed var(--line-dim);
+}
+
+.lot-bet-head-when,
+.lot-bet-head-cost {
+  white-space: nowrap;
+}
+
+.lot-bet-head-cost {
+  margin-left: auto;
 }
 
 .lot-bet-row {
