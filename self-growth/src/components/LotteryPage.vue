@@ -37,6 +37,16 @@ import PixelIcon from './PixelIcon.vue'
 const STRATEGY_LIST = Object.entries(STRATEGIES).map(([id, s]) => ({ id, ...s }))
 const GAME_LIST = Object.values(GAMES).map((g) => ({ id: g.id, name: g.name, price: g.price }))
 
+/**
+ * 「今天」的反应式时钟。
+ * dayHint / autoPick 里读的是 new Date()，那不是响应式依赖 —— Vue 3 的 computed
+ * 在没有任何依赖时会永久冻结在首次求值那一刻（实测）。App 在后台放一夜后，
+ * 页面仍然认为「今天是昨天那个玩法开奖」：自动切错票种、已买卡片还会拿
+ * 另一个票种同期号的开奖号码去显示（2026-12-02 用户反馈）。
+ * 下面的定时器 / 切回前台会推进这个时钟，所有「今天」口径都从它取值。
+ */
+const nowTick = ref(new Date())
+
 const gameId = computed(() => state.lottery.game)
 const gameCfg = computed(() => GAMES[gameId.value])
 /**
@@ -117,9 +127,10 @@ const stats = computed(() => {
 })
 const aiToday = computed(() => state.lottery.ai)
 
-const aiActive = computed(
-  () => aiToday.value && aiToday.value.day === dayKey() && aiToday.value.game === gameId.value,
-)
+const aiActive = computed(() => {
+  void nowTick.value // 「今天」也是依赖：跨天后昨天的解读要自动失效
+  return Boolean(aiToday.value && aiToday.value.day === dayKey() && aiToday.value.game === gameId.value)
+})
 
 // AI 评分是「那一刻的参数 + 那一刻的数据」算出来的：窗口/策略变了就不再混入，
 // 否则号码按新模型出、解读还按旧参数讲，两边对不上（用户 2026-11-30 反馈的现象）。
@@ -227,7 +238,7 @@ const weekTotal = computed(() => Object.values(week.value).reduce((a, x) => a + 
 
 /** 本周已买了几期（当前玩法），用来说明「期数为什么少了」 */
 const boughtThisWeek = computed(() => {
-  const now = new Date()
+  const now = new Date(nowTick.value)
   const start = new Date(now)
   start.setDate(start.getDate() - ((now.getDay() + 6) % 7))
   start.setHours(0, 0, 0, 0)
@@ -274,7 +285,7 @@ function applyWeek() {
 }
 
 const weekSpent = computed(() => {
-  const now = new Date()
+  const now = new Date(nowTick.value)
   const start = new Date(now)
   start.setDate(start.getDate() - ((now.getDay() + 6) % 7))
   start.setHours(0, 0, 0, 0)
@@ -311,23 +322,31 @@ function betHighPool(bet) {
   return Object.values(bet?.results || {}).some((r) => (r?.items || []).some((it) => it.highPool))
 }
 const notes = computed(() => localNotes(stats.value, model.value, groups.value, gameId.value))
-const drawInfo = computed(() => nextDrawInfo(gameId.value))
-const autoPick = computed(() => pickGameForDay())
-const dayHint = computed(() => todayHint())
+const drawInfo = computed(() => nextDrawInfo(gameId.value, nowTick.value))
+const autoPick = computed(() => pickGameForDay(nowTick.value))
+const dayHint = computed(() => todayHint(nowTick.value))
 // 周五两彩都不开：整页只显示「今日无百万」
 const isDrawDay = computed(() => dayHint.value.open)
 const upcomingGame = computed(() => GAMES[dayHint.value.id])
 // 底部「头奖概率」文案跟着当天玩法走（周五看下一场）
 const displayGame = computed(() => (isDrawDay.value ? gameCfg.value : upcomingGame.value))
 const lastDraw = computed(() => stats.value.last)
-/** 当前玩法最近 60 期开奖（按期号索引）：每期记录里显示该期开奖号码或「待开奖」 */
-const drawMap = computed(() => {
+/**
+ * 各票种最近 60 期开奖（按期号索引）。
+ * 两个票种的期号是同一套 YYnnn 编号、会撞在一起（比如 26138 期两个都有），
+ * 所以必须按票种分开建表，不能只建「当前玩法」一张。
+ */
+const drawMaps = computed(() => {
   void drawRevision.value
-  const m = new Map()
-  for (const d of drawsOf(gameId.value).slice(0, 60)) m.set(String(d.issue), d)
-  return m
+  const out = {}
+  for (const id of Object.keys(GAMES)) {
+    const m = new Map()
+    for (const d of drawsOf(id).slice(0, 60)) m.set(String(d.issue), d)
+    out[id] = m
+  }
+  return out
 })
-const periodDrawOf = (issue) => drawMap.value.get(String(issue || '')) || null
+const periodDrawOf = (issue, game = gameId.value) => drawMaps.value[game]?.get(String(issue || '')) || null
 const nextIssue = computed(() => {
   const issue = Number(lastDraw.value?.issue || 0)
   return issue ? issue + 1 : ''
@@ -636,7 +655,9 @@ function periodResult(bet, issue) {
 function periodDraw(bet, p) {
   const r = periodResult(bet, p.issue)
   if (r && Array.isArray(r.main) && r.main.length) return r
-  return periodDrawOf(p.issue)
+  // 只能按这张票自己的票种查：26138 期双色球已经开奖、大乐透还没开，
+  // 用页面当前玩法去查就会把双色球的号显示到「大乐透 26138 期」那张卡上
+  return periodDrawOf(p.issue, bet.game)
 }
 
 /** 这笔单子所有已结算期的中奖明细 */
@@ -849,6 +870,7 @@ function onVisible() {
     return
   }
   lastAutoSyncAt = 0
+  nowTick.value = new Date()
   if (ensureToday() && isDrawDay.value) regenerate()
   maybeAutoSync()
 }
@@ -867,8 +889,9 @@ function ensureToday() {
     // 每天默认：未来 1 期 · 每期 1 注
     state.lottery.count = 1
     state.lottery.periods = 1
-    // 每天自动选玩法：今天开哪个就选哪个
-    if (isDrawDay.value) state.lottery.game = autoPick.value.id
+    // 每天自动选玩法：今天开哪个就选哪个（当场算，不用可能已过时的 computed）
+    const hint = todayHint()
+    if (hint.open) state.lottery.game = hint.id
     state.lottery.groups = { ssq: [], dlt: [] }
     state.lottery.ai = null
     return true
@@ -1097,6 +1120,8 @@ onMounted(() => {
   settlePending()
   // 跨零点 / 后台放了一夜：每分钟对一次日期，换天自动重出；顺便看开奖该不该抓
   dayTimer = setInterval(() => {
+    // 推进「今天」的时钟：跨零点 / 放了一夜后 dayHint、autoPick 才会跟着换
+    nowTick.value = new Date()
     if (ensureToday() && isDrawDay.value) regenerate()
     // 兵得：同步卡死（断网/插件挂起）时别把下拉指示器永久转下去
     if (refreshing.value && Date.now() - refreshStartedAt > 45000) {
