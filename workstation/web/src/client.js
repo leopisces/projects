@@ -12,6 +12,7 @@ export const state = reactive({
   view: 'sessions',
   projects: [],
   activeProjectId: null,
+  projectChanges: {},
 });
 
 /** id -> { term, fit, doFit, attached } */
@@ -163,6 +164,11 @@ function handleMessage(msg) {
     }
     case 'projects': {
       state.projects = Array.isArray(msg.projects) ? msg.projects : [];
+      if (msg.changes && typeof msg.changes === 'object') state.projectChanges = msg.changes;
+      break;
+    }
+    case 'project_changes': {
+      state.projectChanges = msg.changes && typeof msg.changes === 'object' ? msg.changes : {};
       break;
     }
     case 'project_output': {
@@ -343,6 +349,10 @@ export function setView(view) {
 
 export function refreshProjects() {
   send({ type: 'projects_list' });
+}
+
+export function refreshProjectChanges() {
+  send({ type: 'project_changes_refresh' });
 }
 
 export function selectProject(id) {

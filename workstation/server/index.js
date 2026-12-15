@@ -15,7 +15,7 @@ import {
   readSessionName,
 } from './pi-sessions.js';
 import { summarizeTitle, cleanTitle } from './pi-title.js';
-import { createProjectManager, resolveNodeBinDir } from './projects.js';
+import { createProjectManager, resolveNodeBinDir, gitStatusAsync } from './projects.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const ROOT = path.resolve(path.dirname(__filename), '..');
@@ -145,6 +145,40 @@ export async function startServer(options = {}) {
   });
   /** @type {Map<string, Set<WebSocket>>} */
   const projectSubs = new Map();
+
+  // 项目改动（git status）定时轮询：id -> { isRepo, files: [{ path, code, label }] }
+  const projectChanges = new Map();
+  const changesPollMs = options.changesPollMs ?? 5000;
+  let changesBusy = false;
+  async function refreshProjectChanges() {
+    if (changesBusy) return;
+    changesBusy = true;
+    try {
+      const items = projectManager.list();
+      let changed = false;
+      const next = new Map();
+      for (const p of items) {
+        const st = await gitStatusAsync(p.dir);
+        const val = st.isRepo ? { isRepo: true, files: st.files } : { isRepo: false, files: [] };
+        next.set(p.id, val);
+        const prev = projectChanges.get(p.id);
+        if (!prev || JSON.stringify(prev) !== JSON.stringify(val)) changed = true;
+      }
+      for (const id of projectChanges.keys()) {
+        if (!next.has(id)) changed = true;
+      }
+      projectChanges.clear();
+      for (const [id, v] of next) projectChanges.set(id, v);
+      if (changed) broadcastAll({ type: 'project_changes', changes: Object.fromEntries(projectChanges) });
+    } catch {} finally {
+      changesBusy = false;
+    }
+  }
+  refreshProjectChanges();
+  const changesTimer = setInterval(() => {
+    refreshProjectChanges();
+  }, changesPollMs);
+  changesTimer.unref?.();
 
   // 会话（终端/pi）固定用默认 Node 版本（如 24.14.1），不受 fortoo-web 的 Node 14 或全局 nvm use 影响
   const defaultNodeVersion = projectManager.defaultNodeVersion;
@@ -496,7 +530,14 @@ export async function startServer(options = {}) {
       }
 
       case 'projects_list': {
-        send(ws, { type: 'projects', projects: projectManager.list() });
+        send(ws, { type: 'projects', projects: projectManager.list(), changes: Object.fromEntries(projectChanges) });
+        return;
+      }
+
+      case 'project_changes_refresh': {
+        refreshProjectChanges().then(() => {
+          send(ws, { type: 'project_changes', changes: Object.fromEntries(projectChanges) });
+        });
         return;
       }
 
@@ -707,6 +748,7 @@ export async function startServer(options = {}) {
   const url = `http://${host}:${actualPort}/?token=${token}`;
 
   async function close() {
+    clearInterval(changesTimer);
     for (const w of titleWatchers.values()) clearInterval(w.timer);
     titleWatchers.clear();
     try {

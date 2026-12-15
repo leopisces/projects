@@ -65,7 +65,7 @@
           <span class="dot" :class="statusDotClass(p)" :title="stateLabel(p)"></span>
           <div class="session-meta">
             <div class="session-name" :title="p.name">
-              {{ p.name }}<span class="kind-tag">{{ kindLabel(p.kind) }}</span>
+              {{ p.name }}<span class="kind-tag">{{ kindLabel(p.kind) }}</span><span v-if="changeCount(p) > 0" class="change-badge" :title="changeTitle(p)">{{ changeCount(p) }}</span>
             </div>
             <div class="session-cwd" :title="p.command || p.rel">
               <template v-if="p.nodeVersion">node {{ p.nodeVersion }} · </template>{{ canRun(p) ? projectSummary(p) : '需配置' }}<template v-if="p.port"> · :{{ p.port }}</template>
@@ -176,12 +176,36 @@
       </div>
 
       <div v-show="state.view === 'projects'" class="projects-view">
-        <ProjectPane
-          v-if="activeProject"
-          :key="activeProject.id"
-          :project-id="activeProject.id"
-          :active="state.view === 'projects'"
-        />
+        <template v-if="activeProject">
+          <div v-if="activeChanges.isRepo" class="changes-panel">
+            <div class="changes-head" @click="changesOpen = !changesOpen">
+              <Icon name="chevron" :size="12" class="group-arrow" :class="{ collapsed: !changesOpen }" />
+              <span class="changes-title">改动文件</span>
+              <span v-if="activeChanges.files.length" class="change-badge">{{ activeChanges.files.length }}</span>
+              <span v-else class="changes-clean">工作区干净</span>
+              <button class="btn tiny" title="手动刷新改动" @click.stop="refreshProjectChanges">刷新</button>
+            </div>
+            <div v-if="changesOpen && activeChanges.files.length" class="changes-list">
+              <div
+                v-for="f in activeChanges.files"
+                :key="f.path"
+                class="change-row"
+                :class="'chg-' + f.label"
+                :title="'点击复制完整路径：' + f.path"
+                @click="copyChangePath(f.path)"
+              >
+                <span class="chg-code">{{ f.code }}</span>
+                <span class="chg-path">{{ f.path }}</span>
+                <span class="chg-label">{{ changeLabel(f.label) }}</span>
+              </div>
+            </div>
+          </div>
+          <ProjectPane
+            :key="activeProject.id"
+            :project-id="activeProject.id"
+            :active="state.view === 'projects'"
+          />
+        </template>
         <div v-else class="empty-main">
           <div class="empty-badge"><Icon name="grid" :size="28" /></div>
           <div class="empty-title">项目</div>
@@ -221,6 +245,7 @@ import {
   restartProject,
   openProjectUrl,
   refreshProjects,
+  refreshProjectChanges,
 } from './client.js';
 import { formatDroppedPaths } from './drop.js';
 
@@ -285,6 +310,51 @@ function kindLabel(kind) {
   if (kind === 'frontend') return '前端';
   if (kind === 'backend') return '后端';
   return '其它';
+}
+
+/* ---------- 项目改动文件（git status） ---------- */
+const changesOpen = ref(true);
+const activeChanges = computed(() => {
+  const id = activeProject.value && activeProject.value.id;
+  const c = id ? state.projectChanges[id] : null;
+  return c || { isRepo: false, files: [] };
+});
+
+function changeCount(p) {
+  const c = p && state.projectChanges[p.id];
+  return c && Array.isArray(c.files) ? c.files.length : 0;
+}
+
+function changeTitle(p) {
+  const c = p && state.projectChanges[p.id];
+  if (!c || !Array.isArray(c.files) || !c.files.length) return '';
+  const head = c.files
+    .slice(0, 8)
+    .map((f) => `${f.code} ${f.path}`)
+    .join('\n');
+  return c.files.length > 8 ? `${head}\n… 共 ${c.files.length} 个改动文件` : head;
+}
+
+function changeLabel(label) {
+  const map = {
+    modified: '修改',
+    added: '新增',
+    untracked: '新文件',
+    deleted: '删除',
+    renamed: '重命名',
+    conflict: '冲突',
+  };
+  return map[label] || label || '';
+}
+
+function copyChangePath(rel) {
+  const p = activeProject.value;
+  if (!p) return;
+  const full = `${p.dir.replace(/[\\/]+$/, '')}\\${rel.replace(/\//g, '\\')}`;
+  navigator.clipboard
+    ?.writeText(full)
+    .then(() => showMessage(`已复制：${full}`))
+    .catch(() => {});
 }
 
 /* ---------- 侧栏：按创建日期分组 ---------- */

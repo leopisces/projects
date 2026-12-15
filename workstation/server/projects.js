@@ -8,6 +8,73 @@ const ROOT_SKIP = new Set(['Sessions', 'docs', 'backup', 'temps', 'node_modules'
 const DEPTH_SKIP = new Set(['node_modules', 'bin', 'obj', '.git', '.vs', 'dist', 'release', 'data']);
 const MAX_LOG_CHARS = 256 * 1024;
 
+/** 解析 `git status --porcelain=v1 -uall` 输出 → [{ path, code, label }] */
+export function parseGitStatus(output) {
+  const files = [];
+  for (const raw of String(output || '').split('\n')) {
+    if (!raw.trim()) continue;
+    const code = raw.slice(0, 2);
+    let p = raw.slice(3);
+    const arrow = p.indexOf(' -> ');
+    if (arrow >= 0) p = p.slice(arrow + 4);
+    if (p.startsWith('"') && p.endsWith('"')) p = p.slice(1, -1);
+    const x = code[0];
+    const y = code[1];
+    let label = 'modified';
+    if (x === '?' && y === '?') label = 'untracked';
+    else if (x === 'U' || y === 'U' || (x === 'A' && y === 'A') || (x === 'D' && y === 'D')) label = 'conflict';
+    else if (x === 'R' || y === 'R') label = 'renamed';
+    else if (x === 'A' || y === 'A') label = 'added';
+    else if (x === 'D' || y === 'D') label = 'deleted';
+    files.push({ path: p, code: code.trim() || '??', label });
+  }
+  return files;
+}
+
+/**
+ * 只读查一个项目目录的 git 改动（异步 spawn，不阻塞事件循环）。
+ * 带 `-- .` 限制在本目录（避免 projects/workstation 这种嵌套在父仓库里的项目把整个父仓库改动都算进来）。
+ * 非 git 仓库 / git 不可用 → { isRepo: false, files: [] }。
+ */
+export function gitStatusAsync(dir, timeoutMs = 8000) {
+  return new Promise((resolve) => {
+    let out = '';
+    let done = false;
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(v);
+    };
+    let child;
+    try {
+      child = spawn(
+        'git',
+        ['-C', dir, '-c', 'core.quotepath=false', 'status', '--porcelain=v1', '-uall', '--', '.'],
+        { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }
+      );
+    } catch {
+      resolve({ isRepo: false, files: [] });
+      return;
+    }
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {}
+      finish({ isRepo: false, files: [] });
+    }, timeoutMs);
+    timer.unref?.();
+    child.stdout.on('data', (d) => {
+      if (out.length < 512 * 1024) out += d.toString('utf8');
+    });
+    child.on('error', () => finish({ isRepo: false, files: [] }));
+    child.on('close', (code) => {
+      if (code !== 0) return finish({ isRepo: false, files: [] });
+      finish({ isRepo: true, files: parseGitStatus(out) });
+    });
+  });
+}
+
 export function loadProjectsConfig(file) {
   if (!file) return { ...EMPTY_CONFIG };
   try {
