@@ -16,7 +16,7 @@
           <Icon name="chat" :size="13" /><span>会话</span>
         </button>
         <button class="view-tab" :class="{ active: state.view === 'projects' }" @click="switchView('projects')">
-          <Icon name="grid" :size="13" /><span>项目</span><span v-if="runningCount" class="tab-count">{{ runningCount }}</span>
+          <Icon name="grid" :size="13" /><span>项目</span>
           <span v-if="totalChanges" class="tab-count amber" title="所有项目改动文件合计">{{ totalChanges }}</span>
         </button>
       </div>
@@ -264,7 +264,6 @@ const active = computed(() => state.sessions.find((s) => s.id === state.activeId
 const activeProject = computed(
   () => state.projects.find((p) => p.id === state.activeProjectId) || null
 );
-const runningCount = computed(() => state.projects.filter((p) => p.state === 'running').length);
 const totalChanges = computed(() => state.projects.reduce((n, p) => n + changeCount(p), 0));
 
 function switchView(view) {

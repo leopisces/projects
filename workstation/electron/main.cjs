@@ -2,7 +2,8 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { app, BrowserWindow, dialog, shell } = require('electron');
+const { fileURLToPath } = require('node:url');
+const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
 const { spawnServer, killServer } = require('./launch.cjs');
 
 const SMOKE = process.argv.includes('--smoke');
@@ -233,6 +234,43 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(async () => {
+    // 终端里的 OSC 8 链接（pi 的文件路径 / URL）：渲染进程经 preload 转过来，这里用系统默认程序打开
+    ipcMain.handle('ws:open-link', async (_ev, raw) => {
+      try {
+        const u = new URL(String(raw || ''));
+        if (u.protocol === 'http:' || u.protocol === 'https:' || u.protocol === 'mailto:') {
+          await shell.openExternal(u.href);
+          return true;
+        }
+        if (u.protocol === 'file:') {
+          const err = await shell.openPath(fileURLToPath(u));
+          return !err;
+        }
+      } catch {}
+      return false;
+    });
+
+    // 终端里扫描到的本地路径（pi 的 read <path> 等）→ 解析 ~ / 相对路径后用系统默认程序打开
+    ipcMain.handle('ws:open-path', async (_ev, raw, cwd) => {
+      try {
+        let p = String(raw || '').trim();
+        if (!p) return false;
+        if (p.startsWith('file://')) p = fileURLToPath(p);
+        if (p.startsWith('~')) p = path.join(app.getPath('home'), p.slice(1));
+        if (!path.isAbsolute(p)) {
+          const base = String(cwd || '').trim();
+          if (!base) return false;
+          p = path.resolve(base, p);
+        }
+        p = path.normalize(p);
+        if (!fs.existsSync(p)) return false;
+        const err = await shell.openPath(p);
+        return !err;
+      } catch {
+        return false;
+      }
+    });
+
     try {
       server = await startBackend();
     } catch (err) {

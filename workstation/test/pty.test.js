@@ -37,11 +37,14 @@ test(
   { skip: process.platform !== 'win32' },
   () => {
     const plain = defaultShell('pi', 'pi');
-    assert.match(plain.args.join(' '), /chcp 65001>nul & pi$/);
+    assert.match(plain.args.join(' '), /chcp 65001>nul & pi --use-theme dark$/);
     const resumed = defaultShell('pi', 'pi', '11111111-2222-4333-8444-555555555555');
-    assert.match(resumed.args.join(' '), /pi --session 11111111-2222-4333-8444-555555555555/);
+    assert.match(
+      resumed.args.join(' '),
+      /pi --session 11111111-2222-4333-8444-555555555555 --use-theme dark/
+    );
     const fake = defaultShell('pi', 'echo FAKE', 'abc');
-    assert.match(fake.args.join(' '), /echo FAKE --session abc/);
+    assert.match(fake.args.join(' '), /echo FAKE --session abc --use-theme dark/);
     const cmdShell = defaultShell(undefined, 'pi', 'ignored');
     assert.match(cmdShell.args.join(' '), /chcp 65001>nul$/);
   }

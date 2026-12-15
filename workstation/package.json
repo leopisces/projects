@@ -14,7 +14,7 @@
     "build": "vite build --config web/vite.config.js",
     "build:exe": "node scripts/build-exe.mjs",
     "dev:web": "vite --config web/vite.config.js",
-    "test": "node --test test/sessions.test.js test/pty.test.js test/server.test.js test/electron-launch.test.js test/pi-sessions.test.js test/pi-title.test.js test/drop.test.js test/terminal-replies.test.js test/projects.test.js test/git-status.test.js"
+    "test": "node --test test/sessions.test.js test/pty.test.js test/server.test.js test/electron-launch.test.js test/pi-sessions.test.js test/pi-title.test.js test/drop.test.js test/terminal-replies.test.js test/file-links.test.js test/projects.test.js test/git-status.test.js"
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.10.0",

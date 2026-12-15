@@ -7,7 +7,8 @@ import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
-import { registerProjectPane, unregisterProjectPane } from './client.js';
+import { registerProjectPane, unregisterProjectPane, state } from './client.js';
+import { createFileLinkProvider } from './file-links.js';
 import { XTERM_THEME, XTERM_FONT_FAMILY } from './xterm-theme.js';
 
 const props = defineProps({
@@ -41,6 +42,14 @@ onMounted(() => {
   term.loadAddon(fit);
   term.loadAddon(new WebLinksAddon());
   term.open(host.value);
+  term.registerLinkProvider(
+    createFileLinkProvider(term, (rawPath) => {
+      const api = typeof window !== 'undefined' ? window.workstation : null;
+      if (!api || typeof api.openPath !== 'function') return;
+      const project = state.projects.find((p) => p.id === props.projectId);
+      api.openPath(rawPath, (project && project.dir) || '').catch(() => {});
+    })
+  );
 
   registerProjectPane(props.projectId, {
     term,

@@ -7,8 +7,9 @@ import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
-import { registerPane, unregisterPane, attach, sendInput, sendResize } from './client.js';
+import { registerPane, unregisterPane, attach, sendInput, sendResize, state } from './client.js';
 import { stripTerminalColorReplies } from './terminal-replies.js';
+import { createFileLinkProvider } from './file-links.js';
 import { XTERM_THEME, XTERM_FONT_FAMILY } from './xterm-theme.js';
 
 const props = defineProps({
@@ -68,6 +69,37 @@ function installClipboard() {
   });
 }
 
+/**
+ * OSC 8 超链接（pi 的 `read <path>` 文件链接、markdown 链接）：交给 Electron 主进程用系统默认程序打开；
+ * 浏览器里（无 preload）退回 window.open。只放行 http/https/file/mailto，其它协议一律忽略。
+ */
+function openLink(uri) {
+  const raw = String(uri || '');
+  try {
+    const u = new URL(raw);
+    if (!['http:', 'https:', 'file:', 'mailto:'].includes(u.protocol)) return;
+  } catch {
+    return;
+  }
+  const api = typeof window !== 'undefined' ? window.workstation : null;
+  if (api && typeof api.openLink === 'function') {
+    api.openLink(raw).catch(() => {});
+    return;
+  }
+  window.open(raw, '_blank', 'noopener');
+}
+
+/**
+ * 终端里的本地路径（pi 的 read <path> 等，ConPTY 会洗掉 OSC 8 链接属性）→
+ * 主进程用系统默认程序打开；相对路径/~ 路径由主进程按会话 cwd / home 解析。
+ */
+function openFilePath(rawPath) {
+  const api = typeof window !== 'undefined' ? window.workstation : null;
+  if (!api || typeof api.openPath !== 'function') return;
+  const session = state.sessions.find((s) => s.id === props.sessionId);
+  api.openPath(rawPath, (session && session.cwd) || '').catch(() => {});
+}
+
 onMounted(() => {
   term = new Terminal({
     fontFamily: XTERM_FONT_FAMILY,
@@ -76,11 +108,18 @@ onMounted(() => {
     cursorBlink: true,
     scrollback: 5000,
     theme: XTERM_THEME,
+    // xterm 默认忽略非 http(s) 的 OSC 8 链接（pi 的 file:// 链接点不了），且无回调时会弹 confirm 警告框。
+    // 用 linkHandler 接管 + 放开非 http 协议，才能像普通终端一样点开文件路径。
+    linkHandler: {
+      allowNonHttpProtocols: true,
+      activate: (_event, uri) => openLink(uri),
+    },
   });
   fit = new FitAddon();
   term.loadAddon(fit);
   term.loadAddon(new WebLinksAddon());
   term.open(host.value);
+  term.registerLinkProvider(createFileLinkProvider(term, openFilePath));
   installClipboard();
   offData = term.onData((data) => {
     const cleaned = stripTerminalColorReplies(data);

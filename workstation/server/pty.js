@@ -6,10 +6,25 @@ const MAX_BUFFER_CHARS = 256 * 1024;
 const DEFAULT_COLS = 120;
 const DEFAULT_ROWS = 30;
 
+/**
+ * pi 的启动命令。
+ * - 传 piSessionId 时用 `pi --session <id>` 续上原 pi 会话
+ * - 固定 `--use-theme dark`：Workstation 的 xterm 主题是固定的深色（#1e1e1e），而 pi 的
+ *   theme=system 要靠终端回复 OSC 10/11/4 颜色查询才能生成彩色主题；ConPTY 会把写回去的
+ *   OSC 回复吃掉（只放行 DA1），pi 只能拿到空颜色 → 系统主题退化成无饱和度的灰白主题，
+ *   `$` 工具块的块状背景就没了。固定 dark 主题不依赖颜色回复，启动/续聊都带上。
+ */
+export function piCommandLine(piCommand = 'pi', piSessionId = null) {
+  const parts = [piCommand];
+  if (piSessionId) parts.push('--session', piSessionId);
+  parts.push('--use-theme', 'dark');
+  return parts.join(' ');
+}
+
 /** 默认 shell：Windows 下是 cmd.exe（UTF-8 代码页），其它平台用 $SHELL/bash。
- *  launch === 'pi' 时启动后直接跑 pi（退出 pi 回到 shell）；传 piSessionId 时用 `pi --session <id>` 续上原 pi 会话。 */
+ *  launch === 'pi' 时启动后直接跑 pi（退出 pi 回到 shell）。 */
 export function defaultShell(launch, piCommand = 'pi', piSessionId = null) {
-  const piCmd = piSessionId ? `${piCommand} --session ${piSessionId}` : piCommand;
+  const piCmd = piCommandLine(piCommand, piSessionId);
   if (process.platform === 'win32') {
     const file = process.env.ComSpec || 'cmd.exe';
     if (launch === 'pi') return { file, args: ['/k', `chcp 65001>nul & ${piCmd}`] };

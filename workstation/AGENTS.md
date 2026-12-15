@@ -22,6 +22,7 @@
 | 项目自动发现 / 启停 / 日志 / 端口探测 | `server/projects.js`（`discoverProjects` + `createProjectManager`） |
 | 项目配置（可选极简覆盖） | `projects.config.json`（exclude / overrides / extra） |
 | 项目 UI / 页签切换 | `web/src/App.vue` + `web/src/client.js` + `web/src/ProjectPane.vue` |
+| 终端本地路径可点击（ConPTY 洗掉 OSC 8） | `web/src/file-links.js` + `TerminalPane.vue` / `ProjectPane.vue` + `electron/{preload,main}.cjs` |
 | 图标 / 主题 | `web/src/Icon.vue`、`web/src/xterm-theme.js` |
 | 前端状态、WS 重连、终端调度、一键新建 | `web/src/client.js` |
 | xterm 实例 / 剪贴板快捷键 / 过滤颜色回复 | `web/src/TerminalPane.vue` + `web/src/terminal-replies.js` |
@@ -40,13 +41,15 @@
   - packaged：客户端用 `process.execPath` + `ELECTRON_RUN_AS_NODE=1` 跑 `resources/server/index.js`；`server/`、`web/dist/`、`node_modules/{ws,node-pty}`、`web/dist` 由 `extraResources` 提供；数据目录由 `WORKSTATION_DATA_DIR=%APPDATA%\Workstation\data` 指定（resources 不可写，**不要**往 resources 里写数据）。
 - **`npmRebuild: false` 必须保留**：否则 electron-builder 会尝试用 node-gyp 重建 node-pty（本机无 VS Build Tools，必失败）；node-pty 是 N-API 预编译，可直接用。
 - 会话只是「定义」；进程不持久化，attach 时按需拉起。删除/重启前先 `suppressExit = true` 再 `kill()`。
-- **新建会话默认起 pi**：create 带 `autostart:'pi'` → `defaultShell('pi')` 启动命令为 `cmd /k "chcp 65001>nul & pi"`；不填名称时名子为「新会话」且 `autoTitle:true`（落盘在 sessions.json，重启后仍有效）。
+- **新建会话默认起 pi**：create 带 `autostart:'pi'` → `defaultShell('pi')` 启动命令为 `cmd /k "chcp 65001>nul & pi --use-theme dark"`（`piCommandLine()` 统一拼，续聊时为 `pi --session <id> --use-theme dark`）；不填名称时名子为「新会话」且 `autoTitle:true`（落盘在 sessions.json，重启后仍有效）。
 - **主题自动总结约束**：watcher 只对 `launch==='pi' && autoTitle` 的会话生效（每 2s 轮询，`titlePollMs` 可被 startServer 选项覆盖）；读 pi 会话目录用 `encodeCwdDirName`（与 pi 源码一致：`--${cwd 去掉开头分隔符、[/\\:] 换 -}--`），不能用目录名猜时用 jsonl 首行 cwd 兜底；pi `/name`（`session_info.name`）优先；手动 `rename` / `delete` / `restart` / pty 退出 都要停 watcher。总结调 `pi --no-session --no-extensions --no-tools -p` 且 prompt 走 stdin（不要塞命令行参数，Windows 转义会炸），失败/30s 超时回退消息前 20 字。
 - **pi 会话续聊**：`sessions.json` 可选字段 `piSessionId`（`store.update` 白名单）；所有 `launch==='pi'` 的会话都起 watcher（`ensureTitleWatcher`），从 `findSessionFile` 得到的 jsonl 文件名 `parsePiSessionIdFromFile` 取 uuid 并写回会话 + 广播；`spawnSessionPty` 有这个 id 且 `findPiSessionFileById` 找到文件 → `defaultShell(launch, piCommand, id)` 拼 `pi --session <id>`（不用 `-r` / `-c`）；找不到 → 开新 pi + notice「历史 pi 会话未找到」；watcher 在续聊时用 `findPiSessionFileById` 兑底找回旧文件（否则按 startedAt 找不到）。
 - 测试注入：`startServer({ homeDir, piLaunchCommand, titlePollMs, summarizeTitle })` 可覆盖真实 pi / 真实模型（单测不要真调模型）。
 - **`PI_HARDWARE_CURSOR=1` 必须保留**（`server/pty.js` 的 spawn env）：pi 默认画假光标、隐藏真光标，而 xterm 的 IME 组合框（`.composition-view`）与 textarea 跟真光标定位 → 中文输入法会弹到输入行最右端。注入后 pi 用真光标，IME 才能在输入位置。
 - **拖文件不用 `File.path`**（Electron 32+ 已移除）：在 `preload.cjs` 用 `webUtils.getPathForFile`；沙箱下 `contextIsolation/sandbox` 不要关。drop/dragover 挂在 `App.vue` 的 `<main>`（整块主区：终端/顶栏/空态都能接），用 activeId 插入当前会话；`App.vue` 的 window 级 `dragover/drop` preventDefault 只是阻止 Electron 拖到侧栏等区域时直接导航到文件。
-- **不要删 `stripTerminalColorReplies`**（`TerminalPane.vue` 的 term.onData 里调用）：xterm.js 会自动回复 pi 的 OSC 颜色查询（10/11/4;n），这些 OSC 回复经 ConPTY 进入 pi 的键盘输入解析器时会漏出 `6` 这种残余字符留在输入框。过滤后 pi 走超时回退用默认深色主题。
+- **不要删 `stripTerminalColorReplies`**（`TerminalPane.vue` 的 term.onData 里调用）：xterm.js 会自动回复 pi 的 OSC 颜色查询（10/11/4;n），这些 OSC 回复经 ConPTY 进入 pi 的键盘输入解析器时会漏出 `6` 这种残余字符留在输入框。
+- **pi 固定 `--use-theme dark` 不要去掉**：pi 设置是 `theme: system`，靠终端回复 OSC 10/11/4 颜色查询来生成彩色主题；ConPTY 会把写回去的 OSC 回复吃掉（实测只放行 DA1，`\x1b]…` 全丢），pi 拿到空颜色→系统主题无饱和度（灰白），`$` 工具块/代码块的块状背景就没了。固定 `dark` 主题不依赖颜色回复（`piCommandLine()` in `server/pty.js`，启动与「启动 pi」按钮都走它）。
+- **终端链接可点击**：Windows 10 的 ConPTY 在输出侧也会把 OSC 8 超链接属性洗掉（只剩文字），所以 pi 的 `read <path>` 等链接不能靠 xterm 的 OSC 8 支持 → `web/src/file-links.js` 的 `createFileLinkProvider` 扫 buffer 文本里的本地路径（`D:/…` / `C:\…` / `~\…`，含空格与中文宽字符，跨 isWrapped 行）注册为 LinkProvider；点击 → `window.workstation.openPath(path, cwd)` → `ipcRenderer.invoke('ws:open-path')` → 主进程解析 `~` / 相对路径（按会话 cwd 或项目 dir）→ 存在才 `shell.openPath`。同时 Terminal 仍设 `linkHandler`（`allowNonHttpProtocols: true`）把 OSC 8 的 `file://` 链接交给 `ws:open-link`（http/https/mailto → `shell.openExternal`）。浏览器开发模式无 preload 时退回 `window.open`。
 - 终端容器一律用 `overflow: clip`（不要改回 `hidden`）：xterm 的隐藏 IME textarea 组合输入时会变宽，`hidden` 仍是可滚动容器，会被浏览器滚动造成整个终端内容偏移。
 - **项目管理的约束**：不要写死项目清单（全靠 `discoverProjects` 的通用规则：package.json scripts / csproj / go.mod / docker-compose / python 标记）；`projects.config.json` 默认为空壳，只支持 `exclude` / `overrides` / `extra` 三个键（override 可写 `nodeVersion`）。Windows 启动子进程必须用 `spawn(ComSpec, ['/d','/s','/c', `"${cmd}"`], { windowsVerbatimArguments: true })`（否则 cmd 引号会被转义坏，命令含引号时静默失败）。停止用 `taskkill /T /F`；端口优先配置值，未知时从输出嗅探 `http://localhost:NNNN`。`startServer` 的 `codesDir / projectRoots / projectsConfig` 选项用于测试注入。
 - **Node 版本切换不要用 `nvm use`**（会改全局 + 影响 pi/其它项目）：只在本项目子进程 env 里把 `resolveNodeBinDir(version)` 前置到 PATH（`NVM_HOME\installs\v<ver>` 或 `NVM_HOME\v<ver>`，兼容两种 nvm 布局）。默认 Node 取 `projects.config.json` 的 `defaultNodeVersion`：普通项目与**所有会话（PtySession 的 nodeBinDir）**都前置它（本机 24.14.1）；单个项目 `overrides.<id>.nodeVersion` 可覆盖（fortoo-web → 14.16.1）。找不到目录时项目 start 报错；会话则在终端写 notice。

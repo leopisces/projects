@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { SessionStore } from './sessions.js';
-import { PtySession, defaultShell } from './pty.js';
+import { PtySession, defaultShell, piCommandLine } from './pty.js';
 import {
   sessionsDirForCwd,
   findSessionFile,
@@ -661,7 +661,7 @@ export async function startServer(options = {}) {
           session.piSessionId && findPiSessionFileById(session.piSessionId, homeDir)
             ? session.piSessionId
             : null;
-        p.write(resumeId ? `pi --session ${resumeId}\r` : 'pi\r');
+        p.write(`${piCommandLine(piLaunchCommand, resumeId)}\r`);
         if (updated) ensureTitleWatcher(updated);
         broadcastSessionInfo(updated || session);
         return;
