@@ -42,8 +42,9 @@ npm run serve            # 只起服务（node server/index.js，默认 127.0.0.
 - **会话 = 一个 cmd**：每个会话独立 `cmd.exe`（`chcp 65001` UTF-8）；切换 / 重命名 / 删除 / 重启终端；会话定义持久化（`launch:'pi'` 的会话重启/下次打开仍直接起 pi）。
 - **左侧会话列表按创建日期分组**：`今天 / 昨天 / MM-DD`（跨年 `YYYY-MM-DD`），组内创建时间倒序，组标题可折叠（状态存 localStorage）。
 - **真 PTY**：`pi`、`vim` 等交互程序可用；窗口大小自适应（FitAddon + resize）；256K 字符输出缓冲，切换会话不丢 scrollback，重连后回放。
-- **拖文件到终端**：从资源管理器拖一个或多个文件到终端区域（悬停有蓝色虚线高亮），自动把文件完整路径插入当前终端输入行；含空格的路径自动加双引号，多个用空格连接。Electron 端由 `electron/preload.cjs` 用 `webUtils.getPathForFile` 取真实路径（Electron 32+ 已无 `File.path`），浏览器模式回退用文件名；拖到窗口其它区域会被拦下，不会让窗口导航到文件。
+- **拖文件到窗口主区**：从资源管理器拖一个或多个文件到窗口主区（终端/顶栏/空白处，整块主区会亮蓝色虚线框），自动把文件完整路径插入当前会话的终端输入行；含空格的路径自动加双引号，多个用空格连接；没打开会话时提示先开会话。Electron 端由 `electron/preload.cjs` 用 `webUtils.getPathForFile` 取真实路径（Electron 32+ 已无 `File.path`），浏览器模式回退用文件名；拖到侧栏/窗口外沿会被拦下，不会让窗口导航到文件。
 - **终端**：xterm.js 深色主题；`Ctrl+Shift+C/V` 复制粘贴，选中时 `Ctrl+C` 复制；F12/Ctrl+Shift+I 开发者工具，Ctrl+R/F5 刷新。
+- **不再有残留字符**：过滤 xterm.js 自动回复的 OSC 颜色查询（`terminal-replies.js`）—— pi 启动时会查终端颜色，回复经 ConPTY 进入 pi 输入解析时会漏出 `6` 之类的字符；不过滤掉后已不再出现。
 - **pi agent 联动**：新建弹窗列出 `~/.pi/agent/sessions` 下的历史工作目录（从各目录最新 jsonl 首行读 `cwd`，按最近使用排序），点击填入工作目录；顶栏「启动 pi」在当前终端输入 `pi` 并回车（名为「新会话」时同样触发自动主题）。
 
 ## 目录结构
@@ -68,6 +69,7 @@ workstation/
 │       ├── TerminalPane.vue        # 单个会话的 xterm 实例
 │       ├── NewSessionDialog.vue    # 新建会话（最近目录 + pi 历史目录）
 │       ├── drop.js                 # 拖入路径格式化（含空格加引号）
+│       ├── terminal-replies.js     # 过滤 xterm 自动回复的 OSC 颜色查询
 │       ├── RenameDialog.vue / style.css
 ├── test/              # node --test
 ├── scripts/{start.bat, build-exe.mjs}

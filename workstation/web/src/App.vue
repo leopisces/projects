@@ -46,7 +46,14 @@
       <div class="sidebar-foot">本地 · 仅监听 127.0.0.1</div>
     </aside>
 
-    <main class="main">
+    <main
+      class="main"
+      :class="{ 'drag-over': dragOver }"
+      @dragenter.prevent.stop="onDragEnter"
+      @dragover.prevent.stop="onDragOver"
+      @dragleave.prevent.stop="onDragLeave"
+      @drop.prevent.stop="onDrop"
+    >
       <header v-if="active" class="topbar">
         <div class="topbar-info">
           <div class="topbar-name" :title="active.name">{{ active.name }}</div>
@@ -112,7 +119,9 @@ import {
   launchPi,
   quickCreateSession,
   showMessage,
+  sendInput,
 } from './client.js';
+import { formatDroppedPaths } from './drop.js';
 
 const showNew = ref(false);
 const renameTarget = ref(null);
@@ -193,6 +202,53 @@ function removeSession(session) {
 async function onQuickCreate() {
   const session = await quickCreateSession();
   if (!session) showMessage('创建失败：服务未连接，稍后再试');
+}
+
+/* ---------- 拖文件到窗口主区：把路径插入当前会话的输入行 ---------- */
+const dragOver = ref(false);
+let dragDepth = 0;
+
+function droppedPaths(ev) {
+  const files = ev.dataTransfer ? Array.from(ev.dataTransfer.files || []) : [];
+  const api = typeof window !== 'undefined' ? window.workstation : null;
+  return files.map((f) => {
+    let p = '';
+    try {
+      p = api && api.getPathForFile ? api.getPathForFile(f) : '';
+    } catch {}
+    return p || f.name || '';
+  });
+}
+
+function onDragEnter(ev) {
+  const types = ev.dataTransfer ? Array.from(ev.dataTransfer.types || []) : [];
+  if (!types.includes('Files')) return;
+  dragDepth += 1;
+  dragOver.value = true;
+}
+
+function onDragOver(ev) {
+  if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy';
+}
+
+function onDragLeave() {
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) dragOver.value = false;
+}
+
+function onDrop(ev) {
+  dragDepth = 0;
+  dragOver.value = false;
+  const activeId = state.activeId;
+  if (!activeId) {
+    showMessage('先打开一个会话，再把文件拖进来');
+    return;
+  }
+  const paths = droppedPaths(ev);
+  if (!paths.length) return;
+  const text = formatDroppedPaths(paths);
+  if (!text) return;
+  sendInput(activeId, text);
 }
 
 function preventFileNavigation(ev) {

@@ -20,7 +20,8 @@
 | pi 会话目录定位 / 读首条用户消息 / `session_info.name` | `server/pi-sessions.js` |
 | 调 pi 生成会话标题 | `server/pi-title.js` |
 | 前端状态、WS 重连、终端调度、一键新建 | `web/src/client.js` |
-| xterm 实例 / 剪贴板快捷键 / 拖文件插入 | `web/src/TerminalPane.vue` + `web/src/drop.js` |
+| xterm 实例 / 剪贴板快捷键 / 过滤颜色回复 | `web/src/TerminalPane.vue` + `web/src/terminal-replies.js` |
+| 拖文件插入路径（主区 drop） | `web/src/App.vue` + `web/src/drop.js` |
 | 侧栏按天分组 / 折叠 / 一键新建按钮 | `web/src/App.vue`（`groups` computed）+ `style.css` |
 | 选目录弹窗（含「创建后启动 pi」勾选） | `web/src/NewSessionDialog.vue` |
 
@@ -39,7 +40,8 @@
 - **主题自动总结约束**：watcher 只对 `launch==='pi' && autoTitle` 的会话生效（每 2s 轮询，`titlePollMs` 可被 startServer 选项覆盖）；读 pi 会话目录用 `encodeCwdDirName`（与 pi 源码一致：`--${cwd 去掉开头分隔符、[/\\:] 换 -}--`），不能用目录名猜时用 jsonl 首行 cwd 兜底；pi `/name`（`session_info.name`）优先；手动 `rename` / `delete` / `restart` / pty 退出 都要停 watcher。总结调 `pi --no-session --no-extensions --no-tools -p` 且 prompt 走 stdin（不要塞命令行参数，Windows 转义会炸），失败/30s 超时回退消息前 20 字。
 - 测试注入：`startServer({ homeDir, piLaunchCommand, titlePollMs, summarizeTitle })` 可覆盖真实 pi / 真实模型（单测不要真调模型）。
 - **`PI_HARDWARE_CURSOR=1` 必须保留**（`server/pty.js` 的 spawn env）：pi 默认画假光标、隐藏真光标，而 xterm 的 IME 组合框（`.composition-view`）与 textarea 跟真光标定位 → 中文输入法会弹到输入行最右端。注入后 pi 用真光标，IME 才能在输入位置。
-- **拖文件不用 `File.path`**（Electron 32+ 已移除）：在 `preload.cjs` 用 `webUtils.getPathForFile`；沙箱下 `contextIsolation/sandbox` 不要关。`TerminalPane.vue` 负责 drop 插入，`App.vue` 的 window 级 `dragover/drop` preventDefault 是为了阻止 Electron 拖到窗口其它区域时直接导航到文件。
+- **拖文件不用 `File.path`**（Electron 32+ 已移除）：在 `preload.cjs` 用 `webUtils.getPathForFile`；沙箱下 `contextIsolation/sandbox` 不要关。drop/dragover 挂在 `App.vue` 的 `<main>`（整块主区：终端/顶栏/空态都能接），用 activeId 插入当前会话；`App.vue` 的 window 级 `dragover/drop` preventDefault 只是阻止 Electron 拖到侧栏等区域时直接导航到文件。
+- **不要删 `stripTerminalColorReplies`**（`TerminalPane.vue` 的 term.onData 里调用）：xterm.js 会自动回复 pi 的 OSC 颜色查询（10/11/4;n），这些 OSC 回复经 ConPTY 进入 pi 的键盘输入解析器时会漏出 `6` 这种残余字符留在输入框。过滤后 pi 走超时回退用默认深色主题。
 - 终端容器一律用 `overflow: clip`（不要改回 `hidden`）：xterm 的隐藏 IME textarea 组合输入时会变宽，`hidden` 仍是可滚动容器，会被浏览器滚动造成整个终端内容偏移。
 - 退出 Electron 时要 `killServer(child)`（Windows 下 `taskkill /T /F`）把服务及其 cmd 进程树带走。
 - `.npmrc` 里 `electron_mirror` / `electron_builder_binaries_mirror` 指 npmmirror（npm 会提示 Unknown project config，可忽略）；首次装 electron 后若 `node_modules/electron/dist` 为空，跑 `node node_modules/electron/install.js`。

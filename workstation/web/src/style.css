@@ -369,10 +369,14 @@ button {
   overflow: clip;
 }
 
-.term-pane.drag-over {
+.main.drag-over {
   outline: 2px dashed #1f9cf0;
   outline-offset: -4px;
-  background: rgba(14, 99, 156, 0.14);
+}
+
+.main.drag-over .terminals,
+.main.drag-over .empty-main {
+  background: rgba(14, 99, 156, 0.1);
 }
 
 .empty-main {

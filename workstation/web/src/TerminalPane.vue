@@ -1,13 +1,5 @@
 <template>
-  <div
-    ref="host"
-    class="term-pane"
-    :class="{ 'drag-over': dragOver }"
-    @dragenter.prevent.stop="onDragEnter"
-    @dragover.prevent.stop="onDragOver"
-    @dragleave.prevent.stop="onDragLeave"
-    @drop.prevent.stop="onDrop"
-  ></div>
+  <div ref="host" class="term-pane"></div>
 </template>
 
 <script setup>
@@ -16,7 +8,7 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { registerPane, unregisterPane, attach, sendInput, sendResize } from './client.js';
-import { formatDroppedPaths } from './drop.js';
+import { stripTerminalColorReplies } from './terminal-replies.js';
 
 const props = defineProps({
   sessionId: { type: String, required: true },
@@ -53,49 +45,6 @@ let fit = null;
 let ro = null;
 let offData = null;
 let offResize = null;
-
-/* ---------- 拖文件到终端：把路径插入输入行 ---------- */
-const dragOver = ref(false);
-let dragDepth = 0;
-
-function droppedPaths(ev) {
-  const files = ev.dataTransfer ? Array.from(ev.dataTransfer.files || []) : [];
-  const api = typeof window !== 'undefined' ? window.workstation : null;
-  return files.map((f) => {
-    let p = '';
-    try {
-      p = api && api.getPathForFile ? api.getPathForFile(f) : '';
-    } catch {}
-    return p || f.name || '';
-  });
-}
-
-function onDragEnter(ev) {
-  const types = ev.dataTransfer ? Array.from(ev.dataTransfer.types || []) : [];
-  if (!types.includes('Files')) return;
-  dragDepth += 1;
-  dragOver.value = true;
-}
-
-function onDragOver(ev) {
-  if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy';
-}
-
-function onDragLeave() {
-  dragDepth = Math.max(0, dragDepth - 1);
-  if (dragDepth === 0) dragOver.value = false;
-}
-
-function onDrop(ev) {
-  dragDepth = 0;
-  dragOver.value = false;
-  const paths = droppedPaths(ev);
-  if (!paths.length) return;
-  const text = formatDroppedPaths(paths);
-  if (!text) return;
-  sendInput(props.sessionId, text);
-  term?.focus();
-}
 
 function doFit() {
   if (!host.value) return false;
@@ -156,7 +105,10 @@ onMounted(() => {
   term.loadAddon(new WebLinksAddon());
   term.open(host.value);
   installClipboard();
-  offData = term.onData((data) => sendInput(props.sessionId, data));
+  offData = term.onData((data) => {
+    const cleaned = stripTerminalColorReplies(data);
+    if (cleaned) sendInput(props.sessionId, cleaned);
+  });
   offResize = term.onResize(({ cols, rows }) => sendResize(props.sessionId, cols, rows));
   registerPane(props.sessionId, { term, fit, doFit });
 
