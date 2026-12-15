@@ -50,6 +50,7 @@ npm run serve            # 只起服务（node server/index.js，默认 127.0.0.
   - **改动文件标注（git status）**：服务端每 5s（`changesPollMs`）对每个项目跑只读 `git -C <dir> status --porcelain=v1 -uall -- .`，汇总变化后 WS 广播 `project_changes`；侧栏项目名后显示黄色改动徽标（文件数，悬停看文件清单）；选中项目后日志区上方有「改动文件 N」可折叠面板（M 黄/A 绿/?? 蓝/D 红/R 紫/冲突），点击行复制完整路径，右上「刷新」；非 git 项目不显示；嵌套在父仓库里的项目用 `-- .` 只统计自己目录；`projects_list` 回复也带一份 changes。
   - **可选极简配置** `projects.config.json`（默认空壳，不配也能用）：`defaultNodeVersion`、`exclude` 隐藏目录、`overrides.<相对路径>` 覆盖 `command / port / env / nodeVersion / name / kind`、`extra[]` 手工补一条；打包版在 `%APPDATA%\Workstation\projects.config.json`（首次启动从随包默认配置拷贝）
 - **一键新建会话（直接起 pi）**：点侧栏「＋ 新建会话」不弹表单，直接用上次目录（无记录则 `D:\Codes`）建会话，终端里直接跑 `pi`；原弹窗收为次级入口「选目录 / 自定义…」（里面可勾选是否创建后启动 pi，记住上次选择）。
+- **pi 会话续聊**：会话会记下它对应的 pi 会话 ID（`piSessionId`，从 `~/.pi/agent/sessions/<cwd>/*_<uuid>.jsonl` 文件名取，所有 pi 会话的 watcher 发现文件即记，不依赖是否自动标题）；重新打开 / 重启终端 / 重启应用后再点开 → 用 **`pi --session <uuid>`** 接着原对话聊（不用 `pi -r`——那是交互选择器；也不用 `-c`——会续错目录里其他会话）；对应 jsonl 被删时回退开新 pi 并在终端写黄字「历史 pi 会话未找到」。旧会话（无 `piSessionId`）仍开新 pi。
 - **主题自动总结**：pi 会话先叫「新会话」；服务端每 2s 盯该目录的 `~/.pi/agent/sessions/<cwd>/`，读到第一条用户消息后调一次性 `pi --no-session --no-extensions --no-tools -p`（prompt 走 stdin，复用本机 pi 默认模型/凭据，不产生新 pi 会话文件）生成 ≤12 字标题并写回侧栏；若你在 pi 里用 `/name` 命名过则优先用你的；手动重命名后不再自动改；总结失败/超时（30s）回退为消息前 20 字。
 - **会话 = 一个 cmd**：每个会话独立 `cmd.exe`（`chcp 65001` UTF-8）；切换 / 重命名 / 删除 / 重启终端；会话定义持久化（`launch:'pi'` 的会话重启/下次打开仍直接起 pi）。
 - **左侧会话列表按创建日期分组**：`今天 / 昨天 / MM-DD`（跨年 `YYYY-MM-DD`），组内创建时间倒序，组标题可折叠（状态存 localStorage）。

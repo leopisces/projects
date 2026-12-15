@@ -2,6 +2,41 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+/** 从 pi 会话文件名 `<timestamp>_<uuid>.jsonl` 取 uuid */
+export function parsePiSessionIdFromFile(file) {
+  const base = path.basename(String(file || ''));
+  const m = /_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\.jsonl$/.exec(base);
+  return m ? m[1] : null;
+}
+
+/** 在 ~/.pi/agent/sessions/* 里按 uuid 找 pi 会话文件，找不到返回 null */
+export function findPiSessionFileById(id, homeDir = os.homedir()) {
+  if (!id) return null;
+  const needle = String(id).toLowerCase();
+  const root = piSessionsRoot(homeDir);
+  let dirs;
+  try {
+    dirs = fs.readdirSync(root, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  for (const ent of dirs) {
+    if (!ent.isDirectory()) continue;
+    const dir = path.join(root, ent.name);
+    let files;
+    try {
+      files = fs.readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const f of files) {
+      if (!f.endsWith('.jsonl') || f.endsWith('.acp.json')) continue;
+      if (f.toLowerCase().includes(needle)) return path.join(dir, f);
+    }
+  }
+  return null;
+}
+
 /** pi 会话根目录：~/.pi/agent/sessions */
 export function piSessionsRoot(homeDir = os.homedir()) {
   return path.join(homeDir, '.pi', 'agent', 'sessions');

@@ -44,6 +44,7 @@ export class SessionStore {
             lastActiveAt: s.lastActiveAt || s.createdAt || nowIso(),
             ...(s.launch === 'pi' ? { launch: 'pi' } : {}),
             ...(s.autoTitle ? { autoTitle: true } : {}),
+            ...(typeof s.piSessionId === 'string' && s.piSessionId ? { piSessionId: s.piSessionId } : {}),
           })),
       };
     } catch {
@@ -102,6 +103,10 @@ export class SessionStore {
     if (patch.autoTitle !== undefined) {
       if (patch.autoTitle) s.autoTitle = true;
       else delete s.autoTitle;
+    }
+    if (patch.piSessionId !== undefined) {
+      if (typeof patch.piSessionId === 'string' && patch.piSessionId) s.piSessionId = patch.piSessionId.slice(0, 80);
+      else delete s.piSessionId;
     }
     this._save();
     return { ...s };

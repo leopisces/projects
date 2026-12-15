@@ -7,15 +7,16 @@ const DEFAULT_COLS = 120;
 const DEFAULT_ROWS = 30;
 
 /** 默认 shell：Windows 下是 cmd.exe（UTF-8 代码页），其它平台用 $SHELL/bash。
- *  launch === 'pi' 时启动后直接跑 pi（退出 pi 回到 shell）。 */
-export function defaultShell(launch, piCommand = 'pi') {
+ *  launch === 'pi' 时启动后直接跑 pi（退出 pi 回到 shell）；传 piSessionId 时用 `pi --session <id>` 续上原 pi 会话。 */
+export function defaultShell(launch, piCommand = 'pi', piSessionId = null) {
+  const piCmd = piSessionId ? `${piCommand} --session ${piSessionId}` : piCommand;
   if (process.platform === 'win32') {
     const file = process.env.ComSpec || 'cmd.exe';
-    if (launch === 'pi') return { file, args: ['/k', `chcp 65001>nul & ${piCommand}`] };
+    if (launch === 'pi') return { file, args: ['/k', `chcp 65001>nul & ${piCmd}`] };
     return { file, args: ['/k', 'chcp 65001>nul'] };
   }
   const file = process.env.SHELL || '/bin/bash';
-  if (launch === 'pi') return { file, args: ['-c', `${piCommand}; exec bash`] };
+  if (launch === 'pi') return { file, args: ['-c', `${piCmd}; exec bash`] };
   return { file, args: [] };
 }
 

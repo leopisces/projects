@@ -13,6 +13,8 @@ import {
   findSessionFile,
   readFirstUserText,
   readSessionName,
+  parsePiSessionIdFromFile,
+  findPiSessionFileById,
 } from './pi-sessions.js';
 import { summarizeTitle, cleanTitle } from './pi-title.js';
 import { createProjectManager, resolveNodeBinDir, gitStatusAsync } from './projects.js';
@@ -281,7 +283,7 @@ export async function startServer(options = {}) {
     if (watcher.busy) return;
     const session = store.get(id);
     const p = ptys.get(id);
-    if (!session || !session.autoTitle || session.launch !== 'pi' || !p || !p.alive) {
+    if (!session || session.launch !== 'pi' || !p || !p.alive) {
       stopTitleWatcher(id);
       return;
     }
@@ -291,8 +293,27 @@ export async function startServer(options = {}) {
     }
 
     const dir = sessionsDirForCwd(session.cwd, homeDir);
-    const file = findSessionFile(dir, watcher.startedAt);
+    let file = findSessionFile(dir, watcher.startedAt);
+    // 续聊（pi --session）时旧会话文件时间戳早于本次启动，按 piSessionId 兜底找回
+    if (!file && session.piSessionId) file = findPiSessionFileById(session.piSessionId, homeDir);
     if (!file) return;
+
+    // 记下 pi 会话 id：之后重新打开 / 重启终端时用 `pi --session <id>` 续上原对话
+    // （autoTitle 与否都要记；autoTitle 已为 false 的会话记完就停 watcher）
+    if (!session.piSessionId) {
+      const val = parsePiSessionIdFromFile(file);
+      if (val) {
+        const updated = store.update(id, { piSessionId: val });
+        if (updated) broadcastSessionInfo(updated);
+      }
+      if (!session.autoTitle) {
+        stopTitleWatcher(id);
+        return;
+      }
+    } else if (!session.autoTitle) {
+      stopTitleWatcher(id);
+      return;
+    }
 
     // 用户在 pi 里用 /name 命名了：优先用他的
     const userNamed = readSessionName(file);
@@ -318,7 +339,7 @@ export async function startServer(options = {}) {
   }
 
   function ensureTitleWatcher(session) {
-    if (!session || !session.autoTitle || session.launch !== 'pi') return;
+    if (!session || session.launch !== 'pi') return;
     if (titleWatchers.has(session.id)) return;
     const watcher = { startedAt: Date.now(), busy: false, timer: null };
     watcher.timer = setInterval(() => {
@@ -335,7 +356,14 @@ export async function startServer(options = {}) {
       notice = `目录不存在：${cwd}，已在 ${os.homedir()} 打开`;
       cwd = os.homedir();
     }
-    const sh = defaultShell(session.launch, piLaunchCommand);
+    // pi 会话续聊：有 piSessionId 且对应 jsonl 还在 → `pi --session <id>`；否则开新 pi 并提示
+    let resumeId = session.launch === 'pi' && session.piSessionId ? session.piSessionId : null;
+    let resumeNotice = null;
+    if (resumeId && !findPiSessionFileById(resumeId, homeDir)) {
+      resumeNotice = `历史 pi 会话未找到（${resumeId}），已开新会话`;
+      resumeId = null;
+    }
+    const sh = defaultShell(session.launch, piLaunchCommand, resumeId);
     let p;
     try {
       p = new PtySession({ id: session.id, cwd, cols, rows, shell: sh.file, args: sh.args, nodeBinDir: defaultNodeBinDir });
@@ -345,6 +373,7 @@ export async function startServer(options = {}) {
       notice = `在 ${cwd} 启动失败（${err.message}），已在 ${home} 打开`;
       p = new PtySession({ id: session.id, cwd: home, cols, rows, shell: sh.file, args: sh.args, nodeBinDir: defaultNodeBinDir });
     }
+    if (!notice && resumeNotice) notice = resumeNotice;
     if (!notice && session.launch === 'pi' && nodeEnvNotice) notice = nodeEnvNotice;
     p.notice = notice;
     p.onData((data) => broadcastSession(session.id, { type: 'output', id: session.id, data }));
@@ -356,7 +385,8 @@ export async function startServer(options = {}) {
       broadcastSessionInfo(store.get(session.id));
     });
     ptys.set(session.id, p);
-    if (session.launch === 'pi' && session.autoTitle) ensureTitleWatcher(session);
+    // 所有 pi 会话都盯：负责记下 piSessionId（autoTitle 的才继续做标题）
+    if (session.launch === 'pi') ensureTitleWatcher(session);
     return p;
   }
 
@@ -449,7 +479,7 @@ export async function startServer(options = {}) {
           send(ws, { type: 'error', message: '会话不存在' });
           return;
         }
-        stopTitleWatcher(msg.id);
+        // 不直接停 watcher：若是 pi 会话还没记下 piSessionId，watcher 记完会自己停（autoTitle 置 false）
         const updated = store.update(msg.id, { autoTitle: false });
         broadcastSessionInfo(updated);
         return;
@@ -523,8 +553,12 @@ export async function startServer(options = {}) {
           launch: 'pi',
           ...(wantAuto ? { autoTitle: true } : {}),
         });
-        p.write('pi\r');
-        if (updated && wantAuto) ensureTitleWatcher(updated);
+        const resumeId =
+          session.piSessionId && findPiSessionFileById(session.piSessionId, homeDir)
+            ? session.piSessionId
+            : null;
+        p.write(resumeId ? `pi --session ${resumeId}\r` : 'pi\r');
+        if (updated) ensureTitleWatcher(updated);
         broadcastSessionInfo(updated || session);
         return;
       }

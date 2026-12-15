@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { PtySession } from '../server/pty.js';
+import { PtySession, defaultShell } from '../server/pty.js';
 
 function waitFor(predicate, timeoutMs, label) {
   return new Promise((resolve, reject) => {
@@ -31,6 +31,21 @@ function isPidAlive(pid) {
     return false;
   }
 }
+
+test(
+  'defaultShell：pi 续聊用 pi --session <id>',
+  { skip: process.platform !== 'win32' },
+  () => {
+    const plain = defaultShell('pi', 'pi');
+    assert.match(plain.args.join(' '), /chcp 65001>nul & pi$/);
+    const resumed = defaultShell('pi', 'pi', '11111111-2222-4333-8444-555555555555');
+    assert.match(resumed.args.join(' '), /pi --session 11111111-2222-4333-8444-555555555555/);
+    const fake = defaultShell('pi', 'echo FAKE', 'abc');
+    assert.match(fake.args.join(' '), /echo FAKE --session abc/);
+    const cmdShell = defaultShell(undefined, 'pi', 'ignored');
+    assert.match(cmdShell.args.join(' '), /chcp 65001>nul$/);
+  }
+);
 
 test(
   'PtySession: 起 cmd、回显、cwd、UTF-8、resize、exit',

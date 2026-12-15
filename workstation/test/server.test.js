@@ -5,6 +5,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { WebSocket } from 'ws';
 import { startServer, listPiDirs } from '../server/index.js';
+
+function safeRm(p) {
+  try {
+    fs.rmSync(p, { recursive: true, force: true, maxRetries: 8, retryDelay: 120 });
+  } catch {}
+}
 import { encodeCwdDirName } from '../server/pi-sessions.js';
 
 function makeClient(url) {
@@ -111,8 +117,8 @@ test('HTTP: 静态页 + /api/pi-dirs 鉴权 + 目录穿越拒绝', async (t) => 
   const srv = await startServer({ port: 0, dataDir, distDir, token: 'testtoken' });
   t.after(async () => {
     await srv.close();
-    fs.rmSync(distDir, { recursive: true, force: true });
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    safeRm(distDir, { recursive: true, force: true });
+    safeRm(dataDir, { recursive: true, force: true });
   });
 
   const root = await fetch(`http://127.0.0.1:${srv.port}/`);
@@ -136,8 +142,8 @@ test('WS: 无 token / 错 token 被拒', async (t) => {
   const srv = await startServer({ port: 0, dataDir, distDir, token: 'righttoken' });
   t.after(async () => {
     await srv.close();
-    fs.rmSync(distDir, { recursive: true, force: true });
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    safeRm(distDir, { recursive: true, force: true });
+    safeRm(dataDir, { recursive: true, force: true });
   });
 
   const rejected = await new Promise((resolve) => {
@@ -166,9 +172,9 @@ test('WS: 会话全流程 create → attach → input → rename → restart →
   const srv = await startServer({ port: 0, dataDir, distDir, token: 'tok' });
   t.after(async () => {
     await srv.close();
-    fs.rmSync(distDir, { recursive: true, force: true });
-    fs.rmSync(dataDir, { recursive: true, force: true });
-    fs.rmSync(cwd, { recursive: true, force: true });
+    safeRm(distDir, { recursive: true, force: true });
+    safeRm(dataDir, { recursive: true, force: true });
+    safeRm(cwd, { recursive: true, force: true });
   });
 
   const client = makeClient(`ws://127.0.0.1:${srv.port}/ws?token=tok`);
@@ -260,7 +266,7 @@ test('WS: 会话全流程 create → attach → input → rename → restart →
 
 test('listPiDirs: 从 jsonl 首行 cwd 读取目录并按最近使用排序', (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-home-'));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  t.after(() => safeRm(home, { recursive: true, force: true }));
 
   const sessionsDir = path.join(home, '.pi', 'agent', 'sessions');
   const dirA = path.join(sessionsDir, '--D--Codes--');
@@ -290,6 +296,81 @@ test('listPiDirs: 从 jsonl 首行 cwd 读取目录并按最近使用排序', (t
 
 /* ---------- 项目管理：WS 协议全流程 ---------- */
 
+/* ---------- pi 会话续聊 ---------- */
+
+test('WS: 记录 piSessionId → 重启用 pi --session 续聊；文件丢失回退新会话+提示', async (t) => {
+  const distDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-dist-'));
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-data-'));
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-cwd-'));
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-home-'));
+  const piId = '11111111-2222-4333-8444-555555555555';
+  const srv = await startServer({
+    port: 0,
+    dataDir,
+    distDir,
+    token: 'tok',
+    homeDir,
+    piLaunchCommand: 'echo FAKE_PI',
+    titlePollMs: 120,
+  });
+  t.after(async () => {
+    await srv.close();
+    for (const d of [distDir, dataDir, cwd, homeDir]) safeRm(d, { recursive: true, force: true });
+  });
+  const client = makeClient(`ws://127.0.0.1:${srv.port}/ws?token=tok`);
+  t.after(() => client.close());
+  await client.waitOpen();
+
+  // 起一个带显式名字的 pi 会话（autoTitle 不生效）
+  client.send({ type: 'create', reqId: 1, name: '续聊测试', cwd, autostart: 'pi' });
+  const created = await client.waitFor((m) => m.type === 'created' && m.reqId === 1, 5000, 'created');
+  const sid = created.session.id;
+  assert.equal(created.session.launch, 'pi');
+  client.send({ type: 'attach', id: sid, cols: 100, rows: 30 });
+  await client.waitFor((m) => m.type === 'output' && m.id === sid && m.reset === true, 15000, 'attach');
+  await client.waitFor(
+    (m) => m.type === 'output' && m.id === sid && String(m.data).includes('FAKE_PI'),
+    15000,
+    'first fake pi'
+  );
+
+  // 写 pi 会话文件 fixture → watcher 应记下 piSessionId 并广播
+  const piDir = path.join(homeDir, '.pi', 'agent', 'sessions', encodeCwdDirName(cwd));
+  fs.mkdirSync(piDir, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const piFile = path.join(piDir, `${stamp}_${piId}.jsonl`);
+  fs.writeFileSync(
+    piFile,
+    `${JSON.stringify({ type: 'session', version: 3, id: piId, timestamp: new Date().toISOString(), cwd })}\n`
+  );
+  const withId = await client.waitFor(
+    (m) => m.type === 'session' && m.session.id === sid && m.session.piSessionId === piId,
+    8000,
+    'piSessionId recorded'
+  );
+  assert.equal(withId.session.piSessionId, piId);
+  const persisted = JSON.parse(fs.readFileSync(path.join(dataDir, 'sessions.json'), 'utf8'));
+  assert.equal(persisted.sessions.find((s) => s.id === sid).piSessionId, piId);
+
+  // 重启终端 → 应该用 pi --session <id> 续聊
+  client.send({ type: 'restart', id: sid });
+  await client.waitFor(
+    (m) => m.type === 'output' && m.id === sid && String(m.data).includes(`--session ${piId}`),
+    15000,
+    'resume command in output'
+  );
+
+  // 删掉 pi 会话文件 → 回退开新会话并给 notice
+  safeRm(piFile);
+  client.send({ type: 'restart', id: sid });
+  const noticeMsg = await client.waitFor(
+    (m) => m.type === 'notice' && m.id === sid && /历史 pi 会话未找到/.test(m.message),
+    15000,
+    'resume fallback notice'
+  );
+  assert.match(noticeMsg.message, /历史 pi 会话未找到/);
+});
+
 test('WS: 项目列表 / 启动 / 日志 / 停止', async (t) => {
   const distDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-dist-'));
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-data-'));
@@ -317,7 +398,7 @@ setInterval(() => {}, 1000);
   });
   t.after(async () => {
     await srv.close();
-    for (const d of [distDir, dataDir, codesDir]) fs.rmSync(d, { recursive: true, force: true });
+    for (const d of [distDir, dataDir, codesDir]) safeRm(d, { recursive: true, force: true });
   });
 
   const client = makeClient(`ws://127.0.0.1:${srv.port}/ws?token=tok`);
@@ -406,7 +487,7 @@ test('WS: pi 会话一键新建（autostart+autoTitle）→ 第一条消息后�
   });
   t.after(async () => {
     await srv.close();
-    for (const d of [distDir, dataDir, cwd, homeDir]) fs.rmSync(d, { recursive: true, force: true });
+    for (const d of [distDir, dataDir, cwd, homeDir]) safeRm(d, { recursive: true, force: true });
   });
 
   const client = makeClient(`ws://127.0.0.1:${srv.port}/ws?token=tok`);
@@ -466,7 +547,7 @@ test('WS: pi 会话里 /name 命名优先；用户手动重命名后不再自动
   });
   t.after(async () => {
     await srv.close();
-    for (const d of [distDir, dataDir, cwd, homeDir]) fs.rmSync(d, { recursive: true, force: true });
+    for (const d of [distDir, dataDir, cwd, homeDir]) safeRm(d, { recursive: true, force: true });
   });
   const client = makeClient(`ws://127.0.0.1:${srv.port}/ws?token=tok`);
   t.after(() => client.close());

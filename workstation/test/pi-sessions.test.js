@@ -9,6 +9,8 @@ import {
   findSessionFile,
   readFirstUserText,
   readSessionName,
+  parsePiSessionIdFromFile,
+  findPiSessionFileById,
   piSessionsRoot,
 } from '../server/pi-sessions.js';
 
@@ -93,4 +95,23 @@ test('readFirstUserText / readSessionName 解析 pi 会话 jsonl', (t) => {
   fs.writeFileSync(bare, `${JSON.stringify({ type: 'session', cwd: 'D:\\Codes' })}\n`);
   assert.equal(readFirstUserText(bare), null);
   assert.equal(readSessionName(bare), null);
+});
+
+test('parsePiSessionIdFromFile / findPiSessionFileById', (t) => {
+  const id = '01a27829-396e-7143-9923-6761b2ece95b';
+  assert.equal(parsePiSessionIdFromFile(`C:\\x\\2026-12-15T05-24-57-326Z_${id}.jsonl`), id);
+  assert.equal(parsePiSessionIdFromFile('random.jsonl'), null);
+  assert.equal(parsePiSessionIdFromFile(''), null);
+
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-piid-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const dirA = path.join(piSessionsRoot(home), '--D--Codes--');
+  fs.mkdirSync(dirA, { recursive: true });
+  const file = path.join(dirA, `2026-12-15T05-24-57-326Z_${id}.jsonl`);
+  fs.writeFileSync(file, '{}\n');
+
+  assert.equal(findPiSessionFileById(id, home), file);
+  assert.equal(findPiSessionFileById(id.toUpperCase(), home), file);
+  assert.equal(findPiSessionFileById('deadbeef-0000-0000-0000-000000000000', home), null);
+  assert.equal(findPiSessionFileById('', home), null);
 });
