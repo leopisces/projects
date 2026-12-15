@@ -1,0 +1,678 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { WebSocketServer, WebSocket } from 'ws';
+import { SessionStore } from './sessions.js';
+import { PtySession, defaultShell } from './pty.js';
+import {
+  sessionsDirForCwd,
+  findSessionFile,
+  readFirstUserText,
+  readSessionName,
+} from './pi-sessions.js';
+import { summarizeTitle, cleanTitle } from './pi-title.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const ROOT = path.resolve(path.dirname(__filename), '..');
+const DEFAULT_DIST_DIR = path.join(ROOT, 'web', 'dist');
+const DEFAULT_DATA_DIR = path.join(ROOT, 'data');
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.map': 'application/json',
+};
+
+function json(res, status, body) {
+  const data = JSON.stringify(body);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  res.end(data);
+}
+
+function clampInt(value, min, max, fallback) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(n)));
+}
+
+/**
+ * 扫描 ~/.pi/agent/sessions/：每个子目录对应一个 pi 工作目录，
+ * cwd 从该目录下最新一条 jsonl 的首行（session 头，含 cwd 字段）读出。
+ */
+export function listPiDirs(homeDir = os.homedir()) {
+  const base = path.join(homeDir, '.pi', 'agent', 'sessions');
+  let entries;
+  try {
+    entries = fs.readdirSync(base, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const ent of entries) {
+    if (!ent.isDirectory()) continue;
+    const full = path.join(base, ent.name);
+    let files;
+    try {
+      files = fs
+        .readdirSync(full)
+        .filter((f) => f.endsWith('.jsonl') && !f.endsWith('.acp.json'));
+    } catch {
+      continue;
+    }
+    if (!files.length) continue;
+
+    let latest = null;
+    let latestMtime = 0;
+    for (const f of files) {
+      try {
+        const st = fs.statSync(path.join(full, f));
+        if (st.mtimeMs > latestMtime) {
+          latestMtime = st.mtimeMs;
+          latest = f;
+        }
+      } catch {}
+    }
+    if (!latest) continue;
+
+    let cwd = null;
+    try {
+      const fd = fs.openSync(path.join(full, latest), 'r');
+      const buf = Buffer.alloc(2048);
+      const n = fs.readSync(fd, buf, 0, buf.length, 0);
+      fs.closeSync(fd);
+      const firstLine = buf.subarray(0, n).toString('utf8').split('\n')[0];
+      cwd = JSON.parse(firstLine).cwd || null;
+    } catch {}
+    if (!cwd) continue;
+
+    out.push({
+      cwd,
+      dir: ent.name,
+      count: files.length,
+      lastUsedAt: new Date(latestMtime).toISOString(),
+      exists: fs.existsSync(cwd),
+    });
+  }
+  out.sort((a, b) => b.lastUsedAt.localeCompare(a.lastUsedAt));
+  return out;
+}
+
+/**
+ * 启动服务。默认只监听 127.0.0.1，访问 token 随机生成。
+ * 返回 { host, port, token, url, store, close }。
+ */
+export async function startServer(options = {}) {
+  const host = options.host ?? '127.0.0.1';
+  const requestedPort = options.port ?? 7788;
+  const dataDir = path.resolve(options.dataDir ?? DEFAULT_DATA_DIR);
+  const distDir = path.resolve(options.distDir ?? DEFAULT_DIST_DIR);
+  const token = options.token ?? crypto.randomBytes(16).toString('hex');
+  const homeDir = options.homeDir ?? os.homedir();
+  const piLaunchCommand = options.piLaunchCommand ?? 'pi';
+  const titlePollMs = options.titlePollMs ?? 2000;
+  const summarize = options.summarizeTitle ?? summarizeTitle;
+
+  const store = new SessionStore(path.join(dataDir, 'sessions.json'));
+
+  /** @type {Map<string, PtySession>} */
+  const ptys = new Map();
+  /** 会话主题观察器：id -> { startedAt, busy, timer } */
+  const titleWatchers = new Map();
+  /** @type {Map<string, {cols:number, rows:number}>} */
+  const sizes = new Map();
+  /** @type {Map<string, Set<WebSocket>>} */
+  const subs = new Map();
+
+  const wss = new WebSocketServer({ noServer: true });
+
+  function send(ws, msg) {
+    if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+  }
+
+  function broadcastAll(msg, except) {
+    const text = JSON.stringify(msg);
+    for (const client of wss.clients) {
+      if (client === except) continue;
+      if (client.readyState === WebSocket.OPEN) client.send(text);
+    }
+  }
+
+  function broadcastSession(id, msg) {
+    const set = subs.get(id);
+    if (!set) return;
+    const text = JSON.stringify(msg);
+    for (const ws of set) {
+      if (ws.readyState === WebSocket.OPEN) ws.send(text);
+    }
+  }
+
+  function sessionInfo(s) {
+    const p = ptys.get(s.id);
+    return { ...s, alive: !!p && p.alive, pid: (p && p.pid) || null };
+  }
+
+  function broadcastSessionInfo(session) {
+    if (!session) return;
+    broadcastAll({ type: 'session', session: sessionInfo(session) });
+  }
+
+  /* ---------- pi 会话主题自动总结 ---------- */
+
+  function stopTitleWatcher(id) {
+    const w = titleWatchers.get(id);
+    if (!w) return;
+    clearInterval(w.timer);
+    titleWatchers.delete(id);
+  }
+
+  function fallbackTitle(text) {
+    const s = String(text || '').replace(/\s+/g, ' ').trim();
+    return s ? s.slice(0, 20) : null;
+  }
+
+  function applyAutoTitle(id, title) {
+    const session = store.get(id);
+    if (!session || !session.autoTitle) {
+      stopTitleWatcher(id);
+      return;
+    }
+    const clean = String(title || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    if (!clean) return;
+    const updated = store.update(id, { name: clean, autoTitle: false });
+    stopTitleWatcher(id);
+    broadcastSessionInfo(updated);
+  }
+
+  async function runTitleCheck(id, watcher) {
+    if (watcher.busy) return;
+    const session = store.get(id);
+    const p = ptys.get(id);
+    if (!session || !session.autoTitle || session.launch !== 'pi' || !p || !p.alive) {
+      stopTitleWatcher(id);
+      return;
+    }
+    if (Date.now() - watcher.startedAt > 30 * 60 * 1000) {
+      stopTitleWatcher(id);
+      return;
+    }
+
+    const dir = sessionsDirForCwd(session.cwd, homeDir);
+    const file = findSessionFile(dir, watcher.startedAt);
+    if (!file) return;
+
+    // 用户在 pi 里用 /name 命名了：优先用他的
+    const userNamed = readSessionName(file);
+    if (userNamed) {
+      applyAutoTitle(id, userNamed);
+      return;
+    }
+
+    const text = readFirstUserText(file);
+    if (!text) return;
+
+    watcher.busy = true;
+    try {
+      let title = null;
+      try {
+        title = cleanTitle(await summarize(text));
+      } catch {}
+      if (!title) title = fallbackTitle(text);
+      if (title) applyAutoTitle(id, title);
+    } finally {
+      watcher.busy = false;
+    }
+  }
+
+  function ensureTitleWatcher(session) {
+    if (!session || !session.autoTitle || session.launch !== 'pi') return;
+    if (titleWatchers.has(session.id)) return;
+    const watcher = { startedAt: Date.now(), busy: false, timer: null };
+    watcher.timer = setInterval(() => {
+      runTitleCheck(session.id, watcher).catch(() => {});
+    }, titlePollMs);
+    watcher.timer.unref?.();
+    titleWatchers.set(session.id, watcher);
+  }
+
+  function spawnSessionPty(session, cols, rows) {
+    let cwd = session.cwd;
+    let notice = null;
+    if (!cwd || !fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) {
+      notice = `目录不存在：${cwd}，已在 ${os.homedir()} 打开`;
+      cwd = os.homedir();
+    }
+    const sh = defaultShell(session.launch, piLaunchCommand);
+    let p;
+    try {
+      p = new PtySession({ id: session.id, cwd, cols, rows, shell: sh.file, args: sh.args });
+    } catch (err) {
+      const home = os.homedir();
+      if (cwd === home) throw err;
+      notice = `在 ${cwd} 启动失败（${err.message}），已在 ${home} 打开`;
+      p = new PtySession({ id: session.id, cwd: home, cols, rows, shell: sh.file, args: sh.args });
+    }
+    p.notice = notice;
+    p.onData((data) => broadcastSession(session.id, { type: 'output', id: session.id, data }));
+    p.onExit((exitCode) => {
+      if (p.suppressExit) return;
+      if (ptys.get(session.id) === p) ptys.delete(session.id);
+      stopTitleWatcher(session.id);
+      broadcastSession(session.id, { type: 'exit', id: session.id, exitCode });
+      broadcastSessionInfo(store.get(session.id));
+    });
+    ptys.set(session.id, p);
+    if (session.launch === 'pi' && session.autoTitle) ensureTitleWatcher(session);
+    return p;
+  }
+
+  function handleMessage(ws, msg) {
+    if (!msg || typeof msg.type !== 'string') return;
+
+    switch (msg.type) {
+      case 'list': {
+        send(ws, { type: 'list', sessions: store.list().map(sessionInfo) });
+        return;
+      }
+
+      case 'create': {
+        const rawCwd = typeof msg.cwd === 'string' ? msg.cwd.trim().replace(/^"(.*)"$/, '$1') : '';
+        const cwd = rawCwd ? path.resolve(rawCwd) : os.homedir();
+        const launch = msg.autostart === 'pi' ? 'pi' : undefined;
+        const explicitName = typeof msg.name === 'string' ? msg.name.trim() : '';
+        const autoTitle = launch === 'pi' && !explicitName && msg.autoTitle !== false;
+        const name = explicitName || (autoTitle ? '新会话' : '');
+        const session = store.create({ name, cwd, launch, autoTitle });
+        const info = sessionInfo(session);
+        send(ws, { type: 'created', reqId: msg.reqId, session: info });
+        broadcastAll({ type: 'created', session: info }, ws);
+        return;
+      }
+
+      case 'attach': {
+        const session = store.get(msg.id);
+        if (!session) {
+          send(ws, { type: 'error', message: '会话不存在' });
+          return;
+        }
+        let set = subs.get(session.id);
+        if (!set) {
+          set = new Set();
+          subs.set(session.id, set);
+        }
+        set.add(ws);
+        ws.sessionIds.add(session.id);
+
+        const cols = clampInt(msg.cols, 20, 500, 120);
+        const rows = clampInt(msg.rows, 5, 200, 30);
+        const size = sizes.get(session.id) || { cols, rows };
+        sizes.set(session.id, size);
+
+        let p = ptys.get(session.id);
+        let freshlySpawned = false;
+        if (!p || !p.alive) {
+          try {
+            p = spawnSessionPty(session, size.cols, size.rows);
+            freshlySpawned = true;
+          } catch (err) {
+            send(ws, { type: 'error', message: `启动终端失败：${err.message}` });
+            return;
+          }
+        }
+        store.touch(session.id);
+        send(ws, { type: 'output', id: session.id, data: p.buffer, reset: true });
+        if (p.notice) {
+          send(ws, { type: 'notice', id: session.id, message: p.notice });
+          p.notice = null;
+        }
+        if (freshlySpawned) broadcastSessionInfo(store.get(session.id));
+        return;
+      }
+
+      case 'input': {
+        const p = ptys.get(msg.id);
+        if (p && p.alive && typeof msg.data === 'string') p.write(msg.data);
+        return;
+      }
+
+      case 'resize': {
+        const cols = clampInt(msg.cols, 20, 500, 120);
+        const rows = clampInt(msg.rows, 5, 200, 30);
+        sizes.set(msg.id, { cols, rows });
+        const p = ptys.get(msg.id);
+        if (p) p.resize(cols, rows);
+        return;
+      }
+
+      case 'rename': {
+        const name = typeof msg.name === 'string' ? msg.name.trim() : '';
+        if (!name) {
+          send(ws, { type: 'error', message: '名称不能为空' });
+          return;
+        }
+        const updated0 = store.rename(msg.id, name);
+        if (!updated0) {
+          send(ws, { type: 'error', message: '会话不存在' });
+          return;
+        }
+        stopTitleWatcher(msg.id);
+        const updated = store.update(msg.id, { autoTitle: false });
+        broadcastSessionInfo(updated);
+        return;
+      }
+
+      case 'restart': {
+        const session = store.get(msg.id);
+        if (!session) {
+          send(ws, { type: 'error', message: '会话不存在' });
+          return;
+        }
+        const old = ptys.get(session.id);
+        if (old) {
+          old.suppressExit = true;
+          ptys.delete(session.id);
+          old.kill();
+        }
+        stopTitleWatcher(session.id);
+        const size = sizes.get(session.id) || { cols: 120, rows: 30 };
+        try {
+          const p = spawnSessionPty(session, size.cols, size.rows);
+          broadcastSession(session.id, { type: 'reset', id: session.id });
+          broadcastSession(session.id, {
+            type: 'output',
+            id: session.id,
+            data: p.buffer,
+            reset: true,
+          });
+          if (p.notice) {
+            broadcastSession(session.id, { type: 'notice', id: session.id, message: p.notice });
+            p.notice = null;
+          }
+          broadcastSessionInfo(store.get(session.id));
+        } catch (err) {
+          send(ws, { type: 'error', message: `重启失败：${err.message}` });
+        }
+        return;
+      }
+
+      case 'delete': {
+        const session = store.get(msg.id);
+        if (!session) return;
+        const p = ptys.get(msg.id);
+        if (p) {
+          p.suppressExit = true;
+          ptys.delete(msg.id);
+          p.kill();
+        }
+        stopTitleWatcher(msg.id);
+        sizes.delete(msg.id);
+        subs.delete(msg.id);
+        store.remove(msg.id);
+        broadcastAll({ type: 'deleted', id: msg.id });
+        return;
+      }
+
+      case 'launch_pi': {
+        const session = store.get(msg.id);
+        if (!session) {
+          send(ws, { type: 'error', message: '会话不存在' });
+          return;
+        }
+        const p = ptys.get(msg.id);
+        if (!p || !p.alive) {
+          send(ws, { type: 'error', message: '终端还没启动，先打开该会话' });
+          return;
+        }
+        const wantAuto =
+          msg.autoTitle === true || session.autoTitle === true || session.name === '新会话';
+        const updated = store.update(msg.id, {
+          launch: 'pi',
+          ...(wantAuto ? { autoTitle: true } : {}),
+        });
+        p.write('pi\r');
+        if (updated && wantAuto) ensureTitleWatcher(updated);
+        broadcastSessionInfo(updated || session);
+        return;
+      }
+
+      case 'detach': {
+        const set = subs.get(msg.id);
+        if (set) {
+          set.delete(ws);
+          if (!set.size) subs.delete(msg.id);
+        }
+        ws.sessionIds.delete(msg.id);
+        return;
+      }
+
+      default:
+        send(ws, { type: 'error', message: `未知消息类型：${msg.type}` });
+    }
+  }
+
+  wss.on('connection', (ws) => {
+    ws.sessionIds = new Set();
+    send(ws, { type: 'list', sessions: store.list().map(sessionInfo) });
+    ws.on('message', (raw) => {
+      let msg;
+      try {
+        msg = JSON.parse(raw.toString());
+      } catch {
+        return;
+      }
+      try {
+        handleMessage(ws, msg);
+      } catch (err) {
+        send(ws, { type: 'error', message: String((err && err.message) || err) });
+      }
+    });
+    ws.on('close', () => {
+      for (const id of ws.sessionIds) {
+        const set = subs.get(id);
+        if (set) {
+          set.delete(ws);
+          if (!set.size) subs.delete(id);
+        }
+      }
+      ws.sessionIds.clear();
+    });
+    ws.on('error', () => {});
+  });
+
+  function serveStatic(req, res, pathname) {
+    let rel;
+    try {
+      rel = decodeURIComponent(pathname);
+    } catch {
+      res.writeHead(400);
+      res.end('bad request');
+      return;
+    }
+    if (rel === '/') rel = '/index.html';
+    const filePath = path.resolve(distDir, '.' + rel);
+    if (filePath !== distDir && !filePath.startsWith(distDir + path.sep)) {
+      res.writeHead(403);
+      res.end('forbidden');
+      return;
+    }
+    if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+      if (rel === '/index.html') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(
+          '<!doctype html><meta charset="utf-8"><body style="font-family:system-ui;padding:40px">' +
+            '<h2>workstation</h2><p>前端还没构建，请先执行 <code>npm run build</code> 或直接 <code>npm start</code>。</p></body>'
+        );
+        return;
+      }
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('not found');
+      return;
+    }
+    const ext = path.extname(filePath).toLowerCase();
+    res.writeHead(200, {
+      'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+      'Cache-Control': 'no-store',
+    });
+    if (req.method === 'HEAD') {
+      res.end();
+      return;
+    }
+    fs.createReadStream(filePath).pipe(res);
+  }
+
+  const server = http.createServer((req, res) => {
+    let url;
+    try {
+      url = new URL(req.url, 'http://localhost');
+    } catch {
+      res.writeHead(400);
+      res.end();
+      return;
+    }
+    if (url.pathname === '/api/pi-dirs') {
+      if (url.searchParams.get('token') !== token) {
+        json(res, 401, { error: 'unauthorized' });
+        return;
+      }
+      json(res, 200, listPiDirs(homeDir));
+      return;
+    }
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.writeHead(405);
+      res.end();
+      return;
+    }
+    serveStatic(req, res, url.pathname);
+  });
+
+  server.on('upgrade', (req, socket, head) => {
+    let url;
+    try {
+      url = new URL(req.url, 'http://localhost');
+    } catch {
+      socket.destroy();
+      return;
+    }
+    if (url.pathname !== '/ws' || url.searchParams.get('token') !== token) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
+  });
+
+  // 端口被占用时依次向后找（port=0 时由系统分配）
+  let actualPort = requestedPort;
+  for (let attempt = 0; attempt < 20; attempt++) {
+    try {
+      await new Promise((resolve, reject) => {
+        const onError = (err) => {
+          server.off('listening', onListening);
+          reject(err);
+        };
+        const onListening = () => {
+          server.off('error', onError);
+          resolve();
+        };
+        server.once('error', onError);
+        server.once('listening', onListening);
+        server.listen(requestedPort === 0 ? 0 : requestedPort + attempt, host);
+      });
+      actualPort = server.address().port;
+      break;
+    } catch (err) {
+      if (err.code !== 'EADDRINUSE' || requestedPort === 0 || attempt === 19) throw err;
+    }
+  }
+
+  const url = `http://${host}:${actualPort}/?token=${token}`;
+
+  async function close() {
+    for (const w of titleWatchers.values()) clearInterval(w.timer);
+    titleWatchers.clear();
+    for (const p of ptys.values()) {
+      p.suppressExit = true;
+      p.kill();
+    }
+    ptys.clear();
+    subs.clear();
+    for (const client of wss.clients) {
+      try {
+        client.terminate();
+      } catch {}
+    }
+    await new Promise((resolve) => {
+      try {
+        wss.close(() => resolve());
+      } catch {
+        resolve();
+      }
+    });
+    await new Promise((resolve) => server.close(() => resolve()));
+  }
+
+  return { host, port: actualPort, token, url, store, close };
+}
+
+function openBrowser(url) {
+  try {
+    if (process.platform === 'win32') {
+      spawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    } else if (process.platform === 'darwin') {
+      spawn('open', [url], { detached: true, stdio: 'ignore' }).unref();
+    } else {
+      spawn('xdg-open', [url], { detached: true, stdio: 'ignore' }).unref();
+    }
+  } catch {}
+}
+
+async function main() {
+  const args = process.argv.slice(2);
+  const open = args.includes('--open');
+  const portIdx = args.indexOf('--port');
+  const port = Number((portIdx >= 0 ? args[portIdx + 1] : process.env.PORT) || 7788);
+  // WORKSTATION_DATA_DIR：打包后的客户端会指向 %APPDATA%\Workstation\data
+  const srv = await startServer({ port, dataDir: process.env.WORKSTATION_DATA_DIR || undefined });
+  console.log('');
+  console.log('  Workstation 已启动');
+  console.log(`  打开：${srv.url}`);
+  console.log(`  数据：${srv.store.file}`);
+  console.log('  （仅监听 127.0.0.1；Ctrl+C 停止）');
+  console.log('');
+  // 机器可读行：供 Electron 客户端 / 打包后的 exe 解析服务地址
+  console.log(`[workstation] url=${srv.url}`);
+  if (open) openBrowser(srv.url);
+  const shutdown = async () => {
+    try {
+      await srv.close();
+    } catch {}
+    process.exit(0);
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}
+
+if (
+  process.argv[1] &&
+  path.resolve(process.argv[1]).toLowerCase() === __filename.toLowerCase()
+) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

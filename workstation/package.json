@@ -1,0 +1,83 @@
+{
+  "name": "workstation",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "electron/main.cjs",
+  "description": "本地终端壳子：多会话 cmd + pi agent 历史目录联动",
+  "author": "Leopisces",
+  "scripts": {
+    "start": "npm run build && electron electron/main.cjs",
+    "start:app": "electron electron/main.cjs",
+    "start:web": "npm run build && node server/index.js --open",
+    "serve": "node server/index.js",
+    "build": "vite build --config web/vite.config.js",
+    "build:exe": "node scripts/build-exe.mjs",
+    "dev:web": "vite --config web/vite.config.js",
+    "test": "node --test test/sessions.test.js test/pty.test.js test/server.test.js test/electron-launch.test.js test/pi-sessions.test.js test/pi-title.test.js test/drop.test.js"
+  },
+  "dependencies": {
+    "@xterm/addon-fit": "^0.10.0",
+    "@xterm/addon-web-links": "^0.11.0",
+    "@xterm/xterm": "^5.5.0",
+    "node-pty": "1.1.0",
+    "vue": "^3.5.13",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^5.2.3",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "vite": "^6.3.5"
+  },
+  "build": {
+    "appId": "com.leopisces.workstation",
+    "productName": "Workstation",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "electron/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "server",
+        "to": "server"
+      },
+      {
+        "from": "web/dist",
+        "to": "web/dist"
+      },
+      {
+        "from": "node_modules/ws",
+        "to": "node_modules/ws"
+      },
+      {
+        "from": "node_modules/node-pty",
+        "to": "node_modules/node-pty",
+        "filter": [
+          "**/*",
+          "!prebuilds/darwin-*",
+          "!prebuilds/win32-arm64",
+          "!**/*.pdb"
+        ]
+      }
+    ],
+    "asar": true,
+    "npmRebuild": false,
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "portable": {
+      "artifactName": "Workstation.exe"
+    }
+  }
+}

@@ -1,0 +1,438 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { WebSocket } from 'ws';
+import { startServer, listPiDirs } from '../server/index.js';
+import { encodeCwdDirName } from '../server/pi-sessions.js';
+
+function makeClient(url) {
+  const ws = new WebSocket(url);
+  const inbox = [];
+  const waiters = [];
+  let opened = false;
+
+  ws.on('message', (raw) => {
+    let msg;
+    try {
+      msg = JSON.parse(raw.toString());
+    } catch {
+      return;
+    }
+    inbox.push(msg);
+    for (let i = waiters.length - 1; i >= 0; i--) {
+      const w = waiters[i];
+      const hit = inbox.find(w.pred);
+      if (hit) {
+        clearTimeout(w.timer);
+        waiters.splice(i, 1);
+        w.resolve(hit);
+      }
+    }
+  });
+  ws.on('open', () => {
+    opened = true;
+  });
+  ws.on('error', () => {});
+
+  return {
+    ws,
+    inbox,
+    send(obj) {
+      ws.send(JSON.stringify(obj));
+    },
+    waitFor(pred, timeout = 10000, label = '') {
+      const hit = inbox.find(pred);
+      if (hit) return Promise.resolve(hit);
+      return new Promise((resolve, reject) => {
+        const w = { pred, resolve };
+        w.timer = setTimeout(() => {
+          const i = waiters.indexOf(w);
+          if (i >= 0) waiters.splice(i, 1);
+          reject(new Error(`timeout waiting for ${label}`));
+        }, timeout);
+        waiters.push(w);
+      });
+    },
+    waitOpen(timeout = 5000) {
+      if (opened) return Promise.resolve();
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('ws open timeout')), timeout);
+        ws.once('open', () => {
+          clearTimeout(timer);
+          resolve();
+        });
+        ws.once('error', (err) => {
+          clearTimeout(timer);
+          reject(err);
+        });
+      });
+    },
+    close() {
+      try {
+        ws.close();
+      } catch {}
+    },
+  };
+}
+
+function waitFor(predicate, timeoutMs, label) {
+  return new Promise((resolve, reject) => {
+    const start = Date.now();
+    const tick = () => {
+      let v = false;
+      try {
+        v = predicate();
+      } catch {}
+      if (v) return resolve(v);
+      if (Date.now() - start > timeoutMs) {
+        return reject(new Error(`timeout waiting for ${label}`));
+      }
+      setTimeout(tick, 25);
+    };
+    tick();
+  });
+}
+
+function isPidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+test('HTTP: 静态页 + /api/pi-dirs 鉴权 + 目录穿越拒绝', async (t) => {
+  const distDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-dist-'));
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-data-'));
+  fs.writeFileSync(path.join(distDir, 'index.html'), '<html>workstation-ok</html>');
+  const srv = await startServer({ port: 0, dataDir, distDir, token: 'testtoken' });
+  t.after(async () => {
+    await srv.close();
+    fs.rmSync(distDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  const root = await fetch(`http://127.0.0.1:${srv.port}/`);
+  assert.equal(root.status, 200);
+  assert.match(await root.text(), /workstation-ok/);
+
+  const unauth = await fetch(`http://127.0.0.1:${srv.port}/api/pi-dirs`);
+  assert.equal(unauth.status, 401);
+
+  const auth = await fetch(`http://127.0.0.1:${srv.port}/api/pi-dirs?token=testtoken`);
+  assert.equal(auth.status, 200);
+  assert.ok(Array.isArray(await auth.json()));
+
+  const traversal = await fetch(`http://127.0.0.1:${srv.port}/..%2f..%2fpackage.json`);
+  assert.ok([403, 404].includes(traversal.status));
+});
+
+test('WS: 无 token / 错 token 被拒', async (t) => {
+  const distDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-dist-'));
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-data-'));
+  const srv = await startServer({ port: 0, dataDir, distDir, token: 'righttoken' });
+  t.after(async () => {
+    await srv.close();
+    fs.rmSync(distDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  const rejected = await new Promise((resolve) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${srv.port}/ws?token=wrongtoken`);
+    let done = false;
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      resolve(v);
+    };
+    ws.on('open', () => finish(false));
+    ws.on('unexpected-response', (_req, res) => {
+      res.resume();
+      finish(res.statusCode === 401);
+    });
+    ws.on('error', () => finish(true));
+    ws.on('close', () => finish(true));
+  });
+  assert.equal(rejected, true);
+});
+
+test('WS: 会话全流程 create → attach → input → rename → restart → delete', async (t) => {
+  const distDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-dist-'));
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-data-'));
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-cwd-'));
+  const srv = await startServer({ port: 0, dataDir, distDir, token: 'tok' });
+  t.after(async () => {
+    await srv.close();
+    fs.rmSync(distDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(cwd, { recursive: true, force: true });
+  });
+
+  const client = makeClient(`ws://127.0.0.1:${srv.port}/ws?token=tok`);
+  t.after(() => client.close());
+  await client.waitOpen();
+
+  // 初始列表
+  const list0 = await client.waitFor((m) => m.type === 'list', 5000, 'initial list');
+  assert.deepEqual(list0.sessions, []);
+
+  // create
+  client.send({ type: 'create', reqId: 1, name: '', cwd });
+  const created = await client.waitFor(
+    (m) => m.type === 'created' && m.reqId === 1,
+    5000,
+    'created'
+  );
+  const sid = created.session.id;
+  assert.equal(created.session.name, path.basename(cwd));
+  assert.equal(created.session.cwd, path.resolve(cwd));
+  assert.equal(created.session.alive, false);
+
+  // attach → 触发拉起 cmd，回放缓冲
+  client.send({ type: 'attach', id: sid, cols: 110, rows: 32 });
+  await client.waitFor(
+    (m) => m.type === 'output' && m.id === sid && m.reset === true,
+    15000,
+    'attach output'
+  );
+  const aliveInfo = await client.waitFor(
+    (m) => m.type === 'session' && m.session.id === sid && m.session.alive === true,
+    15000,
+    'session alive'
+  );
+  const firstPid = aliveInfo.session.pid;
+  assert.ok(firstPid > 0);
+
+  // input → 拿到回显/输出
+  client.send({ type: 'input', id: sid, data: 'echo WS_PING_OK\r' });
+  await client.waitFor(
+    (m) => m.type === 'output' && m.id === sid && String(m.data).includes('WS_PING_OK'),
+    15000,
+    'echo output'
+  );
+
+  // resize 不报错
+  client.send({ type: 'resize', id: sid, cols: 90, rows: 25 });
+
+  // rename
+  client.send({ type: 'rename', id: sid, name: '改名了' });
+  const renamed = await client.waitFor(
+    (m) => m.type === 'session' && m.session.id === sid && m.session.name === '改名了',
+    5000,
+    'renamed'
+  );
+  assert.equal(renamed.session.name, '改名了');
+
+  // restart → 新 pid，旧进程被结束
+  client.send({ type: 'restart', id: sid });
+  await client.waitFor((m) => m.type === 'reset' && m.id === sid, 10000, 'reset');
+  const aliveAgain = await client.waitFor(
+    (m) => m.type === 'session' && m.session.id === sid && m.session.alive === true && m.session.pid !== firstPid,
+    15000,
+    'new pid'
+  );
+  const secondPid = aliveAgain.session.pid;
+  assert.notEqual(secondPid, firstPid);
+  await waitFor(() => !isPidAlive(firstPid), 8000, 'old pid gone');
+
+  // 重启后终端依旧可用
+  client.send({ type: 'input', id: sid, data: 'echo WS_AFTER_RESTART\r' });
+  await client.waitFor(
+    (m) => m.type === 'output' && m.id === sid && String(m.data).includes('WS_AFTER_RESTART'),
+    15000,
+    'echo after restart'
+  );
+
+  // 持久化文件已落盘
+  const persisted = JSON.parse(fs.readFileSync(path.join(dataDir, 'sessions.json'), 'utf8'));
+  assert.equal(persisted.sessions.length, 1);
+  assert.equal(persisted.sessions[0].name, '改名了');
+
+  // delete → 进程结束 + 从存储移除
+  client.send({ type: 'delete', id: sid });
+  await client.waitFor((m) => m.type === 'deleted' && m.id === sid, 5000, 'deleted');
+  assert.equal(srv.store.list().length, 0);
+  await waitFor(() => !isPidAlive(secondPid), 8000, 'pid gone after delete');
+});
+
+test('listPiDirs: 从 jsonl 首行 cwd 读取目录并按最近使用排序', (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-home-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+
+  const sessionsDir = path.join(home, '.pi', 'agent', 'sessions');
+  const dirA = path.join(sessionsDir, '--D--Codes--');
+  const dirB = path.join(sessionsDir, '--D--Codes-fortoo-web--');
+  fs.mkdirSync(dirA, { recursive: true });
+  fs.mkdirSync(dirB, { recursive: true });
+
+  const lineA = JSON.stringify({ type: 'session', version: 3, id: 'a', timestamp: '2026-01-01T00:00:00.000Z', cwd: 'D:\\Codes' });
+  const lineB = JSON.stringify({ type: 'session', version: 3, id: 'b', timestamp: '2026-01-02T00:00:00.000Z', cwd: 'D:\\Codes\\fortoo-web' });
+  fs.writeFileSync(path.join(dirA, 's1.jsonl'), `${lineA}\n{"type":"message"}\n`);
+  fs.writeFileSync(path.join(dirB, 's2.jsonl'), `${lineB}\n`);
+  fs.writeFileSync(path.join(dirB, 's2.jsonl.acp.json'), '{}');
+
+  // 控制 mtime：dirB 更新
+  const old = new Date('2026-01-01T00:00:00Z');
+  const recent = new Date('2026-06-01T00:00:00Z');
+  fs.utimesSync(path.join(dirA, 's1.jsonl'), old, old);
+  fs.utimesSync(path.join(dirB, 's2.jsonl'), recent, recent);
+
+  const dirs = listPiDirs(home);
+  assert.equal(dirs.length, 2);
+  assert.equal(dirs[0].cwd, 'D:\\Codes\\fortoo-web');
+  assert.equal(dirs[0].count, 1); // .acp.json 不计
+  assert.equal(dirs[1].cwd, 'D:\\Codes');
+  assert.equal(dirs.some((d) => d.cwd === 'D:\\Codes'), true);
+});
+
+/* ---------- pi 会话：一键新建 + 主题自动总结 ---------- */
+
+function writePiSessionFixture(homeDir, cwd, { userText, sessionName } = {}) {
+  const dir = path.join(homeDir, '.pi', 'agent', 'sessions', encodeCwdDirName(cwd));
+  fs.mkdirSync(dir, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const file = path.join(dir, `${stamp}_test.jsonl`);
+  const lines = [
+    JSON.stringify({ type: 'session', version: 3, id: 'fx', timestamp: new Date().toISOString(), cwd }),
+  ];
+  if (sessionName) {
+    lines.push(JSON.stringify({ type: 'session_info', id: 'n1', timestamp: new Date().toISOString(), name: sessionName }));
+  }
+  if (userText) {
+    lines.push(
+      JSON.stringify({
+        type: 'message',
+        message: { role: 'user', content: [{ type: 'text', text: userText }] },
+      })
+    );
+  }
+  fs.writeFileSync(file, `${lines.join('\n')}\n`);
+  return file;
+}
+
+test('WS: pi 会话一键新建（autostart+autoTitle）→ 第一条消息后主题自动总结', async (t) => {
+  const distDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-dist-'));
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-data-'));
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-cwd-'));
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-home-'));
+  const summarizeCalls = [];
+  const srv = await startServer({
+    port: 0,
+    dataDir,
+    distDir,
+    token: 'tok',
+    homeDir,
+    piLaunchCommand: 'echo FAKE_PI_LAUNCHED',
+    titlePollMs: 120,
+    summarizeTitle: async (text) => {
+      summarizeCalls.push(text);
+      return '测试主题';
+    },
+  });
+  t.after(async () => {
+    await srv.close();
+    for (const d of [distDir, dataDir, cwd, homeDir]) fs.rmSync(d, { recursive: true, force: true });
+  });
+
+  const client = makeClient(`ws://127.0.0.1:${srv.port}/ws?token=tok`);
+  t.after(() => client.close());
+  await client.waitOpen();
+
+  client.send({ type: 'create', reqId: 1, cwd, autostart: 'pi', autoTitle: true });
+  const created = await client.waitFor((m) => m.type === 'created' && m.reqId === 1, 5000, 'created');
+  const sid = created.session.id;
+  assert.equal(created.session.name, '新会话');
+  assert.equal(created.session.launch, 'pi');
+  assert.equal(created.session.autoTitle, true);
+
+  client.send({ type: 'attach', id: sid, cols: 100, rows: 30 });
+  await client.waitFor((m) => m.type === 'output' && m.id === sid && m.reset === true, 15000, 'attach output');
+  // 测试里用 echo 代替 pi，验证启动命令确实走了 launch=pi 分支
+  await client.waitFor(
+    (m) => m.type === 'output' && m.id === sid && String(m.data).includes('FAKE_PI_LAUNCHED'),
+    15000,
+    'fake pi launched'
+  );
+
+  writePiSessionFixture(homeDir, cwd, { userText: '帮我修一下登录页样式' });
+
+  const titled = await client.waitFor(
+    (m) => m.type === 'session' && m.session.id === sid && m.session.name === '测试主题',
+    8000,
+    'auto title'
+  );
+  assert.equal(titled.session.autoTitle, undefined);
+  assert.deepEqual(summarizeCalls, ['帮我修一下登录页样式']);
+
+  const saved = JSON.parse(fs.readFileSync(path.join(dataDir, 'sessions.json'), 'utf8'));
+  assert.equal(saved.sessions[0].name, '测试主题');
+  assert.equal(saved.sessions[0].autoTitle, undefined);
+  assert.equal(saved.sessions[0].launch, 'pi');
+});
+
+test('WS: pi 会话里 /name 命名优先；用户手动重命名后不再自动改', async (t) => {
+  const distDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-dist-'));
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-data-'));
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-cwd-'));
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-home-'));
+  const summarizeCalls = [];
+  const srv = await startServer({
+    port: 0,
+    dataDir,
+    distDir,
+    token: 'tok',
+    homeDir,
+    piLaunchCommand: 'echo FAKE_PI_LAUNCHED',
+    titlePollMs: 100,
+    summarizeTitle: async (text) => {
+      summarizeCalls.push(text);
+      return '不该出现';
+    },
+  });
+  t.after(async () => {
+    await srv.close();
+    for (const d of [distDir, dataDir, cwd, homeDir]) fs.rmSync(d, { recursive: true, force: true });
+  });
+  const client = makeClient(`ws://127.0.0.1:${srv.port}/ws?token=tok`);
+  t.after(() => client.close());
+  await client.waitOpen();
+
+  // 1) 用户在 pi 里 /name 命名 → 直接用，不调总结
+  client.send({ type: 'create', reqId: 1, cwd, autostart: 'pi', autoTitle: true });
+  const c1 = await client.waitFor((m) => m.type === 'created' && m.reqId === 1, 5000, 'created 1');
+  const sid1 = c1.session.id;
+  client.send({ type: 'attach', id: sid1, cols: 100, rows: 30 });
+  await client.waitFor((m) => m.type === 'output' && m.id === sid1 && m.reset === true, 15000, 'attach 1');
+  writePiSessionFixture(homeDir, cwd, { sessionName: '用户自己起的名字', userText: '随便说点什么' });
+  const named = await client.waitFor(
+    (m) => m.type === 'session' && m.session.id === sid1 && m.session.name === '用户自己起的名字',
+    8000,
+    '/name title'
+  );
+  assert.equal(named.session.autoTitle, undefined);
+  assert.deepEqual(summarizeCalls, []);
+
+  // 删掉这个会话，避免第二个会话的 fixture 混进来
+  client.send({ type: 'delete', id: sid1 });
+  await client.waitFor((m) => m.type === 'deleted' && m.id === sid1, 5000, 'deleted 1');
+
+  // 2) 手动重命名 → 停止自动主题
+  client.send({ type: 'create', reqId: 2, cwd, autostart: 'pi', autoTitle: true });
+  const c2 = await client.waitFor((m) => m.type === 'created' && m.reqId === 2, 5000, 'created 2');
+  const sid2 = c2.session.id;
+  client.send({ type: 'attach', id: sid2, cols: 100, rows: 30 });
+  await client.waitFor((m) => m.type === 'output' && m.id === sid2 && m.reset === true, 15000, 'attach 2');
+  client.send({ type: 'rename', id: sid2, name: '手动名字' });
+  await client.waitFor(
+    (m) => m.type === 'session' && m.session.id === sid2 && m.session.name === '手动名字',
+    5000,
+    'manual rename'
+  );
+  writePiSessionFixture(homeDir, cwd, { userText: '这条消息不应该改标题' });
+  await new Promise((r) => setTimeout(r, 600));
+  assert.equal(srv.store.get(sid2).name, '手动名字');
+  assert.deepEqual(summarizeCalls, []);
+});
