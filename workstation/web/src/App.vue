@@ -6,7 +6,7 @@
         <div class="brand-text">
           <div class="brand-title">Workstation</div>
           <div class="brand-sub" :class="{ online: state.connected }">
-            {{ state.connected ? '● 已连接' : '○ 连接中…' }}
+            <span class="conn-dot"></span>{{ state.connected ? '已连接' : '连接中…' }}
           </div>
         </div>
       </div>
@@ -17,6 +17,7 @@
         </button>
         <button class="view-tab" :class="{ active: state.view === 'projects' }" @click="switchView('projects')">
           <Icon name="grid" :size="13" /><span>项目</span><span v-if="runningCount" class="tab-count">{{ runningCount }}</span>
+          <span v-if="totalChanges" class="tab-count amber" title="所有项目改动文件合计">{{ totalChanges }}</span>
         </button>
       </div>
 
@@ -42,7 +43,7 @@
                 <span class="dot" :class="{ on: s.alive }" :title="s.alive ? '终端运行中' : '未启动'"></span>
                 <div class="session-meta">
                   <div class="session-name" :title="s.name">{{ s.name }}</div>
-                  <div class="session-cwd" :title="s.cwd">{{ s.cwd }}</div>
+                  <div class="session-cwd" :title="s.cwd">{{ shortCwd(s.cwd) }}</div>
                 </div>
                 <button class="icon-btn" title="删除会话" @click.stop="removeSession(s)"><Icon name="close" :size="11" /></button>
               </div>
@@ -65,10 +66,15 @@
           <span class="dot" :class="statusDotClass(p)" :title="stateLabel(p)"></span>
           <div class="session-meta">
             <div class="session-name" :title="p.name">
-              {{ p.name }}<span class="kind-tag">{{ kindLabel(p.kind) }}</span><span v-if="changeCount(p) > 0" class="change-badge" :title="changeTitle(p)">{{ changeCount(p) }}</span>
+              <span class="name-text">{{ p.name }}</span>
+              <span v-if="changeCount(p) > 0" class="change-badge" :title="changeTitle(p)">{{ changeCount(p) }}</span>
             </div>
-            <div class="session-cwd" :title="p.command || p.rel">
-              <template v-if="p.nodeVersion">node {{ p.nodeVersion }} · </template>{{ canRun(p) ? projectSummary(p) : '需配置' }}<template v-if="p.port"> · :{{ p.port }}</template>
+            <div class="project-sub" :title="p.command || p.rel">
+              <span class="kind-tag">{{ kindLabel(p.kind) }}</span>
+              <span class="project-cmd">
+                <template v-if="p.nodeVersion">node {{ p.nodeVersion }} · </template>{{ canRun(p) ? projectSummary(p) : '需配置' }}
+              </span>
+              <span v-if="p.port" class="port-tag">:{{ p.port }}</span>
             </div>
           </div>
           <button
@@ -103,7 +109,7 @@
         </div>
         <div class="topbar-actions">
           <button
-            class="btn"
+            class="btn primary"
             :disabled="!state.connected"
             title="在当前终端里输入 pi 并回车"
             @click="launchPi(active.id)"
@@ -136,14 +142,14 @@
         </div>
         <div class="topbar-actions">
           <button
-            class="btn"
+            class="btn primary"
             :disabled="!canRun(activeProject) || activeProject.state === 'running'"
             @click="startProject(activeProject.id)"
           >
             <Icon name="play" :size="12" />启动
           </button>
           <button
-            class="btn"
+            class="btn danger"
             :disabled="activeProject.state !== 'running'"
             @click="stopProject(activeProject.id)"
           >
@@ -259,6 +265,7 @@ const activeProject = computed(
   () => state.projects.find((p) => p.id === state.activeProjectId) || null
 );
 const runningCount = computed(() => state.projects.filter((p) => p.state === 'running').length);
+const totalChanges = computed(() => state.projects.reduce((n, p) => n + changeCount(p), 0));
 
 function switchView(view) {
   setView(view);
@@ -310,6 +317,14 @@ function kindLabel(kind) {
   if (kind === 'frontend') return '前端';
   if (kind === 'backend') return '后端';
   return '其它';
+}
+
+/* 侧栏只显示路径末两段（完整路径在 title 里），避免一行全是 D:\Codes\… */
+function shortCwd(cwd) {
+  if (!cwd) return '';
+  const parts = String(cwd).replace(/[\\/]+$/, '').split(/[\\/]/);
+  if (parts.length <= 2) return cwd;
+  return `…\\${parts.slice(-2).join('\\')}`;
 }
 
 /* ---------- 项目改动文件（git status） ---------- */

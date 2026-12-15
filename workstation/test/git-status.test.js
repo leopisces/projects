@@ -29,6 +29,48 @@ function commitAll(dir, msg = 'init') {
   git(dir, ['commit', '-q', '-m', msg]);
 }
 
+/** 连上 /ws 并收集 project_changes 等推送；waitForMsg 从头扫已收到的消息 */
+function connectChangesWs(srv, token = 'tok') {
+  const ws = new WebSocket(`ws://127.0.0.1:${srv.port}/ws?token=${token}`);
+  const inbox = [];
+  const waiters = [];
+  ws.on('message', (raw) => {
+    let msg;
+    try {
+      msg = JSON.parse(raw.toString());
+    } catch {
+      return;
+    }
+    inbox.push(msg);
+    for (let i = waiters.length - 1; i >= 0; i--) {
+      const w = waiters[i];
+      if (inbox.find(w.pred)) {
+        clearTimeout(w.timer);
+        waiters.splice(i, 1);
+        w.resolve();
+      }
+    }
+  });
+  const waitForMsg = (pred, timeout, label) => {
+    if (inbox.find(pred)) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const w = { pred, resolve };
+      w.timer = setTimeout(() => reject(new Error(`timeout waiting for ${label}`)), timeout);
+      waiters.push(w);
+    });
+  };
+  const ready = new Promise((resolve, reject) => {
+    ws.once('open', resolve);
+    ws.once('error', reject);
+  });
+  const close = () => {
+    try {
+      ws.close();
+    } catch {}
+  };
+  return { ws, inbox, waitForMsg, ready, close };
+}
+
 test('parseGitStatus：解析 M/A/D/R/未跟踪/冲突 与中文路径', () => {
   const out = [
     ' M src/App.vue',
@@ -121,43 +163,10 @@ test('WS: project_changes 定时轮询标注改动文件', async (t) => {
     }
   });
 
-  const ws = new WebSocket(`ws://127.0.0.1:${srv.port}/ws?token=tok`);
-  const inbox = [];
-  const waiters = [];
-  ws.on('message', (raw) => {
-    let msg;
-    try {
-      msg = JSON.parse(raw.toString());
-    } catch {
-      return;
-    }
-    inbox.push(msg);
-    for (let i = waiters.length - 1; i >= 0; i--) {
-      const w = waiters[i];
-      if (inbox.find(w.pred)) {
-        clearTimeout(w.timer);
-        waiters.splice(i, 1);
-        w.resolve();
-      }
-    }
-  });
-  t.after(() => {
-    try {
-      ws.close();
-    } catch {}
-  });
-  const waitForMsg = (pred, timeout, label) => {
-    if (inbox.find(pred)) return Promise.resolve();
-    return new Promise((resolve, reject) => {
-      const w = { pred, resolve };
-      w.timer = setTimeout(() => reject(new Error(`timeout waiting for ${label}`)), timeout);
-      waiters.push(w);
-    });
-  };
-  await new Promise((resolve, reject) => {
-    ws.once('open', resolve);
-    ws.once('error', reject);
-  });
+  const client = connectChangesWs(srv);
+  t.after(() => client.close());
+  const { inbox, waitForMsg } = client;
+  await client.ready;
 
   // 初始：仓库干净
   await waitForMsg(
@@ -182,4 +191,81 @@ test('WS: project_changes 定时轮询标注改动文件', async (t) => {
     'changed files pushed'
   );
   assert.ok(inbox.length > 0);
+});
+
+test('WS: fs.watch 实时推送单个项目的改动（兜底轮询几乎不跑；不丢其它项目）', async (t) => {
+  if (process.platform !== 'win32' && process.platform !== 'darwin') {
+    t.skip('recursive fs.watch 仅 win32 / darwin 支持');
+    return;
+  }
+  const distDir = mkTmp('ws-dist-');
+  const dataDir = mkTmp('ws-data-');
+  const codesDir = mkTmp('ws-codes-');
+  const dummy = path.join(codesDir, 'dummy');
+  const other = path.join(codesDir, 'other');
+  initRepo(dummy);
+  fs.writeFileSync(path.join(dummy, 'a.txt'), 'v1\n');
+  commitAll(dummy);
+  initRepo(other);
+  fs.writeFileSync(path.join(other, 'b.txt'), 'v1\n');
+  commitAll(other);
+  fs.writeFileSync(path.join(other, 'already-dirty.txt'), 'x\n');
+
+  const srv = await startServer({
+    port: 0,
+    dataDir,
+    distDir,
+    token: 'tok',
+    codesDir,
+    projectRoots: [codesDir],
+    projectsConfig: {
+      extra: [
+        { dir: 'dummy', command: 'node x.js' },
+        { dir: 'other', command: 'node y.js' },
+      ],
+    },
+    changesPollMs: 600000, // 兜底轮询基本不参与，只能靠 fs.watch
+    changesWatchDebounceMs: 100,
+  });
+  t.after(async () => {
+    await srv.close();
+    for (const d of [distDir, dataDir, codesDir]) {
+      try {
+        fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 });
+      } catch {}
+    }
+  });
+
+  const client = connectChangesWs(srv);
+  t.after(() => client.close());
+  await client.ready;
+
+  // 初始：dummy 干净、other 有 1 个未跟踪文件
+  await client.waitForMsg(
+    (m) =>
+      m.type === 'project_changes' &&
+      m.changes?.dummy?.isRepo === true &&
+      m.changes.dummy.files.length === 0 &&
+      (m.changes?.other?.files || []).some((f) => f.path === 'already-dirty.txt'),
+    8000,
+    'initial changes'
+  );
+
+  // 给 dummy 新建文件 → 不靠轮询，fs.watch 在秒级内推送；同一条消息里 other 的改动不能丢
+  const t0 = Date.now();
+  fs.writeFileSync(path.join(dummy, 'live.txt'), 'live\n');
+  await client.waitForMsg(
+    (m) => {
+      if (m.type !== 'project_changes') return false;
+      const files = m.changes?.dummy?.files || [];
+      return (
+        files.some((f) => f.path === 'live.txt' && f.label === 'untracked') &&
+        (m.changes?.other?.files || []).some((f) => f.path === 'already-dirty.txt')
+      );
+    },
+    4000,
+    'watch pushed dummy change'
+  );
+  const elapsed = Date.now() - t0;
+  assert.ok(elapsed < 3000, `fs.watch 推送太慢：${elapsed}ms`);
 });

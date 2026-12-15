@@ -148,37 +148,141 @@ export async function startServer(options = {}) {
   /** @type {Map<string, Set<WebSocket>>} */
   const projectSubs = new Map();
 
-  // 项目改动（git status）定时轮询：id -> { isRepo, files: [{ path, code, label }] }
+  // 项目改动（git status）：fs.watch 实时触发 + 慢速兜底轮询
+  // projectChanges: id -> { isRepo, files: [{ path, code, label }] }
   const projectChanges = new Map();
-  const changesPollMs = options.changesPollMs ?? 5000;
-  let changesBusy = false;
-  async function refreshProjectChanges() {
-    if (changesBusy) return;
-    changesBusy = true;
+  const changesPollMs = options.changesPollMs ?? 10000;
+  const changesWatchDebounceMs = options.changesWatchDebounceMs ?? 300;
+  const CHANGES_FULL = '*';
+  /** 待刷新队列：CHANGES_FULL = 全量扫一遍，其余是项目 id */
+  const changesQueue = new Set();
+  let changesPromise = null;
+
+  /** 并发上限 map（一次扫十几个仓库时别把 git 进程堆满） */
+  async function mapLimit(items, limit, fn) {
+    const out = new Array(items.length);
+    let i = 0;
+    const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (i < items.length) {
+        const idx = i++;
+        out[idx] = await fn(items[idx]);
+      }
+    });
+    await Promise.all(workers);
+    return out;
+  }
+
+  async function runChangesRefresh() {
     try {
-      const items = projectManager.list();
-      let changed = false;
-      const next = new Map();
-      for (const p of items) {
-        const st = await gitStatusAsync(p.dir);
-        const val = st.isRepo ? { isRepo: true, files: st.files } : { isRepo: false, files: [] };
-        next.set(p.id, val);
-        const prev = projectChanges.get(p.id);
-        if (!prev || JSON.stringify(prev) !== JSON.stringify(val)) changed = true;
+      while (changesQueue.size) {
+        const full = changesQueue.has(CHANGES_FULL);
+        const ids = new Set([...changesQueue].filter((x) => x !== CHANGES_FULL));
+        changesQueue.clear();
+        const items = projectManager.list();
+        const targets = full ? items : items.filter((p) => ids.has(p.id));
+        if (!targets.length) continue;
+
+        const results = await mapLimit(targets, 4, async (p) => {
+          const st = await gitStatusAsync(p.dir);
+          return [p.id, st.isRepo ? { isRepo: true, files: st.files } : { isRepo: false, files: [] }];
+        });
+
+        let changed = false;
+        for (const [id, val] of results) {
+          const prev = projectChanges.get(id);
+          if (!prev || JSON.stringify(prev) !== JSON.stringify(val)) {
+            projectChanges.set(id, val);
+            changed = true;
+          }
+        }
+        if (full) {
+          const live = new Set(items.map((p) => p.id));
+          for (const id of [...projectChanges.keys()]) {
+            if (!live.has(id)) {
+              projectChanges.delete(id);
+              changed = true;
+            }
+          }
+        }
+        if (changed) broadcastAll({ type: 'project_changes', changes: Object.fromEntries(projectChanges) });
       }
-      for (const id of projectChanges.keys()) {
-        if (!next.has(id)) changed = true;
-      }
-      projectChanges.clear();
-      for (const [id, v] of next) projectChanges.set(id, v);
-      if (changed) broadcastAll({ type: 'project_changes', changes: Object.fromEntries(projectChanges) });
     } catch {} finally {
-      changesBusy = false;
+      changesPromise = null;
     }
   }
-  refreshProjectChanges();
+
+  /** 排队刷新项目改动（ids 不传 = 全量）；返回队列清空后才 resolve 的 promise */
+  function requestChangesRefresh(ids) {
+    if (Array.isArray(ids) && ids.length) {
+      if (!changesQueue.has(CHANGES_FULL)) {
+        for (const id of ids) changesQueue.add(id);
+      }
+    } else {
+      changesQueue.add(CHANGES_FULL);
+    }
+    if (!changesPromise) changesPromise = runChangesRefresh();
+    return changesPromise;
+  }
+
+  // 监听目录里这些子目录直接忽略：依赖/构建产物噪音大；.git 必须忽略，
+  // 因为 git status 自己会刷新 .git/index，监听了会「刷新→触发→再刷新」自激。
+  const WATCH_IGNORE = new Set([
+    '.git',
+    'node_modules',
+    'dist',
+    'release',
+    'bin',
+    'obj',
+    'data',
+    'build',
+    'target',
+    'coverage',
+    '.nuxt',
+    '.next',
+    '.cache',
+    '.vite',
+    '.venv',
+    'venv',
+    '__pycache__',
+    '.idea',
+    '.vs',
+  ]);
+
+  function isIgnoredRelPath(rel) {
+    if (!rel) return false;
+    return String(rel)
+      .split(/[\\/]/)
+      .some((seg) => WATCH_IGNORE.has(seg.toLowerCase()) || WATCH_IGNORE.has(seg));
+  }
+
+  /** @type {fs.FSWatcher[]} */
+  const changeWatchers = [];
+  const changeWatchTimers = new Map();
+
+  function watchProjectChanges(p) {
+    if (typeof fs.watch !== 'function') return;
+    try {
+      const w = fs.watch(p.dir, { recursive: true }, (_evt, filename) => {
+        if (filename && isIgnoredRelPath(filename)) return;
+        if (changeWatchTimers.has(p.id)) return;
+        const timer = setTimeout(() => {
+          changeWatchTimers.delete(p.id);
+          requestChangesRefresh([p.id]);
+        }, changesWatchDebounceMs);
+        timer.unref?.();
+        changeWatchTimers.set(p.id, timer);
+      });
+      w.on('error', () => {});
+      changeWatchers.push(w);
+    } catch {
+      // 平台不支持 recursive watch（如 Linux）→ 退化为只靠兜底轮询
+    }
+  }
+  for (const p of projectManager.list()) watchProjectChanges(p);
+
+  requestChangesRefresh();
   const changesTimer = setInterval(() => {
-    refreshProjectChanges();
+    requestChangesRefresh();
   }, changesPollMs);
   changesTimer.unref?.();
 
@@ -569,7 +673,7 @@ export async function startServer(options = {}) {
       }
 
       case 'project_changes_refresh': {
-        refreshProjectChanges().then(() => {
+        requestChangesRefresh(null).then(() => {
           send(ws, { type: 'project_changes', changes: Object.fromEntries(projectChanges) });
         });
         return;
@@ -783,6 +887,14 @@ export async function startServer(options = {}) {
 
   async function close() {
     clearInterval(changesTimer);
+    for (const t of changeWatchTimers.values()) clearTimeout(t);
+    changeWatchTimers.clear();
+    for (const w of changeWatchers) {
+      try {
+        w.close();
+      } catch {}
+    }
+    changeWatchers.length = 0;
     for (const w of titleWatchers.values()) clearInterval(w.timer);
     titleWatchers.clear();
     try {
