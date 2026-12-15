@@ -16,17 +16,109 @@ function projectRoot() {
   return path.resolve(__dirname, '..');
 }
 
+/** 代码根目录（默认 D:\Codes）：开发时为仓库上两级；打包后从 exe（含便携目录）往上找含 projects 或 fortwo-web 的目录 */
+function resolveCodesDir() {
+  if (process.env.WORKSTATION_CODES_DIR) return process.env.WORKSTATION_CODES_DIR;
+  const starts = [];
+  if (!app.isPackaged) starts.push(path.resolve(__dirname, '..', '..', '..'));
+  if (process.env.PORTABLE_EXECUTABLE_DIR) starts.push(process.env.PORTABLE_EXECUTABLE_DIR);
+  starts.push(path.dirname(process.execPath));
+  for (const start of starts) {
+    let cur = path.resolve(start);
+    for (let i = 0; i < 6; i++) {
+      try {
+        if (fs.existsSync(path.join(cur, 'projects')) || fs.existsSync(path.join(cur, 'fortoo-web'))) return cur;
+      } catch {}
+      const parent = path.dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
+    }
+  }
+  return 'D:\\Codes';
+}
+
+/** 自己这个仓库的目录（用于从项目列表里排除 workstation 自身） */
+function resolveSelfDir() {
+  if (!app.isPackaged) return path.resolve(__dirname, '..');
+  const cands = [];
+  if (process.env.PORTABLE_EXECUTABLE_DIR) cands.push(path.resolve(process.env.PORTABLE_EXECUTABLE_DIR, '..'));
+  cands.push(path.resolve(path.dirname(process.execPath), '..', '..'));
+  for (const c of cands) {
+    try {
+      if (JSON.parse(fs.readFileSync(path.join(c, 'package.json'), 'utf8')).name === 'workstation') return c;
+    } catch {}
+  }
+  return null;
+}
+
 function startBackend() {
+  const selfDir = resolveSelfDir();
+  const sharedEnv = {
+    WORKSTATION_CODES_DIR: resolveCodesDir(),
+    ...(selfDir ? { WORKSTATION_SELF_DIR: selfDir } : {}),
+  };
   if (app.isPackaged) {
-    // 打包后 resources 目录不可写，会话列表放到用户数据目录：%APPDATA%\Workstation\data
+    // 打包后 resources 目录不可写，会话列表/项目覆盖配置放到用户数据目录：%APPDATA%\Workstation\
+    const userData = app.getPath('userData');
+    const configFile = path.join(userData, 'projects.config.json');
+    try {
+      const seedFile = path.join(process.resourcesPath, 'projects.config.json');
+      let seed = { exclude: [], overrides: {}, extra: [] };
+      try {
+        if (fs.existsSync(seedFile)) seed = JSON.parse(fs.readFileSync(seedFile, 'utf8'));
+      } catch {}
+
+      let cur = null;
+      try {
+        cur = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+      } catch {}
+
+      let changed = false;
+      if (!cur || typeof cur !== 'object') {
+        cur = { ...seed };
+        changed = true;
+      } else {
+        const empty =
+          (!cur.exclude || !cur.exclude.length) &&
+          (!cur.overrides || !Object.keys(cur.overrides).length) &&
+          (!cur.extra || !cur.extra.length);
+        if (empty) {
+          cur = { ...seed };
+          changed = true;
+        } else {
+          let patched = false;
+          // 旧版本生成的配置没有 defaultNodeVersion → 补上默认 Node 版本（其余用户改动保留）
+          if (!('defaultNodeVersion' in cur) && seed.defaultNodeVersion) {
+            cur = { defaultNodeVersion: seed.defaultNodeVersion, ...cur };
+            patched = true;
+          }
+          // 随包默认的 overrides：用户没改过该项目的就补进来（已有的 key 不动）
+          if (seed.overrides && typeof seed.overrides === 'object') {
+            if (!cur.overrides || typeof cur.overrides !== 'object') cur.overrides = {};
+            for (const [key, val] of Object.entries(seed.overrides)) {
+              if (!(key in cur.overrides)) {
+                cur.overrides[key] = val;
+                patched = true;
+              }
+            }
+          }
+          if (patched) changed = true;
+        }
+      }
+      if (changed) {
+        fs.mkdirSync(userData, { recursive: true });
+        fs.writeFileSync(configFile, JSON.stringify(cur, null, 2), 'utf8');
+      }
+    } catch {}
     return spawnServer({
       mode: 'packaged',
       resourcesPath: process.resourcesPath,
       execPath: process.execPath,
-      dataDir: path.join(app.getPath('userData'), 'data'),
+      dataDir: path.join(userData, 'data'),
+      env: { ...sharedEnv, WORKSTATION_PROJECTS_CONFIG: configFile },
     });
   }
-  return spawnServer({ mode: 'dev', projectRoot: projectRoot() });
+  return spawnServer({ mode: 'dev', projectRoot: projectRoot(), env: sharedEnv });
 }
 
 function writeSmokeResult(text) {

@@ -9,10 +9,15 @@ export const state = reactive({
   openIds: [],
   piDirs: [],
   piDirsLoading: false,
+  view: 'sessions',
+  projects: [],
+  activeProjectId: null,
 });
 
 /** id -> { term, fit, doFit, attached } */
 const panes = new Map();
+/** id -> { term, doFit, reset } */
+const projectPanes = new Map();
 let socket = null;
 let reconnectTimer = null;
 let reconnectAttempts = 0;
@@ -54,8 +59,10 @@ function connect() {
     state.connected = true;
     if (state.message && state.message.startsWith('连接已断开')) state.message = '';
     send({ type: 'list' });
+    send({ type: 'projects_list' });
     for (const pane of panes.values()) pane.attached = false;
     for (const id of state.openIds) attach(id);
+    for (const id of projectPanes.keys()) send({ type: 'project_logs', id });
   };
 
   ws.onmessage = (ev) => {
@@ -152,6 +159,18 @@ function handleMessage(msg) {
     }
     case 'error': {
       showMessage(msg.message || '未知错误');
+      break;
+    }
+    case 'projects': {
+      state.projects = Array.isArray(msg.projects) ? msg.projects : [];
+      break;
+    }
+    case 'project_output': {
+      const pane = projectPanes.get(msg.id);
+      if (pane) {
+        if (msg.reset) pane.reset();
+        if (msg.data) pane.term.write(msg.data);
+      }
       break;
     }
     default:
@@ -313,4 +332,47 @@ export function rememberDir(cwd) {
   try {
     localStorage.setItem(RECENT_KEY, JSON.stringify([cwd, ...rest].slice(0, 12)));
   } catch {}
+}
+
+/* ---------- 项目管理 ---------- */
+
+export function setView(view) {
+  state.view = view === 'projects' ? 'projects' : 'sessions';
+  if (state.view === 'projects') send({ type: 'projects_list' });
+}
+
+export function refreshProjects() {
+  send({ type: 'projects_list' });
+}
+
+export function selectProject(id) {
+  state.view = 'projects';
+  state.activeProjectId = id;
+}
+
+export function startProject(id) {
+  send({ type: 'project_start', id });
+}
+
+export function stopProject(id) {
+  send({ type: 'project_stop', id });
+}
+
+export function restartProject(id) {
+  send({ type: 'project_restart', id });
+}
+
+export function openProjectUrl(project) {
+  if (!project || !project.port) return;
+  window.open(`http://localhost:${project.port}`, '_blank');
+}
+
+export function registerProjectPane(id, pane) {
+  projectPanes.set(id, pane);
+  send({ type: 'project_logs', id });
+}
+
+export function unregisterProjectPane(id) {
+  projectPanes.delete(id);
+  send({ type: 'project_unlogs', id });
 }

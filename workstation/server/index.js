@@ -15,11 +15,13 @@ import {
   readSessionName,
 } from './pi-sessions.js';
 import { summarizeTitle, cleanTitle } from './pi-title.js';
+import { createProjectManager, resolveNodeBinDir } from './projects.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const ROOT = path.resolve(path.dirname(__filename), '..');
 const DEFAULT_DIST_DIR = path.join(ROOT, 'web', 'dist');
 const DEFAULT_DATA_DIR = path.join(ROOT, 'data');
+const DEFAULT_CODES_DIR = process.env.WORKSTATION_CODES_DIR || path.resolve(ROOT, '..', '..');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -130,6 +132,28 @@ export async function startServer(options = {}) {
 
   const store = new SessionStore(path.join(dataDir, 'sessions.json'));
 
+  // 项目运行管理（D:\Codes 与 D:\Codes\projects 下的项目自动发现）
+  const projectManager = createProjectManager({
+    baseDir: options.codesDir ?? DEFAULT_CODES_DIR,
+    roots: options.projectRoots,
+    config: options.projectsConfig,
+    configFile:
+      options.projectsConfigFile ??
+      process.env.WORKSTATION_PROJECTS_CONFIG ??
+      path.join(ROOT, 'projects.config.json'),
+    selfDir: options.selfDir ?? process.env.WORKSTATION_SELF_DIR ?? ROOT,
+  });
+  /** @type {Map<string, Set<WebSocket>>} */
+  const projectSubs = new Map();
+
+  // 会话（终端/pi）固定用默认 Node 版本（如 24.14.1），不受 fortoo-web 的 Node 14 或全局 nvm use 影响
+  const defaultNodeVersion = projectManager.defaultNodeVersion;
+  const defaultNodeBinDir = defaultNodeVersion ? resolveNodeBinDir(defaultNodeVersion, options.nvmHome) : null;
+  const nodeEnvNotice =
+    defaultNodeVersion && !defaultNodeBinDir
+      ? `环境检查：未找到 Node ${defaultNodeVersion}（nvm install ${defaultNodeVersion}），pi 可能无法启动`
+      : null;
+
   /** @type {Map<string, PtySession>} */
   const ptys = new Map();
   /** 会话主题观察器：id -> { startedAt, busy, timer } */
@@ -171,6 +195,26 @@ export async function startServer(options = {}) {
     if (!session) return;
     broadcastAll({ type: 'session', session: sessionInfo(session) });
   }
+
+  projectManager.onEvent((ev) => {
+    if (ev.type === 'state') {
+      broadcastAll({ type: 'projects', projects: projectManager.list() });
+      return;
+    }
+    if (ev.type === 'output') {
+      const set = projectSubs.get(ev.id);
+      if (!set || !set.size) return;
+      const text = JSON.stringify({
+        type: 'project_output',
+        id: ev.id,
+        data: ev.data,
+        ...(ev.reset ? { reset: true } : {}),
+      });
+      for (const ws of set) {
+        if (ws.readyState === WebSocket.OPEN) ws.send(text);
+      }
+    }
+  });
 
   /* ---------- pi 会话主题自动总结 ---------- */
 
@@ -260,13 +304,14 @@ export async function startServer(options = {}) {
     const sh = defaultShell(session.launch, piLaunchCommand);
     let p;
     try {
-      p = new PtySession({ id: session.id, cwd, cols, rows, shell: sh.file, args: sh.args });
+      p = new PtySession({ id: session.id, cwd, cols, rows, shell: sh.file, args: sh.args, nodeBinDir: defaultNodeBinDir });
     } catch (err) {
       const home = os.homedir();
       if (cwd === home) throw err;
       notice = `在 ${cwd} 启动失败（${err.message}），已在 ${home} 打开`;
-      p = new PtySession({ id: session.id, cwd: home, cols, rows, shell: sh.file, args: sh.args });
+      p = new PtySession({ id: session.id, cwd: home, cols, rows, shell: sh.file, args: sh.args, nodeBinDir: defaultNodeBinDir });
     }
+    if (!notice && session.launch === 'pi' && nodeEnvNotice) notice = nodeEnvNotice;
     p.notice = notice;
     p.onData((data) => broadcastSession(session.id, { type: 'output', id: session.id, data }));
     p.onExit((exitCode) => {
@@ -450,6 +495,56 @@ export async function startServer(options = {}) {
         return;
       }
 
+      case 'projects_list': {
+        send(ws, { type: 'projects', projects: projectManager.list() });
+        return;
+      }
+
+      case 'project_logs': {
+        const id = typeof msg.id === 'string' ? msg.id : '';
+        let set = projectSubs.get(id);
+        if (!set) {
+          set = new Set();
+          projectSubs.set(id, set);
+        }
+        set.add(ws);
+        ws.projectIds.add(id);
+        send(ws, { type: 'project_output', id, data: projectManager.getLogs(id), reset: true });
+        send(ws, { type: 'projects', projects: projectManager.list() });
+        return;
+      }
+
+      case 'project_unlogs': {
+        const set = projectSubs.get(msg.id);
+        if (set) {
+          set.delete(ws);
+          if (!set.size) projectSubs.delete(msg.id);
+        }
+        ws.projectIds.delete(msg.id);
+        return;
+      }
+
+      case 'project_start': {
+        projectManager.start(msg.id).catch((err) => {
+          send(ws, { type: 'error', message: String((err && err.message) || err) });
+          send(ws, { type: 'projects', projects: projectManager.list() });
+        });
+        return;
+      }
+
+      case 'project_stop': {
+        projectManager.stop(msg.id).catch(() => {});
+        return;
+      }
+
+      case 'project_restart': {
+        projectManager.restart(msg.id).catch((err) => {
+          send(ws, { type: 'error', message: String((err && err.message) || err) });
+          send(ws, { type: 'projects', projects: projectManager.list() });
+        });
+        return;
+      }
+
       case 'detach': {
         const set = subs.get(msg.id);
         if (set) {
@@ -467,6 +562,7 @@ export async function startServer(options = {}) {
 
   wss.on('connection', (ws) => {
     ws.sessionIds = new Set();
+    ws.projectIds = new Set();
     send(ws, { type: 'list', sessions: store.list().map(sessionInfo) });
     ws.on('message', (raw) => {
       let msg;
@@ -490,6 +586,14 @@ export async function startServer(options = {}) {
         }
       }
       ws.sessionIds.clear();
+      for (const id of ws.projectIds) {
+        const set = projectSubs.get(id);
+        if (set) {
+          set.delete(ws);
+          if (!set.size) projectSubs.delete(id);
+        }
+      }
+      ws.projectIds.clear();
     });
     ws.on('error', () => {});
   });
@@ -605,6 +709,10 @@ export async function startServer(options = {}) {
   async function close() {
     for (const w of titleWatchers.values()) clearInterval(w.timer);
     titleWatchers.clear();
+    try {
+      projectManager.stopAll();
+    } catch {}
+    projectSubs.clear();
     for (const p of ptys.values()) {
       p.suppressExit = true;
       p.kill();

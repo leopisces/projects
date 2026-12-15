@@ -37,6 +37,17 @@ npm run serve            # 只起服务（node server/index.js，默认 127.0.0.
 
 ## 功能
 
+- **项目管理（侧栏「项目」页签）**：自动扫描 `D:\Codes\*` 和 `D:\Codes\projects\*`，不写死项目名，按通用规则推断启动方式与端口：
+  - Node：`package.json` 的 `scripts.dev`（否则 `start`）→ `npm run dev` / `pnpm run dev` / `yarn run dev`（看 lockfile）；端口取命令行 `--port N`、`vite.config` 的 `port:`，nuxt 默认 3000
+  - .NET：找 `*.csproj`（优先 `*.Api` / Web SDK，跳过 legacy net4x 与 migration/tools 类子目录）→ `dotnet run --project <相对路径>`；端口优先 `appsettings.Development.json` 的顶层 `Port`，再 `launchSettings.json` 的 applicationUrl，再 Kestrel Endpoints
+  - 启动/停止脚本：识别 `scripts/start-all.bat`（或 `scripts/start.bat`、根目录 `start*.bat`、`scripts/start-*.bat|cmd` 任意）→ 命令直接跑该脚本；同名 `stop-*.bat`（如 `scripts\stop-all.bat`）作为停止脚本（停止时先跑 `stop-all.bat /q`，再 taskkill 兑底）。这类脚本用 `start` 拉起独立窗口/进程后自己退出 → 仍算运行中（detached），点 ■ 停止时跑 stop 脚本并置为已停止；启动输出里的 `:8090` 这类无主机名端口也会被嗅探。
+  - **多命令计划**（`overrides.<id>.commands`）：不跑任何 bat，直接由我们逐条用 cmd 启进程：`{ name, command, cwd?, env?, once?, whenMissing? }`——`once` 为构建步骤（阻塞等退出，非 0 中止后续），`whenMissing` 为安装步骤（目录已存在则跳过），其余为常驻服务（日志按 `[name]` 前缀汇总、停止时逐个 taskkill /T）。`FortooSIS-EE` 默认用这个模式：`go build console/conversation` → `bin\console.exe` / `bin\conversation.exe` → `ui\console`、`ui\pmc` 的 `pnpm install(按需)` + `pnpm dev`，环境变量 `GOFLAGS/GOPROXY/SIS_EE_INITIAL_ROUTE`，端口 5173；不再弹任何黑窗口。`fortoosis-ee-pro` 用单命令 override：`python run.py --env dev`、端口 4568（不跑它的 start-ee.bat）；`haituo-saas-new`（老版 .NET WebForms）用 IIS Express 直接跑已编译的 `MonitorManager\bin`：`"%ProgramFiles(x86)%\IIS Express\iisexpress.exe" /path:"%CD%\MonitorManager" /port:3627`、端口 3627；`huni`（uni-app vue3 / HBuilderX 根布局）靠 `node_modules\.bin\uni.cmd` 启动（env `UNI_PLATFORM=h5`、`UNI_INPUT_DIR=.`，端口 **9890** 来自它 `manifest.json` 的 `h5.devServer.port`）；必须用 `uni` CLI 且 huni 的 `package.json` 里要直接列出 `@dcloudio/uni-h5` 等依赖（uni 按 package.json 依赖表加载平台插件，不写就空白页）；`huni/vite.config.js` 里加了 `uniPreScanPlugin`（vite 依赖预扫描 esbuild 不经过 uni:pre 插件，没它 main.js 的 `#ifdef VUE3` 条件编译不生效会报 App 重复声明）；sass 钉在 1.77.8（新版 `@import` 弃用警告刷屏）
+  - 其它标记（go.mod / docker-compose / python）无启动脚本时只列出，标「需配置」
+  - 每个项目显示：状态圆点（灰=停止、黄=启动中、绿=运行中、红=已退出）、类型标签、命令+端口；右侧 ▶ / ■ 按钮直接启停；选中后主区是只读 xterm 日志（ANSI 颜色、256K 环形缓冲）与顶栅的启动/停止/重启/打开地址
+  - 启动：`child_process.spawn` 在项目目录执行命令（Windows 用 `cmd /d /s /c "…"` + `windowsVerbatimArguments`）；停止：`taskkill /pid <pid> /T /F` 杀进程树；端口不固定时从输出里嗅探 `http://localhost:NNNN`；关闭 Workstation 时自动杀光所有由它启动的进程
+  - **启动前环境预检**：每次点启动先检查——Node 版本目录存在（`nodeVersion` 或默认 `defaultNodeVersion`）、命令首词可执行（`where npm/dotnet/…`，带 shell 元字符的自定义命令跳过）、端口空闲（刚停的进程会重试等端口释放）；通过的检查以 `[preflight]` 青字写进项目日志，失败则红字写日志 + 弹提示，**不拉起进程**。
+  - **per-project Node 版本 + 默认 Node 固定**：`projects.config.json` 顶层 `defaultNodeVersion`（仓库默认 `24.14.1`）作为所有项目与会话（终端/pi）的默认 Node；单个项目可写 `nodeVersion` 覆盖（`fortoo-web` 默认配了 `14.16.1`）。实现方式是**只给对应子进程的 PATH 前置该版本的 nvm 目录**（`NVM_HOME\installs\v<ver>` 或 `v<ver>`），**从不调 `nvm use`**；因此即使全局 node 被切到 14，pi 会话和其他项目仍固定跑 24.14.1（会话 env 在 `PtySession` 里也前置了默认 Node 目录）。
+  - **可选极简配置** `projects.config.json`（默认空壳，不配也能用）：`defaultNodeVersion`、`exclude` 隐藏目录、`overrides.<相对路径>` 覆盖 `command / port / env / nodeVersion / name / kind`、`extra[]` 手工补一条；打包版在 `%APPDATA%\Workstation\projects.config.json`（首次启动从随包默认配置拷贝）
 - **一键新建会话（直接起 pi）**：点侧栏「＋ 新建会话」不弹表单，直接用上次目录（无记录则 `D:\Codes`）建会话，终端里直接跑 `pi`；原弹窗收为次级入口「选目录 / 自定义…」（里面可勾选是否创建后启动 pi，记住上次选择）。
 - **主题自动总结**：pi 会话先叫「新会话」；服务端每 2s 盯该目录的 `~/.pi/agent/sessions/<cwd>/`，读到第一条用户消息后调一次性 `pi --no-session --no-extensions --no-tools -p`（prompt 走 stdin，复用本机 pi 默认模型/凭据，不产生新 pi 会话文件）生成 ≤12 字标题并写回侧栏；若你在 pi 里用 `/name` 命名过则优先用你的；手动重命名后不再自动改；总结失败/超时（30s）回退为消息前 20 字。
 - **会话 = 一个 cmd**：每个会话独立 `cmd.exe`（`chcp 65001` UTF-8）；切换 / 重命名 / 删除 / 重启终端；会话定义持久化（`launch:'pi'` 的会话重启/下次打开仍直接起 pi）。
@@ -60,13 +71,17 @@ workstation/
 │   ├── pty.js         # node-pty 封装（ConPTY、环形缓冲、kill 进程树兜底；launch=pi 时直接起 pi）
 │   ├── sessions.js    # sessions.json 读写（原子写、损坏自愈；可选字段 launch / autoTitle）
 │   ├── pi-sessions.js # pi 会话目录定位、读首条用户消息 / session_info.name
-│   └── pi-title.js    # 调一次 pi 生成标题（pi --no-session … -p，prompt 走 stdin）
+│   ├── pi-title.js    # 调一次 pi 生成标题（pi --no-session … -p，prompt 走 stdin）
+│   └── projects.js    # 项目自动发现 + 进程管理（启动/停止/重启/日志/端口探测）
 ├── web/
 │   ├── vite.config.js / index.html
 │   └── src/
-│       ├── client.js               # 前端状态 + WS 重连 + 会话/终端调度
-│       ├── App.vue                 # 侧栏分组会话列表 + 顶栏 + 终端区
+│       ├── client.js               # 前端状态 + WS 重连 + 会话/终端/项目调度
+│       ├── App.vue                 # 侧栏（会话/项目页签）+ 顶栏 + 终端/项目日志区
 │       ├── TerminalPane.vue        # 单个会话的 xterm 实例
+│       ├── ProjectPane.vue         # 项目只读日志的 xterm 实例
+│       ├── Icon.vue                # 内联 SVG 图标集
+│       ├── xterm-theme.js          # xterm 共用深色主题
 │       ├── NewSessionDialog.vue    # 新建会话（最近目录 + pi 历史目录）
 │       ├── drop.js                 # 拖入路径格式化（含空格加引号）
 │       ├── terminal-replies.js     # 过滤 xterm 自动回复的 OSC 颜色查询
@@ -80,9 +95,9 @@ workstation/
 
 ## WS 协议（JSON）
 
-客户端 → 服务端：`list`、`create{reqId,name,cwd,autostart?,autoTitle?}`、`attach{id,cols,rows}`、`input{id,data}`、`resize{id,cols,rows}`、`rename{id,name}`、`launch_pi{id,autoTitle?}`、`restart{id}`、`delete{id}`、`detach{id}`
+客户端 → 服务端：`list`、`create{reqId,name,cwd,autostart?,autoTitle?}`、`attach{id,cols,rows}`、`input{id,data}`、`resize{id,cols,rows}`、`rename{id,name}`、`launch_pi{id,autoTitle?}`、`restart{id}`、`delete{id}`、`detach{id}`、`projects_list`、`project_logs{id}`、`project_unlogs{id}`、`project_start{id}`、`project_stop{id}`、`project_restart{id}`
 
-服务端 → 客户端：`list`、`created`、`session`（单条更新）、`deleted`、`output{id,data,reset?}`、`reset`、`notice`、`exit`、`error`
+服务端 → 客户端：`list`、`created`、`session`（单条更新）、`deleted`、`output{id,data,reset?}`、`reset`、`notice`、`exit`、`error`、`projects`（项目列表含状态）、`project_output{id,data,reset?}`
 
 ## 已知边界
 

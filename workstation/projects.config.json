@@ -1,0 +1,77 @@
+{
+  "defaultNodeVersion": "24.14.1",
+  "exclude": [],
+  "overrides": {
+    "fortoo-web": {
+      "nodeVersion": "14.16.1"
+    },
+    "FortooSIS-EE": {
+      "port": 5173,
+      "env": {
+        "GOFLAGS": "-mod=mod",
+        "GOPROXY": "https://goproxy.cn,direct",
+        "SIS_EE_INITIAL_ROUTE": "stable"
+      },
+      "commands": [
+        {
+          "name": "build-console",
+          "command": "go build -o bin\\console.exe .\\cmd\\console",
+          "once": true
+        },
+        {
+          "name": "backend",
+          "command": "bin\\console.exe"
+        },
+        {
+          "name": "build-conversation",
+          "command": "go build -o bin\\conversation.exe .\\cmd\\conversation",
+          "once": true
+        },
+        {
+          "name": "conversation",
+          "command": "bin\\conversation.exe"
+        },
+        {
+          "name": "install-console",
+          "command": "pnpm install",
+          "cwd": "ui\\console",
+          "whenMissing": "node_modules"
+        },
+        {
+          "name": "ui-console",
+          "command": "pnpm dev",
+          "cwd": "ui\\console"
+        },
+        {
+          "name": "install-pmc",
+          "command": "pnpm install",
+          "cwd": "ui\\pmc",
+          "whenMissing": "node_modules"
+        },
+        {
+          "name": "ui-pmc",
+          "command": "pnpm dev",
+          "cwd": "ui\\pmc"
+        }
+      ]
+    },
+    "fortoosis-ee-pro": {
+      "port": 4568,
+      "command": "python run.py --env dev"
+    },
+    "haituo-saas-new": {
+      "port": 3627,
+      "command": "\"%ProgramFiles(x86)%\\IIS Express\\iisexpress.exe\" /path:\"%CD%\\MonitorManager\" /port:3627"
+    },
+    "huni": {
+      "kind": "frontend",
+      "port": 9890,
+      "env": {
+        "UNI_PLATFORM": "h5",
+        "UNI_INPUT_DIR": "."
+      },
+      "command": "node_modules\\.bin\\uni.cmd"
+    }
+  },
+  "extra": []
+}

@@ -2,7 +2,7 @@
   <div class="app">
     <aside class="sidebar">
       <div class="brand">
-        <div class="brand-logo">▚</div>
+        <div class="brand-logo"><Icon name="terminal" :size="18" /></div>
         <div class="brand-text">
           <div class="brand-title">Workstation</div>
           <div class="brand-sub" :class="{ online: state.connected }">
@@ -11,35 +11,77 @@
         </div>
       </div>
 
-      <button class="new-btn" @click="onQuickCreate">＋ 新建会话</button>
-      <button class="link-btn" @click="showNew = true">选目录 / 自定义…</button>
+      <div class="view-tabs">
+        <button class="view-tab" :class="{ active: state.view === 'sessions' }" @click="switchView('sessions')">
+          <Icon name="chat" :size="13" /><span>会话</span>
+        </button>
+        <button class="view-tab" :class="{ active: state.view === 'projects' }" @click="switchView('projects')">
+          <Icon name="grid" :size="13" /><span>项目</span><span v-if="runningCount" class="tab-count">{{ runningCount }}</span>
+        </button>
+      </div>
 
-      <div class="session-list">
-        <div v-for="g in groups" :key="g.key" class="session-group">
-          <button class="group-title" :title="g.key" @click="toggleGroup(g.key)">
-            <span class="group-arrow" :class="{ collapsed: isCollapsed(g.key) }">▾</span>
-            <span class="group-label">{{ g.label }}</span>
-            <span class="group-count">{{ g.sessions.length }}</span>
-          </button>
-          <template v-if="!isCollapsed(g.key)">
-            <div
-              v-for="s in g.sessions"
-              :key="s.id"
-              class="session-item"
-              :class="{ active: s.id === state.activeId }"
-              @click="selectSession(s.id)"
-            >
-              <span class="dot" :class="{ on: s.alive }" :title="s.alive ? '终端运行中' : '未启动'"></span>
-              <div class="session-meta">
-                <div class="session-name" :title="s.name">{{ s.name }}</div>
-                <div class="session-cwd" :title="s.cwd">{{ s.cwd }}</div>
+      <template v-if="state.view === 'sessions'">
+        <button class="new-btn" @click="onQuickCreate"><Icon name="plus" :size="14" />新建会话</button>
+        <button class="link-btn" @click="showNew = true"><Icon name="folder" :size="13" />选目录 / 自定义…</button>
+
+        <div class="session-list">
+          <div v-for="g in groups" :key="g.key" class="session-group">
+            <button class="group-title" :title="g.key" @click="toggleGroup(g.key)">
+              <Icon name="chevron" :size="12" class="group-arrow" :class="{ collapsed: isCollapsed(g.key) }" />
+              <span class="group-label">{{ g.label }}</span>
+              <span class="group-count">{{ g.sessions.length }}</span>
+            </button>
+            <template v-if="!isCollapsed(g.key)">
+              <div
+                v-for="s in g.sessions"
+                :key="s.id"
+                class="session-item"
+                :class="{ active: s.id === state.activeId }"
+                @click="selectSession(s.id)"
+              >
+                <span class="dot" :class="{ on: s.alive }" :title="s.alive ? '终端运行中' : '未启动'"></span>
+                <div class="session-meta">
+                  <div class="session-name" :title="s.name">{{ s.name }}</div>
+                  <div class="session-cwd" :title="s.cwd">{{ s.cwd }}</div>
+                </div>
+                <button class="icon-btn" title="删除会话" @click.stop="removeSession(s)"><Icon name="close" :size="11" /></button>
               </div>
-              <button class="icon-btn" title="删除会话" @click.stop="removeSession(s)">✕</button>
-            </div>
-          </template>
+            </template>
+          </div>
+          <div v-if="!state.sessions.length" class="empty-list">
+            还没有会话<br />点上面「新建会话」起一个 cmd
+          </div>
         </div>
-        <div v-if="!state.sessions.length" class="empty-list">
-          还没有会话<br />点上面「新建会话」起一个 cmd
+      </template>
+
+      <div v-else class="session-list project-list">
+        <div
+          v-for="p in state.projects"
+          :key="p.id"
+          class="session-item project-item"
+          :class="{ active: p.id === state.activeProjectId }"
+          @click="selectProject(p.id)"
+        >
+          <span class="dot" :class="statusDotClass(p)" :title="stateLabel(p)"></span>
+          <div class="session-meta">
+            <div class="session-name" :title="p.name">
+              {{ p.name }}<span class="kind-tag">{{ kindLabel(p.kind) }}</span>
+            </div>
+            <div class="session-cwd" :title="p.command || p.rel">
+              <template v-if="p.nodeVersion">node {{ p.nodeVersion }} · </template>{{ canRun(p) ? projectSummary(p) : '需配置' }}<template v-if="p.port"> · :{{ p.port }}</template>
+            </div>
+          </div>
+          <button
+            class="proj-toggle"
+            :disabled="!canRun(p)"
+            :title="p.state === 'running' ? '停止' : '启动'"
+            @click.stop="toggleProject(p)"
+          >
+            <Icon :name="p.state === 'running' ? 'stop' : 'play'" :size="11" />
+          </button>
+        </div>
+        <div v-if="!state.projects.length" class="empty-list">
+          没有发现可管理的项目<br />（自动扫描 D:\Codes 与 D:\Codes\projects）
         </div>
       </div>
 
@@ -54,7 +96,7 @@
       @dragleave.prevent.stop="onDragLeave"
       @drop.prevent.stop="onDrop"
     >
-      <header v-if="active" class="topbar">
+      <header v-if="state.view === 'sessions' && active" class="topbar">
         <div class="topbar-info">
           <div class="topbar-name" :title="active.name">{{ active.name }}</div>
           <div class="topbar-cwd" :title="active.cwd">{{ active.cwd }}</div>
@@ -66,7 +108,7 @@
             title="在当前终端里输入 pi 并回车"
             @click="launchPi(active.id)"
           >
-            启动 pi
+            <Icon name="spark" :size="13" />启动 pi
           </button>
           <button
             class="btn"
@@ -74,27 +116,77 @@
             title="结束当前 cmd，用同一目录重新起一个"
             @click="restartSession(active.id)"
           >
-            重启终端
+            <Icon name="restart" :size="13" />重启终端
           </button>
-          <button class="btn" @click="renameTarget = active">重命名</button>
-          <button class="btn danger" @click="removeSession(active)">删除</button>
+          <button class="btn" @click="renameTarget = active"><Icon name="edit" :size="13" />重命名</button>
+          <button class="btn danger" @click="removeSession(active)"><Icon name="trash" :size="13" />删除</button>
         </div>
       </header>
 
-      <div class="terminals">
+      <header v-if="state.view === 'projects' && activeProject" class="topbar">
+        <div class="topbar-info">
+          <div class="topbar-name" :title="activeProject.name">
+            {{ activeProject.name }}
+            <span class="proj-state" :class="stateClass(activeProject)">{{ stateLabel(activeProject) }}</span>
+          </div>
+          <div class="topbar-cwd" :title="activeProject.command || activeProject.dir">
+            <template v-if="activeProject.nodeVersion">node {{ activeProject.nodeVersion }} · </template>{{ canRun(activeProject) ? projectSummary(activeProject) : '未识别启动命令：在 projects.config.json 的 overrides 里配 command / commands / port' }}
+            <template v-if="activeProject.port"> · 端口 {{ activeProject.port }}</template>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <button
+            class="btn"
+            :disabled="!canRun(activeProject) || activeProject.state === 'running'"
+            @click="startProject(activeProject.id)"
+          >
+            <Icon name="play" :size="12" />启动
+          </button>
+          <button
+            class="btn"
+            :disabled="activeProject.state !== 'running'"
+            @click="stopProject(activeProject.id)"
+          >
+            <Icon name="stop" :size="12" />停止
+          </button>
+          <button class="btn" :disabled="!canRun(activeProject)" @click="restartProject(activeProject.id)">
+            <Icon name="restart" :size="13" />重启
+          </button>
+          <button class="btn" :disabled="!activeProject.port" @click="openProjectUrl(activeProject)">
+            <Icon name="external" :size="13" />打开地址
+          </button>
+        </div>
+      </header>
+
+      <div v-show="state.view === 'sessions'" class="terminals">
         <div v-if="!active" class="empty-main">
+          <div class="empty-badge"><Icon name="terminal" :size="30" /></div>
           <div class="empty-title">Workstation</div>
           <div class="empty-sub">点「新建会话」直接起一个 pi，主题会自动总结</div>
-          <button class="new-btn big" @click="onQuickCreate">＋ 新建会话</button>
-          <button class="link-btn" @click="showNew = true">选目录 / 自定义…</button>
+          <button class="new-btn big" @click="onQuickCreate"><Icon name="plus" :size="15" />新建会话</button>
+          <button class="link-btn" @click="showNew = true"><Icon name="folder" :size="13" />选目录 / 自定义…</button>
         </div>
         <TerminalPane
           v-for="id in state.openIds"
           v-show="id === state.activeId"
           :key="id"
           :session-id="id"
-          :active="id === state.activeId"
+          :active="id === state.activeId && state.view === 'sessions'"
         />
+      </div>
+
+      <div v-show="state.view === 'projects'" class="projects-view">
+        <ProjectPane
+          v-if="activeProject"
+          :key="activeProject.id"
+          :project-id="activeProject.id"
+          :active="state.view === 'projects'"
+        />
+        <div v-else class="empty-main">
+          <div class="empty-badge"><Icon name="grid" :size="28" /></div>
+          <div class="empty-title">项目</div>
+          <div class="empty-sub">从左侧选择项目查看日志，点 ▶ 启动 / ■ 停止</div>
+        </div>
       </div>
 
       <div v-if="state.message" class="toast">{{ state.message }}</div>
@@ -108,6 +200,8 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import TerminalPane from './TerminalPane.vue';
+import ProjectPane from './ProjectPane.vue';
+import Icon from './Icon.vue';
 import NewSessionDialog from './NewSessionDialog.vue';
 import RenameDialog from './RenameDialog.vue';
 import {
@@ -120,6 +214,13 @@ import {
   quickCreateSession,
   showMessage,
   sendInput,
+  setView,
+  selectProject,
+  startProject,
+  stopProject,
+  restartProject,
+  openProjectUrl,
+  refreshProjects,
 } from './client.js';
 import { formatDroppedPaths } from './drop.js';
 
@@ -127,6 +228,64 @@ const showNew = ref(false);
 const renameTarget = ref(null);
 
 const active = computed(() => state.sessions.find((s) => s.id === state.activeId) || null);
+
+/* ---------- 项目视图 ---------- */
+const activeProject = computed(
+  () => state.projects.find((p) => p.id === state.activeProjectId) || null
+);
+const runningCount = computed(() => state.projects.filter((p) => p.state === 'running').length);
+
+function switchView(view) {
+  setView(view);
+  if (view === 'projects') refreshProjects();
+}
+
+function toggleProject(p) {
+  if (!canRun(p)) {
+    selectProject(p.id);
+    return;
+  }
+  if (p.state === 'running') stopProject(p.id);
+  else startProject(p.id);
+}
+
+function canRun(p) {
+  return !!(p && ((p.commands && p.commands.length) || p.command));
+}
+
+function projectSummary(p) {
+  if (p && p.commands && p.commands.length) {
+    return p.commands
+      .filter((s) => !(s.once || s.whenMissing))
+      .map((s) => s.name || s.command)
+      .join(' + ');
+  }
+  return (p && p.command) || '';
+}
+
+function statusDotClass(p) {
+  if (p.state === 'running') return p.port && !p.portReady ? 'on starting' : 'on';
+  if (p.state === 'exited') return 'err';
+  return '';
+}
+
+function stateClass(p) {
+  if (p.state === 'running') return 'st-run';
+  if (p.state === 'exited') return 'st-exit';
+  return 'st-idle';
+}
+
+function stateLabel(p) {
+  if (p.state === 'running') return p.port && !p.portReady ? '启动中…' : '运行中';
+  if (p.state === 'exited') return `已退出（${p.exitCode ?? '?'}）`;
+  return canRun(p) ? '已停止' : '需配置';
+}
+
+function kindLabel(kind) {
+  if (kind === 'frontend') return '前端';
+  if (kind === 'backend') return '后端';
+  return '其它';
+}
 
 /* ---------- 侧栏：按创建日期分组 ---------- */
 const COLLAPSE_KEY = 'workstation.collapsedDays';
@@ -239,6 +398,10 @@ function onDragLeave() {
 function onDrop(ev) {
   dragDepth = 0;
   dragOver.value = false;
+  if (state.view !== 'sessions') {
+    showMessage('拖文件插入路径只在会话页可用');
+    return;
+  }
   const activeId = state.activeId;
   if (!activeId) {
     showMessage('先打开一个会话，再把文件拖进来');

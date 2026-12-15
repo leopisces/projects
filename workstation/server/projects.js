@@ -1,0 +1,1096 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import net from 'node:net';
+import { spawn, spawnSync } from 'node:child_process';
+
+const EMPTY_CONFIG = { defaultNodeVersion: null, exclude: [], overrides: {}, extra: [] };
+const ROOT_SKIP = new Set(['Sessions', 'docs', 'backup', 'temps', 'node_modules', '.git']);
+const DEPTH_SKIP = new Set(['node_modules', 'bin', 'obj', '.git', '.vs', 'dist', 'release', 'data']);
+const MAX_LOG_CHARS = 256 * 1024;
+
+export function loadProjectsConfig(file) {
+  if (!file) return { ...EMPTY_CONFIG };
+  try {
+    const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return {
+      defaultNodeVersion: typeof j.defaultNodeVersion === 'string' && j.defaultNodeVersion ? j.defaultNodeVersion : null,
+      exclude: Array.isArray(j.exclude) ? j.exclude : [],
+      overrides: j.overrides && typeof j.overrides === 'object' ? j.overrides : {},
+      extra: Array.isArray(j.extra) ? j.extra : [],
+    };
+  } catch {
+    return { ...EMPTY_CONFIG };
+  }
+}
+
+/** nvm 安装根目录：参数 > WORKSTATION_NVM_HOME > NVM_HOME > PATH 里 nvm.exe 所在目录 */
+function nvmHomeDir(explicit) {
+  if (explicit) return explicit;
+  if (process.env.WORKSTATION_NVM_HOME) return process.env.WORKSTATION_NVM_HOME;
+  if (process.env.NVM_HOME) return process.env.NVM_HOME;
+  const pathKey = Object.keys(process.env).find((k) => k.toLowerCase() === 'path') || 'PATH';
+  const parts = String(process.env[pathKey] || '').split(path.delimiter);
+  for (const dir of parts) {
+    if (!dir) continue;
+    try {
+      if (fs.existsSync(path.join(dir, 'nvm.exe'))) return dir;
+    } catch {}
+  }
+  return null;
+}
+
+/** 把某个目录前置到 env 的 PATH（大小写不敏感） */
+export function withNodeBin(env, binDir) {
+  if (!binDir) return env;
+  const pathKey = Object.keys(env).find((k) => k.toLowerCase() === 'path') || 'PATH';
+  return { ...env, [pathKey]: `${binDir}${path.delimiter}${env[pathKey] || ''}` };
+}
+
+function commandExists(token, env) {
+  try {
+    const r = spawnSync(process.platform === 'win32' ? 'where' : 'which', [token], {
+      env,
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    return r.status === 0;
+  } catch {
+    return false;
+  }
+}
+
+function isPortInUse(port) {
+  return new Promise((resolve) => {
+    const sock = net.connect({ host: '127.0.0.1', port });
+    let done = false;
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      try {
+        sock.destroy();
+      } catch {}
+      resolve(v);
+    };
+    sock.setTimeout(350);
+    sock.once('connect', () => finish(true));
+    sock.once('timeout', () => finish(false));
+    sock.once('error', () => finish(false));
+  });
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** 找到某个 Node 版本的 bin 目录（兼容 installs\\v<ver> 与 nvm-windows 的 v<ver> 两种布局），找不到返回 null */
+export function resolveNodeBinDir(version, nvmHome) {
+  const home = nvmHomeDir(nvmHome);
+  if (!home) return null;
+  const clean = String(version).replace(/^v/i, '');
+  const candidates = [
+    path.join(home, 'installs', `v${clean}`),
+    path.join(home, 'installs', clean),
+    path.join(home, `v${clean}`),
+    path.join(home, clean),
+  ];
+  for (const dir of candidates) {
+    try {
+      if (fs.existsSync(path.join(dir, 'node.exe')) || fs.existsSync(path.join(dir, 'node'))) return dir;
+    } catch {}
+  }
+  return null;
+}
+
+function readJson(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function portFromCommand(cmd) {
+  const m = /(?:--port[\s=]+|:)(\d{2,5})\b/.exec(cmd || '');
+  return m ? Number(m[1]) : null;
+}
+
+function portFromViteConfig(dir) {
+  for (const name of ['vite.config.ts', 'vite.config.js', 'vite.config.mjs', 'vite.config.mts', 'vite.config.cjs']) {
+    const f = path.join(dir, name);
+    if (!fs.existsSync(f)) continue;
+    let s;
+    try {
+      s = fs.readFileSync(f, 'utf8');
+    } catch {
+      continue;
+    }
+    const m = /port\s*:\s*(\d{2,5})/.exec(s);
+    if (m) return Number(m[1]);
+  }
+  return null;
+}
+
+function detectNodeProject(dir) {
+  if (!fs.existsSync(path.join(dir, 'package.json'))) return null;
+  const pkg = readJson(path.join(dir, 'package.json')) || {};
+  const scripts = pkg.scripts || {};
+  const pm = fs.existsSync(path.join(dir, 'pnpm-lock.yaml'))
+    ? 'pnpm'
+    : fs.existsSync(path.join(dir, 'yarn.lock'))
+      ? 'yarn'
+      : 'npm';
+
+  let scriptName = null;
+  let command = null;
+  if (scripts.dev) {
+    scriptName = 'dev';
+    command = pm === 'npm' ? 'npm run dev' : `${pm} run dev`;
+  } else if (scripts.start) {
+    scriptName = 'start';
+    command = pm === 'npm' ? 'npm start' : `${pm} start`;
+  }
+
+  let port = null;
+  if (scriptName) {
+    const body = scripts[scriptName] || '';
+    port = portFromCommand(body) ?? portFromViteConfig(dir);
+    if (!port && /\bnuxt\b/.test(body)) port = 3000;
+  }
+
+  const deps = Object.keys({ ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) });
+  const isFrontend = deps.some((n) =>
+    /^(vue|react|react-dom|preact|svelte|solid-js|@angular\/core|next|nuxt|vite|webpack|webpack-dev-server|parcel)$/.test(n)
+  );
+  const kind = isFrontend ? 'frontend' : scriptName ? 'backend' : 'other';
+  return { marker: 'package.json', kind, command, port };
+}
+
+function listCsproj(dir, depth = 3) {
+  const out = [];
+  const walk = (d, lvl) => {
+    let ents;
+    try {
+      ents = fs.readdirSync(d, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of ents) {
+      if (e.isDirectory()) {
+        if (lvl < depth && !DEPTH_SKIP.has(e.name) && !e.name.startsWith('.')) walk(path.join(d, e.name), lvl + 1);
+      } else if (e.isFile() && e.name.endsWith('.csproj')) {
+        out.push(path.join(d, e.name));
+      }
+    }
+  };
+  walk(dir, 1);
+  return out;
+}
+
+function dotnetPort(dir) {
+  const dev = readJson(path.join(dir, 'appsettings.Development.json'));
+  const base = readJson(path.join(dir, 'appsettings.json'));
+
+  // 1) appsettings 里的顶层 Port（真正生效的端口，如 fortoo-web-api 4567 / fortoo-mall-webapi 4999）
+  for (const j of [dev, base]) {
+    const direct = j && (j.Port ?? j.port);
+    if (direct !== undefined && /^\d{2,5}$/.test(String(direct))) return Number(direct);
+  }
+  // 2) launchSettings.json 的 applicationUrl
+  const ls = readJson(path.join(dir, 'Properties', 'launchSettings.json'));
+  if (ls && ls.profiles) {
+    for (const prof of Object.values(ls.profiles)) {
+      const url = prof && prof.applicationUrl;
+      if (typeof url === 'string') {
+        const m = /:(\d{2,5})\b/.exec(url);
+        if (m) return Number(m[1]);
+      }
+    }
+  }
+  // 3) Kestrel Endpoints 的 Url（如 fortoo-gc-webapi 5000）
+  for (const j of [dev, base]) {
+    const endpoints = j && j.Kestrel && j.Kestrel.Endpoints;
+    if (endpoints && typeof endpoints === 'object') {
+      for (const ep of Object.values(endpoints)) {
+        const url = ep && (ep.Url || ep.url);
+        if (typeof url === 'string') {
+          const m = /:(\d{2,5})\b/.exec(url);
+          if (m) return Number(m[1]);
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function detectDotnetProject(dir) {
+  const csprojs = listCsproj(dir);
+  let hasSln = false;
+  try {
+    hasSln = fs.readdirSync(dir).some((n) => n.endsWith('.sln'));
+  } catch {}
+  if (!csprojs.length) {
+    return hasSln ? { marker: '.sln', kind: 'backend', command: null, port: null } : null;
+  }
+
+  const infos = csprojs.map((file) => {
+    let content = '';
+    try {
+      content = fs.readFileSync(file, 'utf8');
+    } catch {}
+    const relNorm = path.relative(dir, file).replace(/\\/g, '/').toLowerCase();
+    const ignored = /(^|\/)(migration|migrations|tools?|samples?|demos?|tests?|benchmarks?|scripts?)(\/|$)/.test(relNorm);
+    const sdkStyle = /Sdk\s*=/.test(content);
+    const web = /Microsoft\.NET\.Sdk\.Web/.test(content) || /<OutputType>\s*Exe\s*<\/OutputType>/.test(content);
+    const legacy =
+      !sdkStyle ||
+      /<TargetFrameworkVersion>\s*v4\./i.test(content) ||
+      /<TargetFramework[^>]*>\s*net(?:4\d|3\d|20|35)\b/i.test(content);
+    return { file, web, legacy, ignored };
+  });
+
+  const candidates = infos.filter((i) => !i.legacy && !i.ignored);
+  const pick =
+    candidates.find((i) => /\.Api\.csproj$/i.test(i.file)) ||
+    candidates.find((i) => i.web) ||
+    candidates[0];
+  if (!pick) return { marker: '.sln', kind: 'backend', command: null, port: null };
+
+  const rel = path.relative(dir, pick.file);
+  const cmdPath = /\s/.test(rel) ? `"${rel}"` : rel;
+  return {
+    marker: 'csproj',
+    kind: 'backend',
+    command: `dotnet run --project ${cmdPath}`,
+    port: dotnetPort(path.dirname(pick.file)),
+  };
+}
+
+function detectMiscProject(dir) {
+  if (fs.existsSync(path.join(dir, 'go.mod'))) return { marker: 'go', kind: 'backend', command: null, port: null };
+  for (const f of ['docker-compose.yml', 'docker-compose.yaml', 'compose.yml', 'compose.yaml']) {
+    if (fs.existsSync(path.join(dir, f))) return { marker: 'docker', kind: 'other', command: null, port: null };
+  }
+  for (const f of ['dev.py', 'app.py', 'main.py', 'pyproject.toml', 'requirements.txt']) {
+    if (fs.existsSync(path.join(dir, f))) return { marker: 'python', kind: 'backend', command: null, port: null };
+  }
+  return null;
+}
+
+/** 找项目里的启动/停止脚本（scripts/start-all.bat、scripts/start-ee.bat 等）；返回 { command, stopCommand } 或 null */
+function detectStartScript(dir) {
+  const fixed = [
+    ['scripts', 'start-all.bat'],
+    ['scripts', 'start-all.cmd'],
+    ['scripts', 'start.bat'],
+    ['scripts', 'start.cmd'],
+    ['start-all.bat'],
+    ['start-all.cmd'],
+    ['start.bat'],
+    ['start.cmd'],
+  ];
+  let startParts = null;
+  for (const parts of fixed) {
+    if (fs.existsSync(path.join(dir, ...parts))) {
+      startParts = parts;
+      break;
+    }
+  }
+  if (!startParts) {
+    let names = [];
+    try {
+      names = fs.readdirSync(path.join(dir, 'scripts'));
+    } catch {}
+    const hit = names.filter((n) => /^start.*\.(bat|cmd)$/i.test(n)).sort()[0];
+    if (hit) startParts = ['scripts', hit];
+  }
+  if (!startParts) return null;
+
+  const startDir = startParts.length > 1 ? startParts[0] : '.';
+  const startName = startParts[startParts.length - 1];
+  const stopName = startName.replace(/^start/i, 'stop');
+  const stopDirFull = startDir === '.' ? dir : path.join(dir, startDir);
+  let stopCommand = null;
+  if (stopName !== startName && fs.existsSync(path.join(stopDirFull, stopName))) {
+    stopCommand = startDir === '.' ? stopName : `${startDir}\\${stopName}`;
+  }
+  const command = startParts.length > 1 ? `${startDir}\\${startName}` : startName;
+  return { command, stopCommand };
+}
+
+/** 多命令运行计划（不走 bat 脚本，直接逐条用 cmd 执行；once / whenMissing 为构建/安装步骤，其余为常驻服务） */
+function normalizeCommands(list) {
+  return (Array.isArray(list) ? list : [])
+    .map((s, i) => {
+      if (typeof s === 'string') {
+        return { name: `step${i + 1}`, command: s, cwd: null, env: null, port: null, once: false, whenMissing: null };
+      }
+      if (!s || typeof s !== 'object') return null;
+      return {
+        name: typeof s.name === 'string' && s.name ? s.name : `step${i + 1}`,
+        command: String(s.command || ''),
+        cwd: typeof s.cwd === 'string' && s.cwd ? s.cwd : null,
+        env: s.env && typeof s.env === 'object' ? s.env : null,
+        port: s.port ?? null,
+        once: !!s.once,
+        whenMissing: typeof s.whenMissing === 'string' && s.whenMissing ? s.whenMissing : null,
+      };
+    })
+    .filter((s) => s && s.command);
+}
+
+function planOf(desc) {
+  return Array.isArray(desc.commands) && desc.commands.length ? desc.commands : [];
+}
+
+function detectProject(dir) {
+  const det = detectNodeProject(dir) || detectDotnetProject(dir) || detectMiscProject(dir);
+  if (det) {
+    if (!det.command) {
+      const script = detectStartScript(dir);
+      if (script) {
+        return {
+          ...det,
+          command: script.command,
+          ...(script.stopCommand ? { stopCommand: script.stopCommand } : {}),
+          marker: `${det.marker}+script`,
+        };
+      }
+    }
+    return det;
+  }
+  const script = detectStartScript(dir);
+  if (script) {
+    return {
+      marker: 'script',
+      kind: 'other',
+      command: script.command,
+      port: null,
+      ...(script.stopCommand ? { stopCommand: script.stopCommand } : {}),
+    };
+  }
+  return null;
+}
+
+/**
+ * 扫描 roots 下的一级目录，自动识别项目与启动方式；config 可做极少量的覆盖/补充：
+ *   { exclude: ["目录名"], overrides: { "相对路径": { command, port, env, name, kind } }, extra: [{ dir, command, port, ... }] }
+ */
+export function discoverProjects(options = {}) {
+  const baseDir = path.resolve(options.baseDir || '.');
+  const roots = (options.roots || [baseDir, path.join(baseDir, 'projects')]).map((p) => path.resolve(p));
+  const config = options.config || EMPTY_CONFIG;
+  const exclude = new Set((config.exclude || []).map(String));
+  const overrides = config.overrides || {};
+  const selfDir = options.selfDir ? path.resolve(options.selfDir).toLowerCase() : null;
+  const map = new Map();
+
+  const relOf = (dir) => path.relative(baseDir, dir).replace(/\\/g, '/');
+  const isExcluded = (rel, dir) => exclude.has(rel) || exclude.has(path.basename(dir));
+
+  for (const root of roots) {
+    let ents;
+    try {
+      ents = fs.readdirSync(root, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const e of ents) {
+      if (!e.isDirectory()) continue;
+      if (e.name.startsWith('.') || ROOT_SKIP.has(e.name)) continue;
+      const dir = path.join(root, e.name);
+      if (selfDir && path.resolve(dir).toLowerCase() === selfDir) continue;
+      const rel = relOf(dir);
+      if (isExcluded(rel, dir) || map.has(rel)) continue;
+      const det = detectProject(dir);
+      if (!det) continue;
+      map.set(rel, {
+        id: rel,
+        name: e.name,
+        rel,
+        dir: path.resolve(dir),
+        kind: det.kind,
+        command: det.command,
+        port: det.port,
+        ...(det.stopCommand ? { stopCommand: det.stopCommand } : {}),
+        marker: det.marker,
+        source: 'auto',
+      });
+    }
+  }
+
+  for (const [key, ov] of Object.entries(overrides)) {
+    if (!ov || typeof ov !== 'object') continue;
+    const rel = String(key).replace(/\\/g, '/').replace(/^\.?\//, '');
+    const dir = path.resolve(baseDir, rel);
+    if (!fs.existsSync(dir)) continue;
+    if (isExcluded(rel, dir)) continue;
+    let item = map.get(rel);
+    if (!item) {
+      item = {
+        id: rel,
+        name: path.basename(rel),
+        rel,
+        dir,
+        kind: ov.kind || 'other',
+        command: null,
+        port: null,
+        marker: 'override',
+        source: 'override',
+      };
+      map.set(rel, item);
+    }
+    if (typeof ov.name === 'string' && ov.name) item.name = ov.name;
+    if (typeof ov.kind === 'string' && ov.kind) item.kind = ov.kind;
+    if ('command' in ov) item.command = ov.command || null;
+    if ('port' in ov) item.port = ov.port ?? null;
+    if (typeof ov.nodeVersion === 'string' && ov.nodeVersion) item.nodeVersion = ov.nodeVersion;
+    if ('stopCommand' in ov) item.stopCommand = ov.stopCommand || null;
+    if (Array.isArray(ov.commands) && ov.commands.length) {
+      item.commands = normalizeCommands(ov.commands);
+      if (item.commands.length) item.command = item.commands.map((s) => s.name).join(' + ');
+    }
+    if (ov.env && typeof ov.env === 'object') item.env = ov.env;
+    item.source = 'override';
+  }
+
+  for (const ex of config.extra || []) {
+    if (!ex || !ex.dir) continue;
+    const rel = String(ex.dir).replace(/\\/g, '/').replace(/^\.?\//, '');
+    const dir = path.resolve(baseDir, rel);
+    if (!fs.existsSync(dir)) continue;
+    if (isExcluded(rel, dir)) continue;
+    map.set(rel, {
+      id: rel,
+      name: ex.name || path.basename(rel),
+      rel,
+      dir,
+      kind: ex.kind || 'other',
+      command: ex.command || null,
+      port: ex.port ?? null,
+      marker: 'extra',
+      source: 'extra',
+      ...(typeof ex.nodeVersion === 'string' && ex.nodeVersion ? { nodeVersion: ex.nodeVersion } : {}),
+      ...(typeof ex.stopCommand === 'string' && ex.stopCommand ? { stopCommand: ex.stopCommand } : {}),
+      ...(Array.isArray(ex.commands) && ex.commands.length ? { commands: normalizeCommands(ex.commands) } : {}),
+      ...(ex.env && typeof ex.env === 'object' ? { env: ex.env } : {}),
+    });
+  }
+
+  return [...map.values()].sort((a, b) => a.rel.localeCompare(b.rel));
+}
+
+/**
+ * 项目进程管理器：start / stop(进程树) / restart / 日志缓冲 / 端口探测。
+ * 事件：onEvent(cb) → cb({ type: 'state' }) 或 cb({ type: 'output', id, data, reset? })
+ */
+export function createProjectManager(options = {}) {
+  const baseDir = path.resolve(options.baseDir || '.');
+  const configFile = options.configFile;
+  const config = options.config ?? loadProjectsConfig(configFile);
+  const defaultNodeVersion = options.defaultNodeVersion ?? config.defaultNodeVersion ?? null;
+  const descriptors = discoverProjects({
+    baseDir,
+    roots: options.roots,
+    config,
+    selfDir: options.selfDir,
+  });
+  const byId = new Map(descriptors.map((d) => [d.id, d]));
+  const runtimes = new Map();
+  const listeners = new Set();
+
+  function emit(ev) {
+    for (const cb of listeners) {
+      try {
+        cb(ev);
+      } catch {}
+    }
+  }
+
+  function runtime(id) {
+    let r = runtimes.get(id);
+    if (!r) {
+      r = {
+        state: 'stopped',
+        pid: null,
+        port: null,
+        portReady: true,
+        exitCode: null,
+        child: null,
+        buffer: '',
+        startedAt: null,
+        stopping: false,
+        detached: false,
+        stopCommand: null,
+        cwd: null,
+        planSteps: null,
+        launchingDone: false,
+        probe: null,
+        deadline: null,
+      };
+      runtimes.set(id, r);
+    }
+    return r;
+  }
+
+  function info(desc) {
+    const r = runtimes.get(desc.id);
+    return {
+      ...desc,
+      state: r ? r.state : 'stopped',
+      pid: r ? r.pid : null,
+      port: r && r.port != null ? r.port : desc.port,
+      portReady: r ? r.portReady : true,
+      exitCode: r ? r.exitCode : null,
+      startedAt: r ? r.startedAt : null,
+    };
+  }
+
+  function list() {
+    return descriptors.map(info);
+  }
+
+  function hasLiveChild(r) {
+    if (r.child) return true;
+    return !!(r.planSteps && r.planSteps.some((s) => s.child));
+  }
+
+  function spawnInDir(command, cwd, env) {
+    if (process.platform === 'win32') {
+      // windowsVerbatimArguments + 外层引号：cmd /s /c 会剥掉外层引号、内部命令原样执行（不怕命令里带引号）
+      return spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${command}"`], {
+        cwd,
+        env,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+        windowsVerbatimArguments: true,
+      });
+    }
+    return spawn(command, { cwd, env, shell: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  }
+
+  function clearProbe(r) {
+    if (r.probe) {
+      clearInterval(r.probe);
+      r.probe = null;
+    }
+    if (r.deadline) {
+      clearTimeout(r.deadline);
+      r.deadline = null;
+    }
+  }
+
+  function probePort(r, port) {
+    clearProbe(r);
+    const tryOnce = () => {
+      if (!hasLiveChild(r)) return clearProbe(r);
+      const sock = net.connect({ host: '127.0.0.1', port });
+      let done = false;
+      const finish = (ok) => {
+        if (done) return;
+        done = true;
+        try {
+          sock.destroy();
+        } catch {}
+        if (ok) {
+          clearProbe(r);
+          if (r.port !== port) r.port = port;
+          if (!r.portReady) {
+            r.portReady = true;
+            emit({ type: 'state' });
+          }
+        }
+      };
+      sock.setTimeout(400);
+      sock.once('connect', () => finish(true));
+      sock.once('timeout', () => finish(false));
+      sock.once('error', () => finish(false));
+    };
+    tryOnce();
+    r.probe = setInterval(tryOnce, 500);
+    r.probe.unref?.();
+    r.deadline = setTimeout(() => clearProbe(r), 120000);
+    r.deadline.unref?.();
+  }
+
+  function appendLog(id, r, chunk) {
+    r.buffer += chunk;
+    if (r.buffer.length > MAX_LOG_CHARS) r.buffer = r.buffer.slice(r.buffer.length - MAX_LOG_CHARS);
+    emit({ type: 'output', id, data: chunk });
+  }
+
+  function sniffPort(id, r, text) {
+    if (r.port != null && r.portReady) return;
+    const patterns = [
+      /(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\*|\+):(\d{2,5})\b/,
+      /Now listening on:.*:(\d{2,5})\b/,
+    ];
+    // 启动脚本常打印「后端 :8090(运维)」这类无主机名的端口
+    if (r.scriptDetached) patterns.push(/(?:^|\s):(\d{4,5})\b/);
+    let m = null;
+    for (const re of patterns) {
+      m = re.exec(text);
+      if (m) break;
+    }
+    if (m) {
+      r.port = Number(m[1]);
+      r.portReady = true;
+      clearProbe(r);
+      emit({ type: 'state' });
+    }
+  }
+
+  /**
+   * 启动前环境预检：Node 版本存在、命令可执行、端口空闲。
+   * 失败抛 Error（消息即用户可见原因）；成功返回 { nodeBinDir, env, checks }。
+   */
+  async function preflight(desc, id) {
+    const checks = [];
+    const nodeVersion = desc.nodeVersion || defaultNodeVersion || null;
+    let nodeBinDir = null;
+    if (nodeVersion) {
+      nodeBinDir = resolveNodeBinDir(nodeVersion, options.nvmHome);
+      if (!nodeBinDir) {
+        throw new Error(`环境检查失败：找不到 Node ${nodeVersion}（请先 nvm install ${nodeVersion}）`);
+      }
+      checks.push(`Node ${nodeVersion} → ${nodeBinDir}`);
+    }
+    const env = withNodeBin({ ...process.env, ...(desc.env || {}) }, nodeBinDir);
+
+    // 命令存在性：单命令或计划步骤逐条查（只查不带 shell 元字符的普通命令，避免误伤 `set X=1 && npm run dev`）
+    const steps = planOf(desc);
+    const toCheck = steps.length
+      ? steps
+      : desc.command
+        ? [{ command: desc.command, cwd: null, name: null }]
+        : [];
+    if (!toCheck.length) {
+      throw new Error('该项目未识别启动命令：可在 projects.config.json 的 overrides 里配置 command / commands / port');
+    }
+    const builtin = /^(cd|set|echo|call|start|cmd|powershell|pwsh|export)$/i;
+    for (const s of toCheck) {
+      const baseCwd = s.cwd ? path.resolve(desc.dir, s.cwd) : desc.dir;
+      if (s.cwd && !fs.existsSync(baseCwd)) {
+        throw new Error(`环境检查失败：目录不存在 ${s.cwd}`);
+      }
+      const raw = String(s.command || '').trim();
+      const token = (raw.split(/\s+/)[0] || '').replace(/^["']|["']$/g, '');
+      if (!token || /[&|<>;%^]/.test(raw) || builtin.test(token)) continue;
+      if (token.includes('/') || token.includes('\\')) {
+        const scriptPath = path.resolve(baseCwd, token);
+        if (!fs.existsSync(scriptPath)) throw new Error(`环境检查失败：找不到命令 ${token}`);
+      } else if (!commandExists(token, env)) {
+        throw new Error(`环境检查失败：找不到命令 ${token}`);
+      }
+      checks.push(`命令 ${token} ✓${s.name ? ` (${s.name})` : ''}`);
+    }
+
+    if (desc.port) {
+      let busy = await isPortInUse(desc.port);
+      if (busy) {
+        // 刚停掉的进程端口可能还没释放，重试一小会儿
+        for (let i = 0; i < 10 && busy; i++) {
+          await sleep(150);
+          busy = await isPortInUse(desc.port);
+        }
+      }
+      if (busy) throw new Error(`环境检查失败：端口 ${desc.port} 已被占用`);
+      checks.push(`端口 ${desc.port} 空闲`);
+    }
+    return { nodeBinDir, env, checks };
+  }
+
+  function killPlanChildren(r) {
+    if (!r.planSteps) return;
+    for (const s of r.planSteps) {
+      if (!s.child) continue;
+      const pid = s.child.pid;
+      try {
+        if (process.platform === 'win32' && pid) {
+          // 只走 taskkill /T（整棵树）；不要额外 child.kill()，否则先杀掉 cmd 父进程会让 taskkill 找不到子进程
+          spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on('error', () => {});
+        } else {
+          s.child.kill('SIGKILL');
+        }
+      } catch {}
+    }
+  }
+
+  /** 多命令运行计划：按顺序 spawn（once / whenMissing 阻塞等退出；其余常驻），不走 bat 脚本 */
+  async function startPlan(id, desc, r, pre) {
+    const steps = desc.commands.map((s, i) => ({
+      ...s,
+      index: i,
+      name: s.name || `step${i + 1}`,
+      live: !(s.once || s.whenMissing),
+      child: null,
+      pid: null,
+      exitCode: null,
+      _resolveExit: null,
+    }));
+    r.planSteps = steps;
+    r.launchingDone = false;
+
+    const lastExitCode = () => {
+      let code = 0;
+      for (const s of steps) if (s.exitCode != null) code = s.exitCode;
+      return code;
+    };
+    const finishIfAllExited = (code) => {
+      if (r.stopping || !r.launchingDone || r.planSteps !== steps) return;
+      if (steps.some((s) => s.child)) return;
+      r.state = 'exited';
+      r.exitCode = code ?? lastExitCode();
+      clearProbe(r);
+      emit({ type: 'state' });
+    };
+
+    for (const step of steps) {
+      if (r.stopping) return;
+      const cwd = step.cwd ? path.resolve(desc.dir, step.cwd) : desc.dir;
+      if (step.whenMissing && fs.existsSync(path.resolve(cwd, step.whenMissing))) {
+        continue; // 依赖已存在，跳过安装步骤
+      }
+      const env = { ...withNodeBin(pre.env, null), FORCE_COLOR: '1', ...(step.env || {}) };
+      const tag = `\x1b[35m[${step.name}]\x1b[0m `;
+      let child;
+      try {
+        child = spawnInDir(step.command, cwd, env);
+      } catch (err) {
+        appendLog(id, r, `\x1b[31m[${step.name}] 启动失败：${err.message}\x1b[0m\r\n`);
+        r.launchingDone = true;
+        r.state = 'exited';
+        r.exitCode = -1;
+        killPlanChildren(r);
+        emit({ type: 'state' });
+        return;
+      }
+      step.child = child;
+      step.pid = child.pid ?? null;
+
+      const onChunk = (d) => {
+        const text = d.toString('utf8');
+        appendLog(id, r, text.replace(/(^|\n)(?!$)/g, `$1${tag}`));
+        sniffPort(id, r, text);
+      };
+      child.stdout?.on('data', onChunk);
+      child.stderr?.on('data', onChunk);
+      child.once('error', (err) => {
+        appendLog(id, r, `\x1b[31m[${step.name}] 启动失败：${err.message}\x1b[0m\r\n`);
+      });
+      child.once('exit', (code) => {
+        if (step.child !== child) return;
+        step.child = null;
+        step.pid = null;
+        step.exitCode = code;
+        if (step.live && !r.stopping) {
+          appendLog(id, r, `\r\n\x1b[33m[${step.name}] 进程退出（code ${code ?? '?'}）\x1b[0m\r\n`);
+        }
+        const resolveExit = step._resolveExit;
+        step._resolveExit = null;
+        resolveExit?.(code);
+        finishIfAllExited(code);
+      });
+
+      if (step.live) continue;
+
+      // 构建 / 安装步骤：等它退出才继续
+      const code = await new Promise((resolve) => {
+        if (!step.child) resolve(step.exitCode);
+        else step._resolveExit = resolve;
+      });
+      if (r.stopping) return;
+      if (code !== 0) {
+        appendLog(id, r, `\x1b[31m[${step.name}] 失败退出（code ${code}），中止启动\x1b[0m\r\n`);
+        r.launchingDone = true;
+        r.state = 'exited';
+        r.exitCode = code;
+        killPlanChildren(r);
+        clearProbe(r);
+        emit({ type: 'state' });
+        return;
+      }
+      appendLog(id, r, `\x1b[32m[${step.name}] 完成\x1b[0m\r\n`);
+    }
+
+    r.launchingDone = true;
+    if (steps.some((s) => s.child)) emit({ type: 'state' });
+    else finishIfAllExited(undefined);
+  }
+
+  async function start(id) {
+    const desc = byId.get(id);
+    if (!desc) throw new Error(`项目不存在：${id}`);
+    if (!desc.command && !planOf(desc).length) {
+      throw new Error('该项目未识别启动命令：可在 projects.config.json 的 overrides 里配置 command / commands / port');
+    }
+    const r = runtime(id);
+    if (r.child || (r.planSteps && r.planSteps.some((s) => s.child)) || (r.state === 'running' && r.detached)) {
+      throw new Error('项目已在运行');
+    }
+
+    // 启动环境检查（失败则仅写日志 + 抛出，不拉起进程）
+    r.buffer = '';
+    emit({ type: 'output', id, data: '', reset: true });
+    let pre;
+    try {
+      pre = await preflight(desc, id);
+    } catch (err) {
+      appendLog(id, r, `\x1b[31m[preflight] ${(err && err.message) || err}\x1b[0m\r\n`);
+      r.state = 'stopped';
+      emit({ type: 'state' });
+      throw err;
+    }
+
+    r.state = 'running';
+    r.exitCode = null;
+    r.stopping = false;
+    r.detached = false;
+    r.stopCommand = desc.stopCommand || null;
+    r.cwd = desc.dir;
+    r.scriptDetached = /\.(bat|cmd)$/i.test(String(desc.command || '').trim().replace(/^["']|["']$/g, ''));
+    r.port = desc.port ?? null;
+    r.portReady = !r.port;
+    r.startedAt = Date.now();
+    appendLog(id, r, `${pre.checks.map((c) => `\x1b[36m[preflight]\x1b[0m ${c}`).join('\r\n')}\r\n`);
+
+    if (planOf(desc).length) {
+      await startPlan(id, desc, r, pre);
+      if (r.port && !r.portReady) probePort(r, r.port);
+      return info(desc);
+    }
+
+    const env = { ...withNodeBin(pre.env, null), FORCE_COLOR: '1' };
+    let child;
+    try {
+      if (process.platform === 'win32') {
+        // windowsVerbatimArguments + 外层引号：cmd /s /c 会剥掉外层引号、内部命令原样执行（不怕命令里带引号）
+        child = spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${desc.command}"`], {
+          cwd: desc.dir,
+          env,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true,
+          windowsVerbatimArguments: true,
+        });
+      } else {
+        child = spawn(desc.command, {
+          cwd: desc.dir,
+          env,
+          shell: true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+      }
+    } catch (err) {
+      r.state = 'exited';
+      r.exitCode = -1;
+      emit({ type: 'state' });
+      throw err;
+    }
+
+    r.child = child;
+    r.pid = child.pid ?? null;
+
+    const onChunk = (d) => {
+      const s = d.toString('utf8');
+      appendLog(id, r, s);
+      sniffPort(id, r, s);
+    };
+    child.stdout?.on('data', onChunk);
+    child.stderr?.on('data', onChunk);
+    child.on('error', (err) => {
+      appendLog(id, r, `\r\n[启动失败] ${err.message}\r\n`);
+    });
+    child.on('exit', (code) => {
+      if (r.child !== child) return;
+      r.child = null;
+      r.pid = null;
+      clearProbe(r);
+      if (r.stopping) {
+        r.state = 'stopped';
+        r.exitCode = null;
+      } else if (r.scriptDetached && code === 0) {
+        // 启动脚本用 start 拉起独立窗口/进程后自己退出 → 仍算运行中，停止时跑 stop 脚本
+        r.state = 'running';
+        r.detached = true;
+      } else {
+        r.state = 'exited';
+        r.exitCode = code;
+      }
+      r.stopping = false;
+      emit({ type: 'state' });
+    });
+
+    if (r.port && !r.portReady) probePort(r, r.port);
+    emit({ type: 'state' });
+    return info(desc);
+  }
+
+  /** 跑项目自带的停止脚本（如 SIS 的 scripts\stop-all.bat，静默模式 /q） */
+  function runStopScript(r) {
+    if (!r.stopCommand || !r.cwd) return;
+    const abs = path.resolve(r.cwd, r.stopCommand);
+    try {
+      if (process.platform === 'win32') {
+        spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `""${abs}" /q"`], {
+          cwd: r.cwd,
+          stdio: 'ignore',
+          windowsHide: true,
+          timeout: 20000,
+          windowsVerbatimArguments: true,
+        });
+      } else {
+        spawnSync('/bin/sh', [abs], { cwd: r.cwd, stdio: 'ignore', timeout: 20000 });
+      }
+    } catch {}
+  }
+
+  function stop(id) {
+    const r = runtimes.get(id);
+    if (!r) return Promise.resolve();
+    // 多命令计划：逐个 taskkill 进程树
+    if (r.planSteps) {
+      r.stopping = true;
+      clearProbe(r);
+      const steps = r.planSteps;
+      killPlanChildren(r);
+      return new Promise((resolve) => {
+        const started = Date.now();
+        const tick = () => {
+          if (steps.some((s) => s.child) && Date.now() - started < 3500) {
+            setTimeout(tick, 80);
+            return;
+          }
+          for (const s of steps) {
+            s.child = null;
+            s.pid = null;
+            const resolveExit = s._resolveExit;
+            s._resolveExit = null;
+            resolveExit?.(null);
+          }
+          if (r.planSteps === steps) r.planSteps = null;
+          r.state = 'stopped';
+          r.exitCode = null;
+          r.detached = false;
+          r.stopping = false;
+          r.launchingDone = false;
+          emit({ type: 'state' });
+          resolve();
+        };
+        setTimeout(tick, 100);
+      });
+    }
+    // 启动脚本拉起的独立窗口/进程：子进程已退出但仍在运行 → 跑 stop 脚本并置为停止
+    if (!r.child) {
+      if (r.state === 'running') {
+        runStopScript(r);
+        r.state = 'stopped';
+        r.detached = false;
+        emit({ type: 'state' });
+      } else if (r.state !== 'stopped') {
+        r.state = 'stopped';
+        emit({ type: 'state' });
+      }
+      return Promise.resolve();
+    }
+    const child = r.child;
+    const pid = child.pid;
+    r.stopping = true;
+    clearProbe(r);
+    if (r.stopCommand && r.cwd) runStopScript(r);
+
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      child.once('exit', finish);
+      const timer = setTimeout(() => {
+        if (r.child === child) {
+          r.child = null;
+          r.pid = null;
+        }
+        if (r.state !== 'stopped') {
+          r.state = 'stopped';
+          r.exitCode = null;
+          r.stopping = false;
+          emit({ type: 'state' });
+        }
+        finish();
+      }, 4000);
+      timer.unref?.();
+      try {
+        if (process.platform === 'win32' && pid) {
+          spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on('error', () => {});
+        } else {
+          child.kill('SIGTERM');
+        }
+      } catch {}
+    });
+  }
+
+  async function restart(id) {
+    await stop(id);
+    return start(id);
+  }
+
+  function getLogs(id) {
+    return runtimes.get(id)?.buffer ?? '';
+  }
+
+  function stopAll() {
+    for (const r of runtimes.values()) {
+      clearProbe(r);
+      if (r.planSteps) {
+        r.stopping = true;
+        for (const s of r.planSteps) {
+          if (!s.child) continue;
+          const pid = s.child.pid;
+          try {
+            if (process.platform === 'win32' && pid) {
+              spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+            } else {
+              s.child.kill('SIGKILL');
+            }
+          } catch {}
+          s.child = null;
+          s.pid = null;
+        }
+        r.planSteps = null;
+        r.state = 'stopped';
+        continue;
+      }
+      if (!r.child) {
+        // 启动脚本拉起的独立窗口/进程（detached running）也要收尾
+        if (r.state === 'running' && r.detached) runStopScript(r);
+        continue;
+      }
+      const pid = r.child.pid;
+      r.stopping = true;
+      try {
+        if (process.platform === 'win32' && pid) {
+          spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+        } else {
+          r.child.kill('SIGKILL');
+        }
+      } catch {}
+      r.child = null;
+      r.pid = null;
+      r.state = 'stopped';
+    }
+  }
+
+  return {
+    list,
+    start,
+    stop,
+    restart,
+    getLogs,
+    stopAll,
+    defaultNodeVersion,
+    onEvent: (cb) => {
+      listeners.add(cb);
+      return () => listeners.delete(cb);
+    },
+    descriptors,
+  };
+}

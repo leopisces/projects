@@ -288,6 +288,78 @@ test('listPiDirs: 从 jsonl 首行 cwd 读取目录并按最近使用排序', (t
   assert.equal(dirs.some((d) => d.cwd === 'D:\\Codes'), true);
 });
 
+/* ---------- 项目管理：WS 协议全流程 ---------- */
+
+test('WS: 项目列表 / 启动 / 日志 / 停止', async (t) => {
+  const distDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-dist-'));
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-data-'));
+  const codesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-codes-'));
+  const dummyDir = path.join(codesDir, 'dummy');
+  fs.mkdirSync(dummyDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dummyDir, 'server.js'),
+    `const http = require('node:http');
+console.log('DUMMY_STARTED');
+const srv = http.createServer((req, res) => res.end('ok'));
+srv.listen(0, '127.0.0.1', () => console.log('listening on http://localhost:' + srv.address().port));
+setInterval(() => {}, 1000);
+`
+  );
+
+  const srv = await startServer({
+    port: 0,
+    dataDir,
+    distDir,
+    token: 'tok',
+    codesDir,
+    projectRoots: [codesDir],
+    projectsConfig: { extra: [{ dir: 'dummy', command: 'node server.js', kind: 'frontend' }] },
+  });
+  t.after(async () => {
+    await srv.close();
+    for (const d of [distDir, dataDir, codesDir]) fs.rmSync(d, { recursive: true, force: true });
+  });
+
+  const client = makeClient(`ws://127.0.0.1:${srv.port}/ws?token=tok`);
+  t.after(() => client.close());
+  await client.waitOpen();
+
+  client.send({ type: 'projects_list' });
+  const pl = await client.waitFor((m) => m.type === 'projects' && m.projects.length === 1, 5000, 'projects list');
+  assert.equal(pl.projects[0].id, 'dummy');
+  assert.equal(pl.projects[0].state, 'stopped');
+  assert.equal(pl.projects[0].kind, 'frontend');
+
+  // 订阅日志（回放缓冲）
+  client.send({ type: 'project_logs', id: 'dummy' });
+  await client.waitFor((m) => m.type === 'project_output' && m.id === 'dummy' && m.reset === true, 5000, 'logs replay');
+
+  client.send({ type: 'project_start', id: 'dummy' });
+  await client.waitFor((m) => m.type === 'projects' && m.projects[0].state === 'running', 8000, 'running');
+  const ready = await client.waitFor(
+    (m) => m.type === 'projects' && m.projects[0].state === 'running' && m.projects[0].portReady && m.projects[0].port > 0,
+    10000,
+    'port ready'
+  );
+  const port = ready.projects[0].port;
+  const res = await fetch(`http://127.0.0.1:${port}/`);
+  assert.equal(await res.text(), 'ok');
+
+  await client.waitFor(
+    (m) => m.type === 'project_output' && m.id === 'dummy' && String(m.data).includes('DUMMY_STARTED'),
+    6000,
+    'log output'
+  );
+
+  client.send({ type: 'project_stop', id: 'dummy' });
+  await client.waitFor((m) => m.type === 'projects' && m.projects[0].state === 'stopped', 8000, 'stopped');
+
+  // 未识别启动命令：start 返回 error 消息
+  client.send({ type: 'project_start', id: 'no-such' });
+  const err = await client.waitFor((m) => m.type === 'error' && /项目不存在/.test(m.message), 5000, 'error');
+  assert.match(err.message, /项目不存在/);
+});
+
 /* ---------- pi 会话：一键新建 + 主题自动总结 ---------- */
 
 function writePiSessionFixture(homeDir, cwd, { userText, sessionName } = {}) {

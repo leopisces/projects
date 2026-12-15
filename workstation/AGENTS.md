@@ -19,6 +19,10 @@
 | 会话持久化（`sessions.json`，含 `launch` / `autoTitle`） | `server/sessions.js` |
 | pi 会话目录定位 / 读首条用户消息 / `session_info.name` | `server/pi-sessions.js` |
 | 调 pi 生成会话标题 | `server/pi-title.js` |
+| 项目自动发现 / 启停 / 日志 / 端口探测 | `server/projects.js`（`discoverProjects` + `createProjectManager`） |
+| 项目配置（可选极简覆盖） | `projects.config.json`（exclude / overrides / extra） |
+| 项目 UI / 页签切换 | `web/src/App.vue` + `web/src/client.js` + `web/src/ProjectPane.vue` |
+| 图标 / 主题 | `web/src/Icon.vue`、`web/src/xterm-theme.js` |
 | 前端状态、WS 重连、终端调度、一键新建 | `web/src/client.js` |
 | xterm 实例 / 剪贴板快捷键 / 过滤颜色回复 | `web/src/TerminalPane.vue` + `web/src/terminal-replies.js` |
 | 拖文件插入路径（主区 drop） | `web/src/App.vue` + `web/src/drop.js` |
@@ -43,6 +47,13 @@
 - **拖文件不用 `File.path`**（Electron 32+ 已移除）：在 `preload.cjs` 用 `webUtils.getPathForFile`；沙箱下 `contextIsolation/sandbox` 不要关。drop/dragover 挂在 `App.vue` 的 `<main>`（整块主区：终端/顶栏/空态都能接），用 activeId 插入当前会话；`App.vue` 的 window 级 `dragover/drop` preventDefault 只是阻止 Electron 拖到侧栏等区域时直接导航到文件。
 - **不要删 `stripTerminalColorReplies`**（`TerminalPane.vue` 的 term.onData 里调用）：xterm.js 会自动回复 pi 的 OSC 颜色查询（10/11/4;n），这些 OSC 回复经 ConPTY 进入 pi 的键盘输入解析器时会漏出 `6` 这种残余字符留在输入框。过滤后 pi 走超时回退用默认深色主题。
 - 终端容器一律用 `overflow: clip`（不要改回 `hidden`）：xterm 的隐藏 IME textarea 组合输入时会变宽，`hidden` 仍是可滚动容器，会被浏览器滚动造成整个终端内容偏移。
+- **项目管理的约束**：不要写死项目清单（全靠 `discoverProjects` 的通用规则：package.json scripts / csproj / go.mod / docker-compose / python 标记）；`projects.config.json` 默认为空壳，只支持 `exclude` / `overrides` / `extra` 三个键（override 可写 `nodeVersion`）。Windows 启动子进程必须用 `spawn(ComSpec, ['/d','/s','/c', `"${cmd}"`], { windowsVerbatimArguments: true })`（否则 cmd 引号会被转义坏，命令含引号时静默失败）。停止用 `taskkill /T /F`；端口优先配置值，未知时从输出嗅探 `http://localhost:NNNN`。`startServer` 的 `codesDir / projectRoots / projectsConfig` 选项用于测试注入。
+- **Node 版本切换不要用 `nvm use`**（会改全局 + 影响 pi/其它项目）：只在本项目子进程 env 里把 `resolveNodeBinDir(version)` 前置到 PATH（`NVM_HOME\installs\v<ver>` 或 `NVM_HOME\v<ver>`，兼容两种 nvm 布局）。默认 Node 取 `projects.config.json` 的 `defaultNodeVersion`：普通项目与**所有会话（PtySession 的 nodeBinDir）**都前置它（本机 24.14.1）；单个项目 `overrides.<id>.nodeVersion` 可覆盖（fortoo-web → 14.16.1）。找不到目录时项目 start 报错；会话则在终端写 notice。
+- **多命令计划（`overrides.<id>.commands`）**：`normalizeCommands` 归一化步骤 `{name,command,cwd,env,port,once,whenMissing}`；`startPlan` 按序 spawn：`once`/`whenMissing` 阻塞等退出（非 0 中止 + `killPlanChildren`），其余常驻；日志每行加 `[name]` 前缀；`stop/stopAll` 对每个 step child `taskkill /T /F`（不要额外 child.kill()，会先杀 cmd 父进程导致 taskkill 找不到子进程）。UI 侧用 `canRun(p)`/`projectSummary(p)` 判断与展示。
+- **启动/停止脚本项目**（`detectStartScript`）：识别 `scripts/start-all.bat` / `scripts/start*.bat|cmd`；同名 `stop-*.bat` 存为 `stopCommand`。命令以 `.bat`/`.cmd` 结尾且子进程 exit 0 时视为 detached 运行（`state` 仍 running、pid=null）；stop/stopAll 时先 `spawnSync` 跑 `stopCommand /q`（windowsVerbatimArguments + 双层引号），再 taskkill。无端口配置时 sniffPort 额外匹配 ` :NNNN`（仅 scriptDetached 项目）。
+- `projects.config.json` 里已有环境相关 override：fortoo-web（node 14.16.1）、FortooSIS-EE（commands 计划）、fortoosis-ee-pro（python run.py --env dev :4568）、haituo-saas-new（IIS Express `?ProgramFiles(x86)?""` + `%CD%\MonitorManager` :3627）、huni（uni-app vue3，HBuilderX 根布局：`node_modules\.bin\uni.cmd`，env `UNI_PLATFORM=h5` + `UNI_INPUT_DIR=.`，端口 9890 来自 manifest.json h5.devServer.port；huni/package.json 必须直接列 `@dcloudio/uni-h5` 等依赖，否则 uni 平台插件不加载→空白页；huni/vite.config.js 的 `uniPreScanPlugin` 给 vite 依赖预扫描补条件编译 `preJs`，删了会报 main.js `App` 重复声明；sass 钉 1.77.8 防弃用警告刷屏）。IIS Express 那条命令靠 cmd 展开 `%ProgramFiles(x86)%` 与 `%CD%`，不要改成写死绝对路径。
+- **启动前环境预检**（`preflight` in `server/projects.js`）：start 前检查 Node 目录存在、命令首词可执行（`where`，带 `&|<>;%^` 的自定义命令跳过）、端口空闲（重试 10×150ms 等刚停的进程释放）；失败写红字日志并抛错不拉起进程，通过则写 `[preflight]` 青字日志。改启动逻辑时不要绕过 preflight。
+- **UI 图标用 `Icon.vue`**（内联 SVG，name 取 ICONS 表的键），不要用 emoji/生僻字符；动效在 `style.css` 末尾的 keyframes（dotPulse / dotBlink / barIn / popIn / toastIn / floaty / tabPop）。
 - 退出 Electron 时要 `killServer(child)`（Windows 下 `taskkill /T /F`）把服务及其 cmd 进程树带走。
 - `.npmrc` 里 `electron_mirror` / `electron_builder_binaries_mirror` 指 npmmirror（npm 会提示 Unknown project config，可忽略）；首次装 electron 后若 `node_modules/electron/dist` 为空，跑 `node node_modules/electron/install.js`。
 - `data/`、`web/dist/`、`node_modules/`、`release/` 不入库。

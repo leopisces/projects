@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import path from 'node:path';
 import nodePty from 'node-pty';
 
 const MAX_BUFFER_CHARS = 256 * 1024;
@@ -23,7 +24,7 @@ export function defaultShell(launch, piCommand = 'pi') {
  * 保留最近 256K 字符输出，供新连接回放。
  */
 export class PtySession {
-  constructor({ id, cwd, cols, rows, shell, args }) {
+  constructor({ id, cwd, cols, rows, shell, args, nodeBinDir }) {
     this.id = id;
     this.cwd = cwd;
     this.cols = cols || DEFAULT_COLS;
@@ -39,19 +40,25 @@ export class PtySession {
     this._disposed = false;
 
     const sh = shell ? { file: shell, args: args || [] } : defaultShell();
+    const ptyEnv = {
+      ...process.env,
+      TERM: 'xterm-256color',
+      // pi 默认用自己画的假光标并隐藏硬件光标，但终端的 IME 组合框/候选窗是跟着
+      // 真实光标（xterm 的 textarea）定位的 —— 会让中文输入法弹到错误位置。
+      // 让 pi 用硬件光标（真光标 = 输入光标），IME 就正常跟在输入位置。
+      PI_HARDWARE_CURSOR: process.env.PI_HARDWARE_CURSOR || '1',
+    };
+    if (nodeBinDir) {
+      // 会话固定使用默认 Node 版本（如 24.14.1）：不受全局 nvm use 影响
+      const pathKey = Object.keys(ptyEnv).find((k) => k.toLowerCase() === 'path') || 'PATH';
+      ptyEnv[pathKey] = `${nodeBinDir}${path.delimiter}${ptyEnv[pathKey] || ''}`;
+    }
     this.pty = nodePty.spawn(sh.file, sh.args, {
       name: 'xterm-256color',
       cols: this.cols,
       rows: this.rows,
       cwd: this.cwd,
-      env: {
-        ...process.env,
-        TERM: 'xterm-256color',
-        // pi 默认用自己画的假光标并隐藏硬件光标，但终端的 IME 组合框/候选窗是跟着
-        // 真实光标（xterm 的 textarea）定位的 —— 会让中文输入法弹到错误位置。
-        // 让 pi 用硬件光标（真光标 = 输入光标），IME 就正常跟在输入位置。
-        PI_HARDWARE_CURSOR: process.env.PI_HARDWARE_CURSOR || '1',
-      },
+      env: ptyEnv,
       ...(process.platform === 'win32' ? { useConpty: true } : {}),
     });
     this.pid = this.pty.pid;
