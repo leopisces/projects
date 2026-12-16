@@ -111,7 +111,9 @@ function onKey(ev) {
 onMounted(async () => {
   window.addEventListener('keydown', onKey);
   loadPiDirs();
-  if (recent.value[0]) cwd.value = recent.value[0];
+  // 默认填当前工作区根目录（「工作目录」= 全局配置，项目页按它扫描）；没配过才退回最近使用
+  if (state.workspaceRoot) cwd.value = state.workspaceRoot;
+  else if (recent.value[0]) cwd.value = recent.value[0];
   await nextTick();
   cwdInput.value?.focus();
 });

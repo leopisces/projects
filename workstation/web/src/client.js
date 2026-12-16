@@ -13,6 +13,7 @@ export const state = reactive({
   projects: [],
   activeProjectId: null,
   projectChanges: {},
+  workspaceRoot: '',
 });
 
 /** id -> { term, fit, doFit, attached } */
@@ -165,6 +166,7 @@ function handleMessage(msg) {
     case 'projects': {
       state.projects = Array.isArray(msg.projects) ? msg.projects : [];
       if (msg.changes && typeof msg.changes === 'object') state.projectChanges = msg.changes;
+      if (typeof msg.workspaceRoot === 'string' && msg.workspaceRoot) state.workspaceRoot = msg.workspaceRoot;
       break;
     }
     case 'project_changes': {
@@ -261,7 +263,7 @@ export function createSession({ name, cwd, autostart }) {
 
 /** 一键新建：不弹框，用上次目录直接起一个 pi，主题自动总结 */
 export function quickCreateSession() {
-  const cwd = recentDirs()[0] || 'D:\\Codes';
+  const cwd = state.workspaceRoot || recentDirs()[0] || 'D:\\Codes';
   return requestCreate({ cwd, autostart: 'pi', autoTitle: true }).then((session) => {
     if (session) {
       rememberDir(session.cwd);

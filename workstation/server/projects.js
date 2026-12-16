@@ -596,13 +596,13 @@ export function createProjectManager(options = {}) {
   const configFile = options.configFile;
   const config = options.config ?? loadProjectsConfig(configFile);
   const defaultNodeVersion = options.defaultNodeVersion ?? config.defaultNodeVersion ?? null;
-  const descriptors = discoverProjects({
+  let descriptors = discoverProjects({
     baseDir,
     roots: options.roots,
     config,
     selfDir: options.selfDir,
   });
-  const byId = new Map(descriptors.map((d) => [d.id, d]));
+  let byId = new Map(descriptors.map((d) => [d.id, d]));
   const runtimes = new Map();
   const listeners = new Set();
 
@@ -1189,6 +1189,30 @@ export function createProjectManager(options = {}) {
     }
   }
 
+  /** 换工作区根目录：重新发现项目（不在新根里的运行中项目先停掉） */
+  function reloadRoots(next = {}) {
+    const nextBase = path.resolve(next.baseDir ?? baseDir ?? '.');
+    const nextRoots = next.roots ?? [nextBase, path.join(nextBase, 'projects')];
+    const nextDescriptors = discoverProjects({
+      baseDir: nextBase,
+      roots: nextRoots,
+      config,
+      selfDir: options.selfDir,
+    });
+    const nextIds = new Set(nextDescriptors.map((d) => d.id));
+    for (const [id, r] of runtimes) {
+      if (nextIds.has(id)) continue;
+      if (hasLiveChild(r) || r.state === 'running') {
+        try {
+          stop(id);
+        } catch {}
+      }
+    }
+    descriptors = nextDescriptors;
+    byId = new Map(nextDescriptors.map((d) => [d.id, d]));
+    return descriptors;
+  }
+
   return {
     list,
     start,
@@ -1196,11 +1220,14 @@ export function createProjectManager(options = {}) {
     restart,
     getLogs,
     stopAll,
+    reloadRoots,
     defaultNodeVersion,
     onEvent: (cb) => {
       listeners.add(cb);
       return () => listeners.delete(cb);
     },
-    descriptors,
+    get descriptors() {
+      return descriptors;
+    },
   };
 }

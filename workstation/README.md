@@ -37,7 +37,7 @@ npm run serve            # 只起服务（node server/index.js，默认 127.0.0.
 
 ## 功能
 
-- **项目管理（侧栏「项目」页签）**：自动扫描 `D:\Codes\*` 和 `D:\Codes\projects\*`，不写死项目名，按通用规则推断启动方式与端口：
+- **项目管理（侧栏「项目」页签）**：**扫描范围 = 「工作目录」+ 它的 `projects` 子目录** ——「工作目录」就是「新建会话」弹窗里配的那个目录（全局设置，不是只管单个会话），持久化在数据目录 `workspace.json`；在弹窗里换成别的目录并创建会话，项目页就改扫那个目录（旧目录里在运行的项目会先停掉，选中的项目页签会回到空态）；没配过时默认 `D:\Codes`（打包版按 exe 位置自动找）。不写死项目名，按通用规则推断启动方式与端口：
   - Node：`package.json` 的 `scripts.dev`（否则 `start`）→ `npm run dev` / `pnpm run dev` / `yarn run dev`（看 lockfile）；端口取命令行 `--port N`、`vite.config` 的 `port:`，nuxt 默认 3000
   - .NET：找 `*.csproj`（优先 `*.Api` / Web SDK，跳过 legacy net4x 与 migration/tools 类子目录）→ `dotnet run --project <相对路径>`；端口优先 `appsettings.Development.json` 的顶层 `Port`，再 `launchSettings.json` 的 applicationUrl，再 Kestrel Endpoints
   - 启动/停止脚本：识别 `scripts/start-all.bat`（或 `scripts/start.bat`、根目录 `start*.bat`、`scripts/start-*.bat|cmd` 任意）→ 命令直接跑该脚本；同名 `stop-*.bat`（如 `scripts\stop-all.bat`）作为停止脚本（停止时先跑 `stop-all.bat /q`，再 taskkill 兑底）。这类脚本用 `start` 拉起独立窗口/进程后自己退出 → 仍算运行中（detached），点 ■ 停止时跑 stop 脚本并置为已停止；启动输出里的 `:8090` 这类无主机名端口也会被嗅探。

@@ -134,9 +134,28 @@ export async function startServer(options = {}) {
 
   const store = new SessionStore(path.join(dataDir, 'sessions.json'));
 
-  // 项目运行管理（D:\Codes 与 D:\Codes\projects 下的项目自动发现）
+  // 工作区根目录（=「新建会话」弹窗里的「工作目录」）：持久化在 dataDir/workspace.json；
+  // 项目扫描范围 = 根目录 + 根目录\projects；没配过时用 codesDir / WORKSTATION_CODES_DIR / 默认值
+  const workspaceFile = path.join(dataDir, 'workspace.json');
+  function readWorkspaceRoot() {
+    try {
+      const j = JSON.parse(fs.readFileSync(workspaceFile, 'utf8'));
+      const p = typeof j.root === 'string' ? j.root.trim() : '';
+      if (p && fs.existsSync(p)) return path.resolve(p);
+    } catch {}
+    return null;
+  }
+  function writeWorkspaceRoot(root) {
+    try {
+      fs.mkdirSync(dataDir, { recursive: true });
+      fs.writeFileSync(workspaceFile, JSON.stringify({ root }, null, 2) + '\n', 'utf8');
+    } catch {}
+  }
+  let workspaceRoot = path.resolve(options.codesDir ?? readWorkspaceRoot() ?? DEFAULT_CODES_DIR);
+
+  // 项目运行管理（工作区根目录 + 根目录\projects 下的项目自动发现）
   const projectManager = createProjectManager({
-    baseDir: options.codesDir ?? DEFAULT_CODES_DIR,
+    baseDir: workspaceRoot,
     roots: options.projectRoots,
     config: options.projectsConfig,
     configFile:
@@ -286,6 +305,35 @@ export async function startServer(options = {}) {
   }, changesPollMs);
   changesTimer.unref?.();
 
+  /** 切换工作区根目录（新建会话时带上的工作目录就是它）：持久化 + 重扫项目 + 重挂改动监听 */
+  function setWorkspaceRoot(dir) {
+    const raw = String(dir || '').trim();
+    if (!raw) return false;
+    const next = path.resolve(raw);
+    if (next === workspaceRoot) return false;
+    try {
+      if (!fs.statSync(next).isDirectory()) return false;
+    } catch {
+      return false;
+    }
+    workspaceRoot = next;
+    writeWorkspaceRoot(next);
+    projectManager.reloadRoots({ baseDir: next });
+    for (const t of changeWatchTimers.values()) clearTimeout(t);
+    changeWatchTimers.clear();
+    for (const w of changeWatchers) {
+      try {
+        w.close();
+      } catch {}
+    }
+    changeWatchers.length = 0;
+    for (const p of projectManager.list()) watchProjectChanges(p);
+    projectChanges.clear();
+    broadcastAll({ type: 'projects', projects: projectManager.list(), changes: {}, workspaceRoot });
+    requestChangesRefresh();
+    return true;
+  }
+
   /* ---------- 单文件 diff（点击「改动文件」行，弹窗审阅） ---------- */
   const DIFF_TEXT_LIMIT = 512 * 1024;
 
@@ -404,7 +452,7 @@ export async function startServer(options = {}) {
 
   projectManager.onEvent((ev) => {
     if (ev.type === 'state') {
-      broadcastAll({ type: 'projects', projects: projectManager.list() });
+      broadcastAll({ type: 'projects', projects: projectManager.list(), workspaceRoot });
       return;
     }
     if (ev.type === 'output') {
@@ -580,6 +628,8 @@ export async function startServer(options = {}) {
         const info = sessionInfo(session);
         send(ws, { type: 'created', reqId: msg.reqId, session: info });
         broadcastAll({ type: 'created', session: info }, ws);
+        // 「新建会话」里配的工作目录就是工作区根目录：切过去并重扫项目
+        setWorkspaceRoot(cwd);
         return;
       }
 
@@ -734,7 +784,7 @@ export async function startServer(options = {}) {
       }
 
       case 'projects_list': {
-        send(ws, { type: 'projects', projects: projectManager.list(), changes: Object.fromEntries(projectChanges) });
+        send(ws, { type: 'projects', projects: projectManager.list(), changes: Object.fromEntries(projectChanges), workspaceRoot });
         return;
       }
 
@@ -755,7 +805,7 @@ export async function startServer(options = {}) {
         set.add(ws);
         ws.projectIds.add(id);
         send(ws, { type: 'project_output', id, data: projectManager.getLogs(id), reset: true });
-        send(ws, { type: 'projects', projects: projectManager.list() });
+        send(ws, { type: 'projects', projects: projectManager.list(), workspaceRoot });
         return;
       }
 
@@ -772,7 +822,7 @@ export async function startServer(options = {}) {
       case 'project_start': {
         projectManager.start(msg.id).catch((err) => {
           send(ws, { type: 'error', message: String((err && err.message) || err) });
-          send(ws, { type: 'projects', projects: projectManager.list() });
+          send(ws, { type: 'projects', projects: projectManager.list(), workspaceRoot });
         });
         return;
       }
@@ -785,7 +835,7 @@ export async function startServer(options = {}) {
       case 'project_restart': {
         projectManager.restart(msg.id).catch((err) => {
           send(ws, { type: 'error', message: String((err && err.message) || err) });
-          send(ws, { type: 'projects', projects: projectManager.list() });
+          send(ws, { type: 'projects', projects: projectManager.list(), workspaceRoot });
         });
         return;
       }
