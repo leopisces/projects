@@ -100,6 +100,42 @@ function openFilePath(rawPath) {
   api.openPath(rawPath, (session && session.cwd) || '').catch(() => {});
 }
 
+/* ---------- 滚轮：pi 会话里转成 PageUp/PageDown 翻页 ----------
+ * pi 的 TUI 进备用屏并开鼠标上报，本来是在自己的鼠标事件处理里滚动的；但 ConPTY 输入侧不会把 SGR
+ * 鼠标序列交给子进程，输出侧还会把 `?1049h`（备用屏）和鼠标模式一起浇掉（xterm 停在普通屏、又没滚动
+ * 历史，滚轮就只能干瞪眼）。pi 的 TUI 自带键盘翻页绑定（tui.altScreen.pageUp = pageUp / pageDown），
+ * 所以对 pi 会话且当前没有滚动历史时，把滚轮转成 PageUp（\x1b[5~）/ PageDown（\x1b[6~）发过去。
+ * 非 pi 会话（普通 cmd 输出，有 scrollback）不走这里，保持 xterm 原生滚轮。 */
+let wheelAcc = 0;
+let wheelLast = 0;
+
+function isPiSession() {
+  const s = state.sessions.find((x) => x.id === props.sessionId);
+  return !!(s && s.launch === 'pi');
+}
+
+function onWheel(ev) {
+  if (!term) return;
+  if (!isPiSession()) return;
+  const buf = term.buffer.active;
+  // 有滚动历史（pi 退出后在 cmd 里跑了普通命令等）就仍让 xterm 原生滚动
+  if (buf.type !== 'alternate' && buf.baseY > 0) return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  const unit = ev.deltaMode === 1 ? 40 : ev.deltaMode === 2 ? 800 : 1;
+  const dy = ev.deltaY * unit;
+  if (!dy) return;
+  const now = performance.now();
+  if (now - wheelLast > 250) wheelAcc = 0;
+  wheelLast = now;
+  wheelAcc += dy;
+  const STEP = 100; // 滚一格 ≈ 100px → 翻一页
+  while (Math.abs(wheelAcc) >= STEP) {
+    sendInput(props.sessionId, wheelAcc < 0 ? '\x1b[5~' : '\x1b[6~');
+    wheelAcc -= Math.sign(wheelAcc) * STEP;
+  }
+}
+
 onMounted(() => {
   term = new Terminal({
     fontFamily: XTERM_FONT_FAMILY,
@@ -133,10 +169,13 @@ onMounted(() => {
   });
   ro.observe(host.value);
 
+  host.value.addEventListener('wheel', onWheel, { passive: false, capture: true });
+
   if (props.active) activate();
 });
 
 onBeforeUnmount(() => {
+  host.value?.removeEventListener('wheel', onWheel, { capture: true });
   ro?.disconnect();
   offData?.dispose();
   offResize?.dispose();

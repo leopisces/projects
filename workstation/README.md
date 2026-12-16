@@ -57,6 +57,7 @@ npm run serve            # 只起服务（node server/index.js，默认 127.0.0.
 - **真 PTY**：`pi`、`vim` 等交互程序可用；窗口大小自适应（FitAddon + resize）；256K 字符输出缓冲，切换会话不丢 scrollback，重连后回放。
 - **拖文件到窗口主区**：从资源管理器拖一个或多个文件到窗口主区（终端/顶栏/空白处，整块主区会亮蓝色虚线框），自动把文件完整路径插入当前会话的终端输入行；含空格的路径自动加双引号，多个用空格连接；没打开会话时提示先开会话。Electron 端由 `electron/preload.cjs` 用 `webUtils.getPathForFile` 取真实路径（Electron 32+ 已无 `File.path`），浏览器模式回退用文件名；拖到侧栏/窗口外沿会被拦下，不会让窗口导航到文件。
 - **终端**：xterm.js 深色主题；`Ctrl+Shift+C/V` 复制粘贴，选中时 `Ctrl+C` 复制；F12/Ctrl+Shift+I 开发者工具，Ctrl+R/F5 刷新。
+- **滚轮**：pi 会话里滑滚轮 = 翻页看历史（ConPTY 会把备用屏/鼠标上报洗掉、鼠标事件也送不进去，所以改成发 PageUp/PageDown 给 pi 的 TUI）；普通 cmd 输出、项目日志走终端自带的滚动历史。
 - **终端里的链接可点击**：pi 输出里的本地路径（`D:/…` / `C:\…` / `~\…`，允许空格与中文）左键点一下用系统默认程序打开（Windows 10 的 ConPTY 会把 OSC 8 链接属性浇掉，所以按文本扫描识别，`file-links.js`）；`http(s)://` 链接同样点开走系统浏览器；文件不存在时不动作。
 - **pi 主题固定为 dark**：启动/续聊 pi 固定带 `--use-theme dark`——Workstation 终端是固定深色，而 pi 的 `theme: system` 要靠终端回复颜色查询，ConPTY 会把 OSC 回复吃掉→ 系统主题退化成灰白，`$` 工具块/代码块的块状背景就没了。
 - **不再有残留字符**：过滤 xterm.js 自动回复的 OSC 颜色查询（`terminal-replies.js`）—— pi 启动时会查终端颜色，回复经 ConPTY 进入 pi 输入解析时会漏出 `6` 之类的字符；不过滤掉后已不再出现。
