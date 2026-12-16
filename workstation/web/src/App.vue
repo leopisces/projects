@@ -17,6 +17,9 @@
         </button>
         <button class="view-tab" :class="{ active: state.view === 'projects' }" @click="switchView('projects')">
           <Icon name="grid" :size="13" /><span>项目</span>
+          <span v-if="runningCount" class="tab-run" :title="`运行中 ${runningCount} 个项目`"
+            ><i class="tab-run-dot"></i>{{ runningCount }}</span
+          >
           <span v-if="totalChanges" class="tab-count amber" title="所有项目改动文件合计">{{ totalChanges }}</span>
         </button>
       </div>
@@ -67,7 +70,7 @@
           <div class="session-meta">
             <div class="session-name" :title="p.name">
               <span class="name-text">{{ p.name }}</span>
-              <span v-if="changeCount(p) > 0" class="change-badge" :title="changeTitle(p)">{{ changeCount(p) }}</span>
+              <span v-if="changeCount(p) > 0" class="change-mark" :title="changeTitle(p)"><i class="change-dot"></i>{{ changeCount(p) }}</span>
             </div>
             <div class="project-sub" :title="p.command || p.rel">
               <span class="kind-tag">{{ kindLabel(p.kind) }}</span>
@@ -195,7 +198,7 @@
             <div class="changes-head" @click="changesOpen = !changesOpen">
               <Icon name="chevron" :size="12" class="group-arrow" :class="{ collapsed: !changesOpen }" />
               <span class="changes-title">改动文件</span>
-              <span v-if="activeChanges.files.length" class="change-badge">{{ activeChanges.files.length }}</span>
+              <span v-if="activeChanges.files.length" class="change-mark"><i class="change-dot"></i>{{ activeChanges.files.length }}</span>
               <span v-else class="changes-clean">工作区干净</span>
               <button class="btn tiny" title="手动刷新改动" @click.stop="refreshProjectChanges">刷新</button>
             </div>
@@ -334,6 +337,8 @@ const activeProject = computed(
   () => state.projects.find((p) => p.id === state.activeProjectId) || null
 );
 const totalChanges = computed(() => state.projects.reduce((n, p) => n + changeCount(p), 0));
+/** 运行中的项目数，标在「项目」页签上（>0 时显示绿点 + 数字） */
+const runningCount = computed(() => state.projects.filter((p) => p.state === 'running').length);
 
 function switchView(view) {
   setView(view);
