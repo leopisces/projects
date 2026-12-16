@@ -55,20 +55,31 @@ test(
   { skip: process.platform !== 'win32' },
   async (t) => {
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-pty-'));
-    t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+    t.after(() => {
+      try {
+        fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      } catch {}
+    });
 
     const p = new PtySession({ id: 'test', cwd, cols: 120, rows: 30 });
     t.after(() => p.kill());
     assert.ok(p.pid > 0);
     assert.equal(p.alive, true);
 
-    // 回显 + 命令输出 = 标记出现至少两次
-    p.write('echo MARK_7F3A\r');
-    await waitFor(
-      () => (p.buffer.match(/MARK_7F3A/g) || []).length >= 2,
-      15000,
-      'echo MARK_7F3A'
-    );
+    // 等 cmd 真起来（有输出）再发键；并发跑测试时 spawn 慢，首条输入可能丢，重试几次
+    await waitFor(() => p.buffer.length > 0, 10000, 'cmd ready');
+    let echoed = false;
+    let lastErr = null;
+    for (let i = 0; i < 5 && !echoed; i++) {
+      p.write('echo MARK_7F3A\r');
+      try {
+        await waitFor(() => (p.buffer.match(/MARK_7F3A/g) || []).length >= 2, 3000, 'echo MARK_7F3A');
+        echoed = true;
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    if (!echoed) throw lastErr || new Error('echo MARK_7F3A failed');
 
     // 起始目录 = 会话目录
     p.write('cd\r');
@@ -106,7 +117,11 @@ test(
   { skip: process.platform !== 'win32' },
   async (t) => {
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-pty-'));
-    t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+    t.after(() => {
+      try {
+        fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      } catch {}
+    });
 
     const p = new PtySession({ id: 'kill-test', cwd, cols: 80, rows: 24 });
     assert.ok(isPidAlive(p.pid));

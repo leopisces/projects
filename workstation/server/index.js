@@ -403,6 +403,139 @@ export async function startServer(options = {}) {
     return { status: 200, body: { ...base, diff, binary, untracked: false, truncated, additions, deletions } };
   }
 
+  /* ---------- 项目文件浏览（文件树 + 文件内容预览） ---------- */
+  const FILE_TEXT_LIMIT = 1024 * 1024;
+  const TREE_IGNORE = new Set([
+    '.git',
+    'node_modules',
+    'dist',
+    'release',
+    'bin',
+    'obj',
+    'data',
+    'build',
+    'target',
+    'coverage',
+    '.nuxt',
+    '.next',
+    '.cache',
+    '.vite',
+    '.venv',
+    'venv',
+    '__pycache__',
+    '.idea',
+    '.vs',
+  ]);
+
+  /** 把相对路径解析到项目目录内；越界返回 null */
+  function insideProject(rootDir, rel) {
+    const norm = String(rel || '')
+      .replace(/\\/g, '/')
+      .replace(/^\/+/, '');
+    const full = path.resolve(rootDir, norm);
+    if (full !== rootDir && !full.startsWith(rootDir + path.sep)) return null;
+    return { rel: norm, full };
+  }
+
+  async function projectTreeAsync(id, relDir) {
+    const project = projectManager.list().find((p) => p.id === id);
+    if (!project) return { status: 404, body: { error: '项目不存在' } };
+    const rootDir = path.resolve(project.dir);
+    const target = insideProject(rootDir, relDir);
+    if (!target) return { status: 400, body: { error: '非法路径' } };
+    let dirents;
+    try {
+      dirents = fs.readdirSync(target.full, { withFileTypes: true });
+    } catch {
+      return { status: 404, body: { error: '目录不存在' } };
+    }
+
+    // 改动标记：git 路径是仓库根相对，换算成项目相对（嵌套在父仓库里的项目带前缀）
+    const prefix = await gitPrefixAsync(rootDir);
+    const changeByPath = new Map();
+    for (const f of projectChanges.get(id)?.files || []) {
+      let p = f.path;
+      if (prefix && p.startsWith(prefix)) p = p.slice(prefix.length);
+      changeByPath.set(p, f);
+    }
+
+    const entries = [];
+    for (const ent of dirents) {
+      const name = ent.name;
+      const rel = target.rel ? `${target.rel}/${name}` : name;
+      const isDir = ent.isDirectory();
+      if (isDir && TREE_IGNORE.has(name.toLowerCase())) continue;
+      const item = { name, path: rel, type: isDir ? 'dir' : 'file' };
+      if (isDir) {
+        for (const p of changeByPath.keys()) {
+          if (p.startsWith(rel + '/')) {
+            item.changed = true;
+            break;
+          }
+        }
+      } else {
+        const ch = changeByPath.get(rel);
+        if (ch) {
+          item.code = ch.code;
+          item.label = ch.label;
+        }
+        try {
+          item.size = fs.statSync(path.join(target.full, name)).size;
+        } catch {}
+      }
+      entries.push(item);
+    }
+    entries.sort((a, b) => {
+      if ((a.type === 'dir') !== (b.type === 'dir')) return a.type === 'dir' ? -1 : 1;
+      return a.name.localeCompare(b.name, 'zh-CN', { numeric: true, sensitivity: 'base' });
+    });
+    return { status: 200, body: { path: target.rel, entries } };
+  }
+
+  async function projectFileAsync(id, relPath) {
+    const project = projectManager.list().find((p) => p.id === id);
+    if (!project) return { status: 404, body: { error: '项目不存在' } };
+    const rootDir = path.resolve(project.dir);
+    const target = insideProject(rootDir, relPath);
+    if (!target || !target.rel) return { status: 400, body: { error: '非法路径' } };
+    let st;
+    try {
+      st = fs.statSync(target.full);
+    } catch {
+      return { status: 404, body: { error: '文件不存在' } };
+    }
+    if (st.isDirectory()) return { status: 400, body: { error: '是目录，无法预览' } };
+    const base = { path: target.rel, size: st.size };
+    let fd = null;
+    try {
+      fd = fs.openSync(target.full, 'r');
+      const headLen = Math.min(st.size, 65536);
+      const head = Buffer.alloc(headLen);
+      fs.readSync(fd, head, 0, headLen, 0);
+      if (head.indexOf(0) !== -1) {
+        return { status: 200, body: { ...base, binary: true, truncated: false, text: '' } };
+      }
+      const want = Math.min(st.size, FILE_TEXT_LIMIT);
+      let text;
+      if (want <= headLen) {
+        text = head.subarray(0, want).toString('utf8');
+      } else {
+        const all = Buffer.alloc(want);
+        fs.readSync(fd, all, 0, want, 0);
+        text = all.toString('utf8');
+      }
+      return { status: 200, body: { ...base, binary: false, truncated: st.size > want, text } };
+    } catch {
+      return { status: 404, body: { error: '读取失败' } };
+    } finally {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {}
+      }
+    }
+  }
+
   // 会话（终端/pi）固定用默认 Node 版本（如 24.14.1），不受 fortoo-web 的 Node 14 或全局 nvm use 影响
   const defaultNodeVersion = projectManager.defaultNodeVersion;
   const defaultNodeBinDir = defaultNodeVersion ? resolveNodeBinDir(defaultNodeVersion, options.nvmHome) : null;
@@ -960,6 +1093,17 @@ export async function startServer(options = {}) {
         return;
       }
       projectDiffAsync(url.searchParams.get('id') || '', url.searchParams.get('path') || '')
+        .then(({ status, body }) => json(res, status, body))
+        .catch((err) => json(res, 500, { error: String((err && err.message) || err) }));
+      return;
+    }
+    if (url.pathname === '/api/project-tree' || url.pathname === '/api/project-file') {
+      if (url.searchParams.get('token') !== token) {
+        json(res, 401, { error: 'unauthorized' });
+        return;
+      }
+      const wanted = url.pathname === '/api/project-tree' ? projectTreeAsync : projectFileAsync;
+      wanted(url.searchParams.get('id') || '', url.searchParams.get('path') || '')
         .then(({ status, body }) => json(res, status, body))
         .catch((err) => json(res, 500, { error: String((err && err.message) || err) }));
       return;

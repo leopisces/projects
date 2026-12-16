@@ -1,37 +1,31 @@
 <template>
-  <div class="modal-mask" @mousedown.self="$emit('close')">
-    <div class="modal diff-modal">
-      <div class="diff-head">
-        <div class="diff-title" :title="relPath">
-          <span class="chg-code" :class="'chg-' + (data.label || 'modified')">{{ data.code || 'M' }}</span>
-          <span class="diff-path">{{ relPath }}</span>
-        </div>
-        <div class="diff-actions">
-          <span v-if="!loading && !error && data.diff" class="diff-stat">
-            <span class="stat-add">+{{ data.additions || 0 }}</span>
-            <span class="stat-del">−{{ data.deletions || 0 }}</span>
-          </span>
-          <button class="btn tiny" title="复制完整路径" @click="copyPath">复制路径</button>
-          <button class="btn tiny" title="用系统默认程序打开" @click="openFile">打开文件</button>
-          <button class="btn tiny" @click="$emit('close')">关闭</button>
-        </div>
-      </div>
+  <div class="file-preview-pane">
+    <div class="files-head preview-head" :class="'chg-' + (data.label || 'modified')">
+      <span class="chg-code">{{ data.code || 'M' }}</span>
+      <span class="preview-path" :title="relPath">{{ relPath }}</span>
+      <span v-if="!loading && !error && data.diff" class="diff-stat">
+        <span class="stat-add">+{{ data.additions || 0 }}</span>
+        <span class="stat-del">−{{ data.deletions || 0 }}</span>
+      </span>
+      <button class="btn tiny" title="复制完整路径" @click="copyPath">复制路径</button>
+      <button class="btn tiny" title="用系统默认程序打开" @click="openFile">打开文件</button>
+      <button class="btn tiny" :title="'返回日志（Esc）'" @click="$emit('close')">返回日志</button>
+    </div>
 
-      <div class="diff-body">
-        <div v-if="loading" class="diff-state">加载中…</div>
-        <div v-else-if="error" class="diff-state err">{{ error }}</div>
-        <div v-else-if="data.binary" class="diff-state">二进制文件，不支持文本预览（可点右上「打开文件」）</div>
-        <div v-else-if="!lines.length" class="diff-state">
-          {{ data.note || '没有可显示的文本差异（可能是空文件、仅权限或换行符变化）' }}
-        </div>
-        <div v-else class="diff-lines">
-          <div v-for="(l, i) in lines" :key="i" class="diff-line" :class="l.cls">
-            <span class="diff-no">{{ l.oldNo }}{{ l.newNo }}</span>
-            <span class="diff-text">{{ l.text }}</span>
-          </div>
-        </div>
-        <div v-if="data.truncated" class="diff-trunc">差异过大，只显示前 512KB</div>
+    <div class="preview-body">
+      <div v-if="loading" class="diff-state">加载中…</div>
+      <div v-else-if="error" class="diff-state err">{{ error }}</div>
+      <div v-else-if="data.binary" class="diff-state">二进制文件，不支持文本预览（可点右上「打开文件」）</div>
+      <div v-else-if="!lines.length" class="diff-state">
+        {{ data.note || '没有可显示的文本差异（可能是空文件、仅权限或换行符变化）' }}
       </div>
+      <div v-else class="diff-lines">
+        <div v-for="(l, i) in lines" :key="i" class="diff-line" :class="l.cls">
+          <span class="diff-no">{{ l.oldNo }}{{ l.newNo }}</span>
+          <span class="diff-text">{{ l.text }}</span>
+        </div>
+      </div>
+      <div v-if="data.truncated" class="diff-trunc">差异过大，只显示前 512KB</div>
     </div>
   </div>
 </template>
@@ -107,7 +101,6 @@ function parseDiff(diffText) {
       oldNo += 1;
       continue;
     }
-    // 上下文行（含空串）
     out.push({ cls: 'ctx', oldNo: pad(oldNo), newNo: pad(newNo), text: line });
     oldNo += 1;
     newNo += 1;

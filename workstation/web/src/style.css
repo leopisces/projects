@@ -683,6 +683,12 @@ button:focus:not(:focus-visible) {
   border-radius: var(--r-sm);
 }
 
+.btn.is-on {
+  border-color: rgba(74, 141, 248, 0.55);
+  background: linear-gradient(180deg, #26364d, #223044);
+  color: #cfe2ff;
+}
+
 .terminals {
   flex: 1;
   min-height: 0;
@@ -720,6 +726,185 @@ button:focus:not(:focus-visible) {
   padding: 6px 0 0 8px;
   overflow: clip;
   background: var(--bg-main);
+}
+
+/* 项目页下半区：左文件树 + 右日志终端 */
+.projects-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 8px;
+  padding-right: 8px;
+  overflow: clip;
+}
+
+/* ---------- 项目文件树 ---------- */
+.files-panel {
+  flex: none;
+  width: 262px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  margin-bottom: 8px;
+  background: #1c1d21;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: var(--shadow-1);
+}
+
+.files-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--line-soft);
+  font-size: 12px;
+  color: #dfe1e6;
+}
+
+.files-title {
+  font-weight: 600;
+}
+
+.files-root {
+  flex: 1;
+  min-width: 0;
+  color: var(--dim);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.files-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 4px 0 8px;
+}
+
+.files-state {
+  color: var(--muted);
+  font-size: 12px;
+  padding: 18px 10px;
+  text-align: center;
+}
+
+.files-state.err {
+  color: #f19c9c;
+}
+
+.file-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px 3px 0;
+  cursor: pointer;
+  font-size: 12px;
+  color: #c6c8cf;
+  white-space: nowrap;
+  transition: background 0.12s;
+}
+
+.file-row:hover {
+  background: #26282d;
+}
+
+.file-arrow {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #6a6d76;
+}
+
+.file-row.dir .file-arrow {
+  color: #8d93a3;
+}
+
+.file-row.dir .file-name {
+  color: #d8dae0;
+}
+
+.file-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.file-chg {
+  flex: none;
+  width: 20px;
+  font-size: 9.5px;
+  line-height: 14px;
+}
+
+.file-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warn);
+  margin-right: 5px;
+}
+
+.file-size {
+  flex: none;
+  color: var(--dim);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  margin-left: 4px;
+}
+
+/* ---------- 文件预览（内联在右侧区域，取代日志终端位置） ---------- */
+.file-preview-pane {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  margin-bottom: 8px;
+  background: #1c1d21;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: var(--shadow-1);
+}
+
+.preview-head {
+  justify-content: flex-start;
+}
+
+.preview-path {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-strong);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.preview-head .file-size {
+  margin-left: 0;
+  margin-right: 4px;
+}
+
+.preview-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: #16171b;
+  padding: 6px 0;
 }
 
 /* ---------- 项目改动文件（git status） ---------- */
@@ -1120,55 +1305,12 @@ button:focus:not(:focus-visible) {
   margin-top: 18px;
 }
 
-/* ---------- 改动文件 diff 审阅弹窗 ---------- */
-.modal.diff-modal {
-  width: min(1120px, 94vw);
-  max-width: 94vw;
-  max-height: 86vh;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.diff-head {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--line);
-  background: #1b1c20;
-}
-
-.diff-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.diff-path {
-  font-family: var(--font-mono);
-  font-size: 12.5px;
-  color: var(--text-strong);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.diff-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-}
-
+/* ---------- 改动文件 diff / 文件预览（右侧内联区域） ---------- */
 .diff-stat {
   font-family: var(--font-mono);
   font-size: 11.5px;
   margin-right: 4px;
+  flex: none;
 }
 
 .stat-add {
@@ -1178,14 +1320,6 @@ button:focus:not(:focus-visible) {
 .stat-del {
   color: var(--danger);
   margin-left: 5px;
-}
-
-.diff-body {
-  flex: 1;
-  min-height: 120px;
-  overflow: auto;
-  background: #16171b;
-  padding: 6px 0;
 }
 
 .diff-state {

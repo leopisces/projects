@@ -44,6 +44,7 @@ const ICONS = {
     '<path d="M14 4h6v6"/><path d="M20 4L10.5 13.5"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
   close: '<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>',
   chevron: '<path d="M6.5 9.5l5.5 5.5 5.5-5.5"/>',
+  file: '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/>',
   send: '<path d="M4 12l16-8-6 16-3-6.5z"/>',
 };
 

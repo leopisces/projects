@@ -370,6 +370,32 @@ export async function fetchProjectDiff(id, relPath) {
   }
 }
 
+/** 列项目目录（一级条目；目录在前、按名排序；带改动标记） */
+export async function fetchProjectTree(id, relDir = '') {
+  try {
+    const q = new URLSearchParams({ token: state.token, id, path: relDir });
+    const res = await fetch(`/api/project-tree?${q.toString()}`);
+    const data = await res.json().catch(() => null);
+    if (!res.ok) return { error: (data && data.error) || `请求失败（${res.status}）` };
+    return data || { error: '返回为空' };
+  } catch {
+    return { error: '网络错误' };
+  }
+}
+
+/** 读项目里某个文件的文本内容（供预览） */
+export async function fetchProjectFile(id, relPath) {
+  try {
+    const q = new URLSearchParams({ token: state.token, id, path: relPath });
+    const res = await fetch(`/api/project-file?${q.toString()}`);
+    const data = await res.json().catch(() => null);
+    if (!res.ok) return { error: (data && data.error) || `请求失败（${res.status}）` };
+    return data || { error: '返回为空' };
+  } catch {
+    return { error: '网络错误' };
+  }
+}
+
 export function selectProject(id) {
   state.view = 'projects';
   state.activeProjectId = id;

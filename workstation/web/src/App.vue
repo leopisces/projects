@@ -142,6 +142,14 @@
         </div>
         <div class="topbar-actions">
           <button
+            class="btn"
+            :class="{ 'is-on': filesOpen }"
+            :title="filesOpen ? '隐藏文件浏览' : '显示文件浏览'"
+            @click="toggleFiles"
+          >
+            <Icon name="folder" :size="13" />文件
+          </button>
+          <button
             class="btn primary"
             :disabled="!canRun(activeProject) || activeProject.state === 'running'"
             @click="startProject(activeProject.id)"
@@ -206,11 +214,38 @@
               </div>
             </div>
           </div>
-          <ProjectPane
-            :key="activeProject.id"
-            :project-id="activeProject.id"
-            :active="state.view === 'projects'"
-          />
+          <div class="projects-body">
+            <ProjectFiles
+              v-if="filesOpen"
+              :key="activeProject.id"
+              :project-id="activeProject.id"
+              :project-dir="activeProject.dir"
+              @open="openFilePreview"
+            />
+            <!-- 右侧区域：点改动文件 → diff；点文件树 → 文件预览；关掉预览回到日志终端 -->
+            <DiffPane
+              v-if="preview && preview.kind === 'diff'"
+              :key="preview.id + ':' + preview.path"
+              :project-id="preview.id"
+              :rel-path="preview.path"
+              :project-dir="preview.dir"
+              @close="preview = null"
+            />
+            <FilePreviewPane
+              v-else-if="preview && preview.kind === 'file'"
+              :key="preview.id + ':' + preview.path"
+              :project-id="preview.id"
+              :rel-path="preview.path"
+              :project-dir="preview.dir"
+              @close="preview = null"
+            />
+            <ProjectPane
+              v-show="!preview"
+              :key="activeProject.id"
+              :project-id="activeProject.id"
+              :active="state.view === 'projects' && !preview"
+            />
+          </div>
         </template>
         <div v-else class="empty-main">
           <div class="empty-badge"><Icon name="grid" :size="28" /></div>
@@ -224,25 +259,19 @@
 
     <NewSessionDialog v-if="showNew" @close="showNew = false" />
     <RenameDialog v-if="renameTarget" :session="renameTarget" @close="renameTarget = null" />
-    <DiffDialog
-      v-if="diffTarget"
-      :key="diffTarget.id + ':' + diffTarget.path"
-      :project-id="diffTarget.id"
-      :rel-path="diffTarget.path"
-      :project-dir="diffTarget.dir"
-      @close="diffTarget = null"
-    />
   </div>
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import TerminalPane from './TerminalPane.vue';
 import ProjectPane from './ProjectPane.vue';
+import ProjectFiles from './ProjectFiles.vue';
 import Icon from './Icon.vue';
 import NewSessionDialog from './NewSessionDialog.vue';
 import RenameDialog from './RenameDialog.vue';
-import DiffDialog from './DiffDialog.vue';
+import DiffPane from './DiffPane.vue';
+import FilePreviewPane from './FilePreviewPane.vue';
 import {
   state,
   initClient,
@@ -266,13 +295,37 @@ import { formatDroppedPaths } from './drop.js';
 
 const showNew = ref(false);
 const renameTarget = ref(null);
-const diffTarget = ref(null);
+/** 右侧区域的预览：null = 日志终端；{ kind:'diff'|'file', id, path, dir } */
+const preview = ref(null);
+const FILES_OPEN_KEY = 'workstation.filesOpen';
+const filesOpen = ref(localStorage.getItem(FILES_OPEN_KEY) !== '0');
 
 function openDiff(relPath) {
   const p = activeProject.value;
   if (!p) return;
-  diffTarget.value = { id: p.id, path: relPath, dir: p.dir };
+  preview.value = { kind: 'diff', id: p.id, path: relPath, dir: p.dir };
 }
+
+function toggleFiles() {
+  filesOpen.value = !filesOpen.value;
+  try {
+    localStorage.setItem(FILES_OPEN_KEY, filesOpen.value ? '1' : '0');
+  } catch {}
+}
+
+function openFilePreview(relPath) {
+  const p = activeProject.value;
+  if (!p) return;
+  preview.value = { kind: 'file', id: p.id, path: relPath, dir: p.dir };
+}
+
+// 切换项目时关掉预览（避免看到上一个项目的文件/diff）
+watch(
+  () => state.activeProjectId,
+  () => {
+    preview.value = null;
+  }
+);
 
 const active = computed(() => state.sessions.find((s) => s.id === state.activeId) || null);
 
