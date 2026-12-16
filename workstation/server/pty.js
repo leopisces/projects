@@ -13,15 +13,16 @@ const DEFAULT_ROWS = 30;
  *   theme=system 要靠终端回复 OSC 10/11/4 颜色查询才能生成彩色主题；ConPTY 会把写回去的
  *   OSC 回复吃掉（只放行 DA1），pi 只能拿到空颜色 → 系统主题退化成无饱和度的灰白主题，
  *   `$` 工具块的块状背景就没了。固定 dark 主题不依赖颜色回复。
- * - 固定 `--tui-mode regular`：pi 默认的 fullscreen 模式要进备用屏（`?1049h`）并开鼠标上报，靠滚轮鼠标事件
- *   自己滚；但 ConPTY 输出侧会把 `?1049h`/鼠标模式浇掉、输入侧会吃掉 SGR 鼠标事件 → 没有滚动历史
- *   也没法翻页。regular 模式「用终端自己的正常滚动历史」（pi 官方描述）：输出直接落在 xterm scrollback 里，
- *   滚轮就是原生逐行滚，选中/复制也走终端自己的。
+ * - 不要用 `--tui-mode regular`：regular 模式把整篇会话放在一个文档里，长会话时只要靠前的行一变（高亮/控件/
+ *   其它异步更新）pi 就 fullRender(true)（`ESC[2J ESC[H ESC[3J` 清屏+清滚动历史+整篇重印），看起就像
+ *   内容突然跳回最前面然后疯狂往下翻页、反复来来回回；fullscreen（默认）只重绘可见屏，没这个问题。
+ *   滚轮逐行滚靠 pi keybindings.json 里的 `tui.altScreen.lineUp: ["f9"]` / `lineDown: ["f10"]`
+ *   （TerminalPane onWheel 发 F9/F10 键；ConPTY 会把鼠标序列/OSC 回复吃掉，但普通按键序列能送到）。
  */
 export function piCommandLine(piCommand = 'pi', piSessionId = null) {
   const parts = [piCommand];
   if (piSessionId) parts.push('--session', piSessionId);
-  parts.push('--use-theme', 'dark', '--tui-mode', 'regular');
+  parts.push('--use-theme', 'dark');
   return parts.join(' ');
 }
 

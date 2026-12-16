@@ -54,7 +54,8 @@ const data = ref({});
 
 const fullPath = computed(() => {
   const dir = String(props.projectDir || '').replace(/[\\/]+$/, '');
-  const rel = String(props.relPath || '').replace(/\//g, '\\');
+  // 嵌套在父仓库里的项目，列表里的 relPath 是仓库根相对（带前缀），磁盘路径要用接口换算后的 projectPath
+  const rel = String((data.value && data.value.projectPath) || props.relPath || '').replace(/\//g, '\\');
   return dir ? `${dir}\\${rel}` : rel;
 });
 
@@ -126,7 +127,7 @@ function copyPath() {
 function openFile() {
   const api = typeof window !== 'undefined' ? window.workstation : null;
   if (!api || typeof api.openPath !== 'function') return;
-  api.openPath(props.relPath, props.projectDir).catch(() => {});
+  api.openPath((data.value && data.value.projectPath) || props.relPath, props.projectDir).catch(() => {});
 }
 
 function onKey(ev) {

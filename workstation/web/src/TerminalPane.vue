@@ -7,7 +7,7 @@ import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
-import { registerPane, unregisterPane, attach, sendInput, sendResize } from './client.js';
+import { registerPane, unregisterPane, attach, sendInput, sendResize, state } from './client.js';
 import { stripTerminalColorReplies } from './terminal-replies.js';
 import { createFileLinkProvider } from './file-links.js';
 import { XTERM_THEME, XTERM_FONT_FAMILY } from './xterm-theme.js';
@@ -23,6 +23,7 @@ let fit = null;
 let ro = null;
 let offData = null;
 let offResize = null;
+let resizeTimer = null;
 
 function doFit() {
   if (!host.value) return false;
@@ -100,19 +101,32 @@ function openFilePath(rawPath) {
   api.openPath(rawPath, (session && session.cwd) || '').catch(() => {});
 }
 
-/* ---------- 滚轮：备用屏 TUI 里转成 PageUp/PageDown 翻页 ----------
- * pi 在 Workstation 里固定跑 `--tui-mode regular`（不进备用屏，输出直接落 xterm scrollback，滚轮原生逐行滚），
- * 正常情况不会走到这里。只有真的进了备用屏、又开了鼠标上报（如其他 TUI 应用/将来 ConPTY 不再浇 ?1049h
- * 时的 fullscreen pi）：滚轮会被 xterm 编译成 SGR 鼠标序列写回 pty，但 ConPTY 输入侧会丢掉鼠标序列 →
- * 没反应。此时拦下 wheel，按每 100px 发 PageUp（\x1b[5~）/ PageDown（\x1b[6~）。 */
+/* ---------- 滚轮 ----------
+ * pi 在 Workstation 里跑 fullscreen（见 server/pty.js piCommandLine）：它自己维护一屏记录，滚轮本靠鼠标事件；
+ * 但 ConPTY 会把 SGR 鼠标序列吃掉、输出侧又把 `?1049h`/鼠标模式浇掉（xterm 停在普通屏、baseY=0、mouseMode=none）。
+ * 所以对 pi 会话且无滚动历史时，把滚轮转成 F9/F10 按键：
+ * pi keybindings.json 已配 `tui.altScreen.lineUp:[f9]` / `lineDown:[f10]`（\x1b[20~ / \x1b[21~，ConPTY 能送到）。
+ * 每格滚轮（100px）发 3 下 → 滚动 3 行。非 pi 会话 / 已有 scrollback 的场景保持 xterm 原生滚轮。
+ * 备用屏 + 鼠标上报的通用兑底仍保留：转 PageUp/PageDown。 */
+const WHEEL_STEP_PX = 100;
+const PI_WHEEL_LINES = 3;
+const KEY_F9 = '\x1b[20~';
+const KEY_F10 = '\x1b[21~';
 let wheelAcc = 0;
 let wheelLast = 0;
+
+function isPiSession() {
+  const s = state.sessions.find((x) => x.id === props.sessionId);
+  return !!(s && s.launch === 'pi');
+}
 
 function onWheel(ev) {
   if (!term) return;
   const buf = term.buffer.active;
-  if (buf.type !== 'alternate') return;
-  if (term.modes.mouseTrackingMode === 'none') return;
+  const alt = buf.type === 'alternate';
+  const mouseOn = term.modes.mouseTrackingMode !== 'none';
+  const piScreen = !alt && !mouseOn && isPiSession() && buf.baseY === 0;
+  if (!piScreen && !(alt && mouseOn)) return;
   ev.preventDefault();
   ev.stopPropagation();
   const unit = ev.deltaMode === 1 ? 40 : ev.deltaMode === 2 ? 800 : 1;
@@ -122,10 +136,11 @@ function onWheel(ev) {
   if (now - wheelLast > 250) wheelAcc = 0;
   wheelLast = now;
   wheelAcc += dy;
-  const STEP = 100; // 滚一格 ≈ 100px → 翻一页
-  while (Math.abs(wheelAcc) >= STEP) {
-    sendInput(props.sessionId, wheelAcc < 0 ? '\x1b[5~' : '\x1b[6~');
-    wheelAcc -= Math.sign(wheelAcc) * STEP;
+  while (Math.abs(wheelAcc) >= WHEEL_STEP_PX) {
+    const up = wheelAcc < 0;
+    if (piScreen) sendInput(props.sessionId, (up ? KEY_F9 : KEY_F10).repeat(PI_WHEEL_LINES));
+    else sendInput(props.sessionId, up ? '\x1b[5~' : '\x1b[6~');
+    wheelAcc -= Math.sign(wheelAcc) * WHEEL_STEP_PX;
   }
 }
 
@@ -154,7 +169,16 @@ onMounted(() => {
     const cleaned = stripTerminalColorReplies(data);
     if (cleaned) sendInput(props.sessionId, cleaned);
   });
-  offResize = term.onResize(({ cols, rows }) => sendResize(props.sessionId, cols, rows));
+  // 窗口/布局变化时 fit 会连续触发 resize：逐个发给 pty 会让 pi 连续 fullRender（清屏+清滚动历史+
+  // 重印整篇记录，长会话看起来就像“内容跳回最前面然后疯狂往下翻页”）。做 200ms 防抖，停下后只发最终尺寸。
+  const queueResize = (cols, rows) => {
+    if (resizeTimer) clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      resizeTimer = null;
+      sendResize(props.sessionId, cols, rows);
+    }, 200);
+  };
+  offResize = term.onResize(({ cols, rows }) => queueResize(cols, rows));
   registerPane(props.sessionId, { term, fit, doFit });
 
   ro = new ResizeObserver(() => {
@@ -168,6 +192,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  if (resizeTimer) clearTimeout(resizeTimer);
   host.value?.removeEventListener('wheel', onWheel, { capture: true });
   ro?.disconnect();
   offData?.dispose();

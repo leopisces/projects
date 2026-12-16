@@ -17,7 +17,7 @@ import {
   findPiSessionFileById,
 } from './pi-sessions.js';
 import { summarizeTitle, cleanTitle } from './pi-title.js';
-import { createProjectManager, resolveNodeBinDir, gitStatusAsync, gitDiffAsync } from './projects.js';
+import { createProjectManager, resolveNodeBinDir, gitStatusAsync, gitDiffAsync, gitPrefixAsync } from './projects.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const ROOT = path.resolve(path.dirname(__filename), '..');
@@ -353,14 +353,17 @@ export async function startServer(options = {}) {
     const rel = String(relPath || '').replace(/\\/g, '/');
     if (!rel) return { status: 400, body: { error: '缺少 path' } };
     const rootDir = path.resolve(project.dir);
-    const full = path.resolve(rootDir, rel);
+    // git status --porcelain 输出的是「相对仓库根」的路径（嵌套在父仓库里的项目带前缀，如 workstation/a.js）→ 换算成相对项目目录
+    const prefix = await gitPrefixAsync(rootDir);
+    const relInProject = prefix && rel.startsWith(prefix) ? rel.slice(prefix.length) : rel;
+    const full = path.resolve(rootDir, relInProject);
     if (full !== rootDir && !full.startsWith(rootDir + path.sep)) {
       return { status: 400, body: { error: '非法路径' } };
     }
 
     const entry = (projectChanges.get(id)?.files || []).find((f) => f.path === rel);
     const untracked = !!entry && entry.label === 'untracked';
-    const base = { path: rel, label: (entry && entry.label) || 'modified', code: (entry && entry.code) || '' };
+    const base = { path: rel, projectPath: relInProject, label: (entry && entry.label) || 'modified', code: (entry && entry.code) || '' };
 
     if (untracked) {
       let buf;
@@ -384,11 +387,11 @@ export async function startServer(options = {}) {
       }
       const lines = text.split(/\r?\n/);
       if (lines.length && lines[lines.length - 1] === '') lines.pop();
-      const diff = `--- /dev/null\n+++ b/${rel}\n@@ -0,0 +1,${lines.length} @@\n${lines.map((l) => `+${l}`).join('\n')}`;
+      const diff = `--- /dev/null\n+++ b/${relInProject}\n@@ -0,0 +1,${lines.length} @@\n${lines.map((l) => `+${l}`).join('\n')}`;
       return { status: 200, body: { ...base, diff, binary: false, untracked: true, truncated, additions: lines.length, deletions: 0 } };
     }
 
-    const r = await gitDiffAsync(project.dir, rel);
+    const r = await gitDiffAsync(rootDir, relInProject);
     let diff = r.text || '';
     const binary = /^Binary files /m.test(diff) || /^GIT binary patch/m.test(diff);
     let truncated = false;

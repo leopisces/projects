@@ -118,6 +118,46 @@ export function gitDiffAsync(dir, relPath, timeoutMs = 8000) {
   });
 }
 
+/**
+ * 当前目录在 git 仓库里的前缀（`rev-parse --show-prefix`），如 `workstation/`；
+ * 仓库根就是该目录时为空串。用于把 `git status --porcelain` 的仓库相路径（如 `workstation/a.js`）
+ * 换算成相对项目目录的路径（`a.js`）——嵌套在父仓库里的项目必需。
+ */
+export function gitPrefixAsync(dir, timeoutMs = 4000) {
+  return new Promise((resolve) => {
+    let out = '';
+    let done = false;
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(v);
+    };
+    let child;
+    try {
+      child = spawn('git', ['-C', dir, 'rev-parse', '--show-prefix'], {
+        stdio: ['ignore', 'pipe', 'ignore'],
+        windowsHide: true,
+      });
+    } catch {
+      resolve('');
+      return;
+    }
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {}
+      finish('');
+    }, timeoutMs);
+    timer.unref?.();
+    child.stdout.on('data', (d) => {
+      out += d.toString('utf8');
+    });
+    child.on('error', () => finish(''));
+    child.on('close', (code) => finish(code === 0 ? out.trim().replace(/\\/g, '/') : ''));
+  });
+}
+
 export function loadProjectsConfig(file) {
   if (!file) return { ...EMPTY_CONFIG };
   try {

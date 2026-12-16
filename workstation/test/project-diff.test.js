@@ -135,3 +135,59 @@ test('HTTP /api/project-diff：鉴权、越权路径、修改/未跟踪/二进�
   assert.equal(body.binary, true);
   assert.equal(body.diff, '');
 });
+
+
+test('HTTP /api/project-diff：嵌套在父仓库里的子项目（路径带仓库前缀）', async (t) => {
+  const distDir = mkTmp('ws-dist-');
+  const dataDir = mkTmp('ws-data-');
+  const codesDir = mkTmp('ws-codes-');
+  // 模拟 D:\Codes\projects\workstation：repo 是 git 仓库根，项目目录是 repo/sub（自身没有 .git）
+  const repo = path.join(codesDir, 'repo');
+  initRepo(repo);
+  fs.writeFileSync(path.join(repo, 'root.txt'), 'r\n');
+  const sub = path.join(repo, 'sub');
+  fs.mkdirSync(sub, { recursive: true });
+  fs.writeFileSync(path.join(sub, 'package.json'), JSON.stringify({ name: 'sub', scripts: { dev: 'node .' } }));
+  fs.writeFileSync(path.join(sub, 'a.txt'), 'v1\n');
+  commitAll(repo);
+  fs.writeFileSync(path.join(sub, 'a.txt'), 'v2\n');
+  fs.writeFileSync(path.join(sub, 'new.txt'), 'n\n');
+
+  const srv = await startServer({
+    port: 0,
+    dataDir,
+    distDir,
+    token: 'tok',
+    codesDir: repo,
+    projectRoots: [repo],
+    projectsConfig: { exclude: [], overrides: {}, extra: [] },
+    changesPollMs: 150,
+  });
+  t.after(async () => {
+    await srv.close();
+    for (const d of [distDir, dataDir, codesDir]) {
+      try {
+        fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 });
+      } catch {}
+    }
+  });
+  await new Promise((r) => setTimeout(r, 600));
+
+  const q = (params) =>
+    `http://127.0.0.1:${srv.port}/api/project-diff?${new URLSearchParams({ token: 'tok', ...params })}`;
+
+  // 项目 id = 'sub'；改动文件路径是 git 仓库根相对的 'sub/a.txt'（带子目录前缀）
+  let res = await fetch(q({ id: 'sub', path: 'sub/a.txt' }));
+  assert.equal(res.status, 200);
+  let body = await res.json();
+  assert.match(body.diff, /-v1/);
+  assert.match(body.diff, /\+v2/);
+  assert.equal(body.projectPath, 'a.txt');
+
+  // 未跟踪文件同样按前缀换算后能读到
+  res = await fetch(q({ id: 'sub', path: 'sub/new.txt' }));
+  assert.equal(res.status, 200);
+  body = await res.json();
+  assert.equal(body.untracked, true);
+  assert.match(body.diff, /\+n/);
+});
