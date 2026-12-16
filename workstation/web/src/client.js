@@ -355,6 +355,19 @@ export function refreshProjectChanges() {
   send({ type: 'project_changes_refresh' });
 }
 
+/** 取单个改动文件的 unified diff（点击「改动文件」行后弹窗审阅） */
+export async function fetchProjectDiff(id, relPath) {
+  try {
+    const q = new URLSearchParams({ token: state.token, id, path: relPath });
+    const res = await fetch(`/api/project-diff?${q.toString()}`);
+    const data = await res.json().catch(() => null);
+    if (!res.ok) return { error: (data && data.error) || `请求失败（${res.status}）` };
+    return data || { error: '返回为空' };
+  } catch {
+    return { error: '网络错误' };
+  }
+}
+
 export function selectProject(id) {
   state.view = 'projects';
   state.activeProjectId = id;

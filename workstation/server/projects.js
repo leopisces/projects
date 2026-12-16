@@ -75,6 +75,49 @@ export function gitStatusAsync(dir, timeoutMs = 8000) {
   });
 }
 
+export function gitDiffAsync(dir, relPath, timeoutMs = 8000) {
+  const run = (args) =>
+    new Promise((resolve) => {
+      let out = '';
+      let done = false;
+      const finish = (v) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve(v);
+      };
+      let child;
+      try {
+        child = spawn('git', ['-C', dir, '-c', 'core.quotepath=false', ...args], {
+          stdio: ['ignore', 'pipe', 'ignore'],
+          windowsHide: true,
+        });
+      } catch {
+        resolve({ ok: false, text: '' });
+        return;
+      }
+      const timer = setTimeout(() => {
+        try {
+          child.kill();
+        } catch {}
+        finish({ ok: false, text: '' });
+      }, timeoutMs);
+      timer.unref?.();
+      child.stdout.on('data', (d) => {
+        if (out.length < 1024 * 1024) out += d.toString('utf8');
+      });
+      child.on('error', () => finish({ ok: false, text: '' }));
+      child.on('close', (code) => {
+        finish({ ok: code === 0, text: out });
+      });
+    });
+  // 相对 HEAD 的 diff（已暂存 + 未暂存都包含）；仓库还没有任何提交时 HEAD 不存在，退回工作区 diff
+  return run(['diff', '--no-color', '--no-ext-diff', 'HEAD', '--', relPath]).then((r) => {
+    if (r.ok) return r;
+    return run(['diff', '--no-color', '--no-ext-diff', '--', relPath]);
+  });
+}
+
 export function loadProjectsConfig(file) {
   if (!file) return { ...EMPTY_CONFIG };
   try {

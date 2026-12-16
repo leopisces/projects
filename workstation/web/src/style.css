@@ -1120,6 +1120,150 @@ button:focus:not(:focus-visible) {
   margin-top: 18px;
 }
 
+/* ---------- 改动文件 diff 审阅弹窗 ---------- */
+.modal.diff-modal {
+  width: min(1120px, 94vw);
+  max-width: 94vw;
+  max-height: 86vh;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.diff-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+  background: #1b1c20;
+}
+
+.diff-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.diff-path {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  color: var(--text-strong);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.diff-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.diff-stat {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  margin-right: 4px;
+}
+
+.stat-add {
+  color: var(--run);
+}
+
+.stat-del {
+  color: var(--danger);
+  margin-left: 5px;
+}
+
+.diff-body {
+  flex: 1;
+  min-height: 120px;
+  overflow: auto;
+  background: #16171b;
+  padding: 6px 0;
+}
+
+.diff-state {
+  color: var(--muted);
+  font-size: 12.5px;
+  padding: 30px 18px;
+  text-align: center;
+}
+
+.diff-state.err {
+  color: #f19c9c;
+}
+
+.diff-lines {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  min-width: max-content;
+}
+
+.diff-line {
+  display: flex;
+  white-space: pre;
+  padding: 0 12px 0 0;
+}
+
+.diff-line .diff-no {
+  flex: none;
+  width: 76px;
+  padding-right: 10px;
+  text-align: right;
+  color: #54565d;
+  user-select: none;
+}
+
+.diff-line .diff-text {
+  flex: 1;
+  color: #c9cbd1;
+}
+
+.diff-line.add {
+  background: rgba(76, 201, 176, 0.1);
+}
+
+.diff-line.add .diff-text {
+  color: #a8e6d4;
+}
+
+.diff-line.del {
+  background: rgba(226, 117, 126, 0.1);
+}
+
+.diff-line.del .diff-text {
+  color: #f0b6bb;
+}
+
+.diff-line.hunk {
+  background: rgba(74, 141, 248, 0.1);
+  margin-top: 4px;
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+
+.diff-line.hunk .diff-text {
+  color: #8fb8ff;
+}
+
+.diff-line.meta .diff-text {
+  color: #66686f;
+}
+
+.diff-trunc {
+  padding: 8px 14px;
+  font-size: 11.5px;
+  color: var(--warn);
+  border-top: 1px solid var(--line-soft);
+}
+
 /* ============ 滚动条 ============ */
 ::-webkit-scrollbar {
   width: 10px;

@@ -197,8 +197,8 @@
                 :key="f.path"
                 class="change-row"
                 :class="'chg-' + f.label"
-                :title="'点击复制完整路径：' + f.path"
-                @click="copyChangePath(f.path)"
+                :title="'点击查看改动：' + f.path"
+                @click="openDiff(f.path)"
               >
                 <span class="chg-code">{{ f.code }}</span>
                 <span class="chg-path">{{ f.path }}</span>
@@ -224,6 +224,14 @@
 
     <NewSessionDialog v-if="showNew" @close="showNew = false" />
     <RenameDialog v-if="renameTarget" :session="renameTarget" @close="renameTarget = null" />
+    <DiffDialog
+      v-if="diffTarget"
+      :key="diffTarget.id + ':' + diffTarget.path"
+      :project-id="diffTarget.id"
+      :rel-path="diffTarget.path"
+      :project-dir="diffTarget.dir"
+      @close="diffTarget = null"
+    />
   </div>
 </template>
 
@@ -234,6 +242,7 @@ import ProjectPane from './ProjectPane.vue';
 import Icon from './Icon.vue';
 import NewSessionDialog from './NewSessionDialog.vue';
 import RenameDialog from './RenameDialog.vue';
+import DiffDialog from './DiffDialog.vue';
 import {
   state,
   initClient,
@@ -257,6 +266,13 @@ import { formatDroppedPaths } from './drop.js';
 
 const showNew = ref(false);
 const renameTarget = ref(null);
+const diffTarget = ref(null);
+
+function openDiff(relPath) {
+  const p = activeProject.value;
+  if (!p) return;
+  diffTarget.value = { id: p.id, path: relPath, dir: p.dir };
+}
 
 const active = computed(() => state.sessions.find((s) => s.id === state.activeId) || null);
 
@@ -359,16 +375,6 @@ function changeLabel(label) {
     conflict: '冲突',
   };
   return map[label] || label || '';
-}
-
-function copyChangePath(rel) {
-  const p = activeProject.value;
-  if (!p) return;
-  const full = `${p.dir.replace(/[\\/]+$/, '')}\\${rel.replace(/\//g, '\\')}`;
-  navigator.clipboard
-    ?.writeText(full)
-    .then(() => showMessage(`已复制：${full}`))
-    .catch(() => {});
 }
 
 /* ---------- 侧栏：按创建日期分组 ---------- */

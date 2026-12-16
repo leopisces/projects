@@ -17,7 +17,7 @@ import {
   findPiSessionFileById,
 } from './pi-sessions.js';
 import { summarizeTitle, cleanTitle } from './pi-title.js';
-import { createProjectManager, resolveNodeBinDir, gitStatusAsync } from './projects.js';
+import { createProjectManager, resolveNodeBinDir, gitStatusAsync, gitDiffAsync } from './projects.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const ROOT = path.resolve(path.dirname(__filename), '..');
@@ -285,6 +285,72 @@ export async function startServer(options = {}) {
     requestChangesRefresh();
   }, changesPollMs);
   changesTimer.unref?.();
+
+  /* ---------- 单文件 diff（点击「改动文件」行，弹窗审阅） ---------- */
+  const DIFF_TEXT_LIMIT = 512 * 1024;
+
+  function countDiffStats(diffText) {
+    let additions = 0;
+    let deletions = 0;
+    for (const line of String(diffText || '').split('\n')) {
+      if (line.startsWith('+') && !line.startsWith('+++')) additions++;
+      else if (line.startsWith('-') && !line.startsWith('---')) deletions++;
+    }
+    return { additions, deletions };
+  }
+
+  async function projectDiffAsync(id, relPath) {
+    const project = projectManager.list().find((p) => p.id === id);
+    if (!project) return { status: 404, body: { error: '项目不存在' } };
+    const rel = String(relPath || '').replace(/\\/g, '/');
+    if (!rel) return { status: 400, body: { error: '缺少 path' } };
+    const rootDir = path.resolve(project.dir);
+    const full = path.resolve(rootDir, rel);
+    if (full !== rootDir && !full.startsWith(rootDir + path.sep)) {
+      return { status: 400, body: { error: '非法路径' } };
+    }
+
+    const entry = (projectChanges.get(id)?.files || []).find((f) => f.path === rel);
+    const untracked = !!entry && entry.label === 'untracked';
+    const base = { path: rel, label: (entry && entry.label) || 'modified', code: (entry && entry.code) || '' };
+
+    if (untracked) {
+      let buf;
+      try {
+        const st = fs.statSync(full);
+        if (!st.isFile()) {
+          return { status: 200, body: { ...base, diff: '', binary: false, untracked: true, truncated: false, additions: 0, deletions: 0, note: '目录，无法预览' } };
+        }
+        buf = fs.readFileSync(full);
+      } catch {
+        return { status: 404, body: { error: '文件不存在（可能已被删除）' } };
+      }
+      if (buf.indexOf(0) !== -1) {
+        return { status: 200, body: { ...base, diff: '', binary: true, untracked: true, truncated: false, additions: 0, deletions: 0 } };
+      }
+      let text = buf.toString('utf8');
+      let truncated = false;
+      if (buf.length > DIFF_TEXT_LIMIT) {
+        text = text.slice(0, DIFF_TEXT_LIMIT);
+        truncated = true;
+      }
+      const lines = text.split(/\r?\n/);
+      if (lines.length && lines[lines.length - 1] === '') lines.pop();
+      const diff = `--- /dev/null\n+++ b/${rel}\n@@ -0,0 +1,${lines.length} @@\n${lines.map((l) => `+${l}`).join('\n')}`;
+      return { status: 200, body: { ...base, diff, binary: false, untracked: true, truncated, additions: lines.length, deletions: 0 } };
+    }
+
+    const r = await gitDiffAsync(project.dir, rel);
+    let diff = r.text || '';
+    const binary = /^Binary files /m.test(diff) || /^GIT binary patch/m.test(diff);
+    let truncated = false;
+    if (diff.length > DIFF_TEXT_LIMIT) {
+      diff = diff.slice(0, DIFF_TEXT_LIMIT);
+      truncated = true;
+    }
+    const { additions, deletions } = countDiffStats(diff);
+    return { status: 200, body: { ...base, diff, binary, untracked: false, truncated, additions, deletions } };
+  }
 
   // 会话（终端/pi）固定用默认 Node 版本（如 24.14.1），不受 fortoo-web 的 Node 14 或全局 nvm use 影响
   const defaultNodeVersion = projectManager.defaultNodeVersion;
@@ -833,6 +899,16 @@ export async function startServer(options = {}) {
         return;
       }
       json(res, 200, listPiDirs(homeDir));
+      return;
+    }
+    if (url.pathname === '/api/project-diff') {
+      if (url.searchParams.get('token') !== token) {
+        json(res, 401, { error: 'unauthorized' });
+        return;
+      }
+      projectDiffAsync(url.searchParams.get('id') || '', url.searchParams.get('path') || '')
+        .then(({ status, body }) => json(res, status, body))
+        .catch((err) => json(res, 500, { error: String((err && err.message) || err) }));
       return;
     }
     if (req.method !== 'GET' && req.method !== 'HEAD') {
