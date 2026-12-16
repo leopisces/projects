@@ -12,12 +12,16 @@ const DEFAULT_ROWS = 30;
  * - 固定 `--use-theme dark`：Workstation 的 xterm 主题是固定的深色（#1e1e1e），而 pi 的
  *   theme=system 要靠终端回复 OSC 10/11/4 颜色查询才能生成彩色主题；ConPTY 会把写回去的
  *   OSC 回复吃掉（只放行 DA1），pi 只能拿到空颜色 → 系统主题退化成无饱和度的灰白主题，
- *   `$` 工具块的块状背景就没了。固定 dark 主题不依赖颜色回复，启动/续聊都带上。
+ *   `$` 工具块的块状背景就没了。固定 dark 主题不依赖颜色回复。
+ * - 固定 `--tui-mode regular`：pi 默认的 fullscreen 模式要进备用屏（`?1049h`）并开鼠标上报，靠滚轮鼠标事件
+ *   自己滚；但 ConPTY 输出侧会把 `?1049h`/鼠标模式浇掉、输入侧会吃掉 SGR 鼠标事件 → 没有滚动历史
+ *   也没法翻页。regular 模式「用终端自己的正常滚动历史」（pi 官方描述）：输出直接落在 xterm scrollback 里，
+ *   滚轮就是原生逐行滚，选中/复制也走终端自己的。
  */
 export function piCommandLine(piCommand = 'pi', piSessionId = null) {
   const parts = [piCommand];
   if (piSessionId) parts.push('--session', piSessionId);
-  parts.push('--use-theme', 'dark');
+  parts.push('--use-theme', 'dark', '--tui-mode', 'regular');
   return parts.join(' ');
 }
 
