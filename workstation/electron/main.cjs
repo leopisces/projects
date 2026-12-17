@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { fileURLToPath } = require('node:url');
-const { app, BrowserWindow, dialog, ipcMain, shell, Notification } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, shell, Notification, clipboard } = require('electron');
 const { spawnServer, killServer } = require('./launch.cjs');
 
 const SMOKE = process.argv.includes('--smoke');
@@ -127,6 +127,36 @@ function writeSmokeResult(text) {
   try {
     fs.writeFileSync(SMOKE_OUT, text, 'utf8');
   } catch {}
+}
+
+/** Windows 资源管理器复制文件后剪贴板里是 CF_HDROP（FileNameW）→ 解出真实路径列表（只保留存在的） */
+function readClipboardFilePaths() {
+  try {
+    if (!clipboard || typeof clipboard.readBuffer !== 'function') return [];
+    const decode = (buf, enc) => {
+      if (!buf || !buf.length) return [];
+      return buf
+        .toString(enc)
+        .split('\u0000')
+        .map((s) => s.replace(/\u0000/g, '').trim())
+        .filter(Boolean);
+    };
+    let paths = decode(clipboard.readBuffer('FileNameW'), 'utf16le');
+    if (!paths.length) paths = decode(clipboard.readBuffer('FileName'), 'latin1');
+    const seen = new Set();
+    const out = [];
+    for (const p of paths) {
+      const key = p.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      try {
+        if (fs.existsSync(p)) out.push(p);
+      } catch {}
+    }
+    return out;
+  } catch {
+    return [];
+  }
 }
 
 function shutdownServer() {
@@ -253,6 +283,11 @@ if (!app.requestSingleInstanceLock()) {
         }
       } catch {}
       return false;
+    });
+
+    // 需求输入框粘贴文件：同步读剪贴板里的文件路径（CF_HDROP / FileNameW），普通文本粘贴不受影响
+    ipcMain.on('ws:clipboard-files-sync', (ev) => {
+      ev.returnValue = readClipboardFilePaths();
     });
 
     // 任务需要人工接入 / 待验收等系统通知：在主进程弹系统通知（Windows 更可靠，可闪任务栏），点击后把窗口拉到前台

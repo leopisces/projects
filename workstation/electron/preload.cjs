@@ -19,4 +19,12 @@ contextBridge.exposeInMainWorld('workstation', {
   // 任务需要人工接入 / 待验收等系统通知：走主进程 Notification（点击拉回窗口 + 闪任务栏）
   notify: (title, body) =>
     ipcRenderer.invoke('ws:notify', { title: String(title || ''), body: String(body || '') }),
+  // 需求输入框里 Ctrl+V 粘贴「资源管理器复制的文件」：同步返回剪贴板里的文件路径列表
+  readClipboardFiles: () => {
+    try {
+      return ipcRenderer.sendSync('ws:clipboard-files-sync') || [];
+    } catch {
+      return [];
+    }
+  },
 });

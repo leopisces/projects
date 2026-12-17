@@ -1,5 +1,12 @@
 <template>
-  <div class="tasks-view">
+  <div
+    class="tasks-view"
+    :class="{ 'drag-over': dragOver }"
+    @dragenter.prevent.stop="onDragEnter"
+    @dragover.prevent.stop="onDragOver"
+    @dragleave.prevent.stop="onDragLeave"
+    @drop.prevent.stop="onDropFiles"
+  >
     <div class="tasks-column">
       <header class="tasks-head">
         <div>
@@ -15,9 +22,10 @@
           class="composer-input"
           rows="2"
           spellcheck="false"
-          placeholder="把需求贴在这里…  多条需求之间空一行，或写成列表（1. / -）"
+          placeholder="把需求贴在这里… 多条空一行，或写成列表（1. / -）；可拖入 / 粘贴文件"
           @input="autoGrow"
           @keydown="onKeydown"
+          @paste="onPaste"
         ></textarea>
         <div class="composer-bar">
           <div class="composer-opts">
@@ -185,6 +193,7 @@ import {
   requestNotify,
 } from './client.js';
 import { splitRequirements, parseRequirementItem } from './task-input.js';
+import { formatDroppedPaths } from './drop.js';
 
 const draft = ref('');
 const inputEl = ref(null);
@@ -274,6 +283,96 @@ function onKeydown(ev) {
     ev.preventDefault();
     submit();
   }
+}
+
+/* ---------- 需求框拖入 / 粘贴文件（插入完整路径，与会话终端一致） ---------- */
+const dragOver = ref(false);
+let dragDepth = 0;
+
+function filePathOf(f) {
+  try {
+    const api = typeof window !== 'undefined' ? window.workstation : null;
+    const p = api && api.getPathForFile ? api.getPathForFile(f) : '';
+    if (p) return p;
+  } catch {}
+  return f && f.name ? f.name : '';
+}
+
+function insertIntoDraft(text) {
+  const add = String(text || '');
+  if (!add) return;
+  const el = inputEl.value;
+  const cur = draft.value;
+  if (!el) {
+    draft.value = cur ? `${cur}${/\s$/.test(cur) ? '' : ' '}${add}` : add;
+    nextTick(autoGrow);
+    return;
+  }
+  const start = typeof el.selectionStart === 'number' ? el.selectionStart : cur.length;
+  const end = typeof el.selectionEnd === 'number' ? el.selectionEnd : cur.length;
+  let before = cur.slice(0, start);
+  let after = cur.slice(end);
+  if (before && !/\s$/.test(before)) before += ' ';
+  if (after && !/^\s/.test(after)) after = ' ' + after;
+  draft.value = `${before}${add}${after}`;
+  const pos = before.length + add.length;
+  nextTick(() => {
+    try {
+      el.focus();
+      el.setSelectionRange(pos, pos);
+    } catch {}
+    autoGrow();
+  });
+}
+
+function onDragEnter(ev) {
+  const types = ev.dataTransfer ? Array.from(ev.dataTransfer.types || []) : [];
+  if (!types.includes('Files')) return;
+  dragDepth += 1;
+  dragOver.value = true;
+}
+
+function onDragOver(ev) {
+  if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy';
+}
+
+function onDragLeave() {
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) dragOver.value = false;
+}
+
+function onDropFiles(ev) {
+  dragDepth = 0;
+  dragOver.value = false;
+  const files = ev.dataTransfer ? Array.from(ev.dataTransfer.files || []) : [];
+  const paths = files.map(filePathOf).filter(Boolean);
+  if (!paths.length) return;
+  insertIntoDraft(formatDroppedPaths(paths));
+}
+
+function onPaste(ev) {
+  const dt = ev.clipboardData;
+  const files = dt ? Array.from(dt.files || []) : [];
+  if (files.length) {
+    const paths = files.map(filePathOf).filter(Boolean);
+    const text = formatDroppedPaths(paths);
+    if (text) {
+      ev.preventDefault();
+      insertIntoDraft(text);
+    }
+    return;
+  }
+  // Electron：资源管理器复制文件后剪贴板是 CF_HDROP → 读真实路径；普通文本照常粘贴
+  try {
+    const api = typeof window !== 'undefined' ? window.workstation : null;
+    if (api && typeof api.readClipboardFiles === 'function') {
+      const paths = api.readClipboardFiles();
+      if (Array.isArray(paths) && paths.length) {
+        ev.preventDefault();
+        insertIntoDraft(formatDroppedPaths(paths));
+      }
+    }
+  } catch {}
 }
 
 async function submit() {
