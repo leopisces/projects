@@ -878,7 +878,8 @@ export async function startServer(options = {}) {
     return updated;
   }
 
-  async function inspectTaskGit(taskId, cwd) {
+  /** 只读核对工作目录 git 状态：{ isRepo, files, clean, sha, subject } */
+  async function computeTaskGit(cwd) {
     let git = { isRepo: false };
     try {
       const st = await gitStatusAsync(cwd);
@@ -893,8 +894,18 @@ export async function startServer(options = {}) {
         };
       }
     } catch {}
+    return git;
+  }
+
+  async function inspectTaskGit(taskId, cwd) {
+    const git = await computeTaskGit(cwd);
     const updated = taskStore.update(taskId, { git });
     if (updated) broadcastTask(updated);
+  }
+
+  /** 是否需要 commit/push：只有在 git 仓库内且工作区有改动时才需要；只读任务/无改动/非 git 目录→直接验收完成 */
+  function taskNeedsCommit(task) {
+    return !!(task && task.git && task.git.isRepo && !task.git.clean);
   }
 
   function startTask(task) {
@@ -972,7 +983,7 @@ export async function startServer(options = {}) {
     }
   }
 
-  function handleTaskEvent(body) {
+  async function handleTaskEvent(body) {
     if (!body || typeof body !== 'object') return { status: 400, body: { error: 'bad body' } };
     const taskId = typeof body.taskId === 'string' ? body.taskId : '';
     const task = taskId ? taskStore.get(taskId) : null;
@@ -1032,6 +1043,8 @@ export async function startServer(options = {}) {
       }
       // 未经用户确认的 done 也强制进待验收；needs_human 原样；其余进待验收
       const status = requested === 'needs_human' ? 'needs_human' : 'review';
+      // 待验收时先只读核对工作区：有改动 → 卡片显示「确认并提交推送」；无改动/非 git → 「确认验收」直接完成
+      const git = status === 'review' ? await computeTaskGit(task.cwd) : undefined;
       finishTask(task.id, {
         status,
         summary: rawSummary || null,
@@ -1042,6 +1055,7 @@ export async function startServer(options = {}) {
               ? null
               : '未附验收证据文件，请打开会话确认',
         evidence: evidence.length ? evidence : task.evidence || [],
+        ...(git ? { git } : {}),
         endedAt: now,
       });
       return { status: 200, body: { ok: true } };
@@ -1064,6 +1078,7 @@ export async function startServer(options = {}) {
         return { status: 200, body: { ok: true } };
       }
       const status = cls.status === 'needs_human' ? 'needs_human' : 'review';
+      const git = status === 'review' ? await computeTaskGit(task.cwd) : undefined;
       finishTask(task.id, {
         status,
         summary: cls.summary || null,
@@ -1072,6 +1087,7 @@ export async function startServer(options = {}) {
             ? cls.reason || 'AI 上报需要人工协助'
             : 'AI 未显式调用 workstation_report 上报验收证据，请打开会话确认',
         evidence: task.evidence || [],
+        ...(git ? { git } : {}),
         endedAt: now,
       });
       return { status: 200, body: { ok: true } };
@@ -1088,6 +1104,45 @@ export async function startServer(options = {}) {
       return { status: 200, body: { ok: true } };
     }
     return { status: 200, body: { ok: true } };
+  }
+
+  /**
+   * 用户点「确认」：
+   * - 工作区有改动（git.isRepo && !clean）→ committing，向子会话 PTY 写入确认消息让子 agent commit+push，等它报 done
+   * - 无改动（只读需求 / 非 git 目录）→ 无需提交推送，直接验收通过置 done
+   */
+  async function confirmTaskAsync(ws, msg) {
+    const task = taskStore.get(typeof msg.id === 'string' ? msg.id : '');
+    if (!task) {
+      send(ws, { type: 'error', message: '任务不存在' });
+      return;
+    }
+    if (task.status !== 'review') {
+      send(ws, { type: 'error', message: '只有「待验收」的任务才能确认' });
+      return;
+    }
+    let git = task.git;
+    if (!git) {
+      git = await computeTaskGit(task.cwd);
+      const updated = taskStore.update(task.id, { git });
+      if (updated) broadcastTask(updated);
+      task.git = git;
+    }
+    if (!taskNeedsCommit(task)) {
+      const updated = taskStore.update(task.id, { status: 'done', reason: null, endedAt: new Date().toISOString() });
+      if (updated) broadcastTask(updated);
+      return;
+    }
+    const p = task.sessionId ? ptys.get(task.sessionId) : null;
+    if (!p || !p.alive) {
+      send(ws, { type: 'error', message: '任务会话未在运行：请先点「打开会话」，等会话打开后再确认提交' });
+      return;
+    }
+    const updated = taskStore.update(task.id, { status: 'committing', reason: null, endedAt: null });
+    broadcastTask(updated);
+    const text =
+      '用户已在 Workstation 确认验收通过。请现在按项目规范执行 git add / git commit / git push（提交信息写清改动范围与验证结果）；完成后调用 workstation_report 上报 status="done"，summary 写清 commit hash / 分支 / 推送结果；若提交或推送失败，请上报 status="needs_human" 并说明原因。';
+    p.write(`${text}\r`);
   }
 
   function spawnSessionPty(session, cols, rows, launchExtra) {
@@ -1350,25 +1405,9 @@ export async function startServer(options = {}) {
       }
 
       case 'task_confirm': {
-        const task = taskStore.get(typeof msg.id === 'string' ? msg.id : '');
-        if (!task) {
-          send(ws, { type: 'error', message: '任务不存在' });
-          return;
-        }
-        if (task.status !== 'review') {
-          send(ws, { type: 'error', message: '只有「待验收」的任务才能确认提交' });
-          return;
-        }
-        const p = task.sessionId ? ptys.get(task.sessionId) : null;
-        if (!p || !p.alive) {
-          send(ws, { type: 'error', message: '任务会话未在运行：请先点「打开会话」，等会话打开后再确认提交' });
-          return;
-        }
-        const updated = taskStore.update(task.id, { status: 'committing', reason: null, endedAt: null });
-        broadcastTask(updated);
-        const text =
-          '用户已在 Workstation 确认验收通过。请现在按项目规范执行 git add / git commit / git push（提交信息写清改动范围与验证结果）；完成后调用 workstation_report 上报 status="done"，summary 写清 commit hash / 分支 / 推送结果；若提交或推送失败，请上报 status="needs_human" 并说明原因。';
-        p.write(`${text}\r`);
+        confirmTaskAsync(ws, msg).catch((err) => {
+          send(ws, { type: 'error', message: String((err && err.message) || err) });
+        });
         return;
       }
 
@@ -1623,10 +1662,8 @@ export async function startServer(options = {}) {
         return;
       }
       readJsonBody(req, 256 * 1024)
-        .then((body) => {
-          const out = handleTaskEvent(body);
-          json(res, out.status, out.body);
-        })
+        .then((body) => handleTaskEvent(body))
+        .then((out) => json(res, out.status, out.body))
         .catch((err) => json(res, 400, { error: String((err && err.message) || err) }));
       return;
     }

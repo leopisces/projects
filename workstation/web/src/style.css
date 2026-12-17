@@ -2130,6 +2130,19 @@ button:focus:not(:focus-visible) {
   color: var(--warn);
 }
 
+.task-nochange {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.task-nochange .ico {
+  color: var(--run);
+}
+
 .task-git {
   display: flex;
   align-items: center;

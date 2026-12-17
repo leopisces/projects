@@ -284,8 +284,8 @@ function notifyTaskChange(prev, task) {
     pushTaskToast('review', '需求待验收', text, task.id);
     systemNotify('Workstation · 需求待验收', text);
   } else if (task.status === 'done') {
-    pushTaskToast('done', '需求已完成并推送', line(task.summary) || snippet, task.id);
-    systemNotify('Workstation · 需求已完成并推送', line(task.summary) || snippet);
+    pushTaskToast('done', '需求已完成', line(task.summary) || snippet, task.id);
+    systemNotify('Workstation · 需求已完成', line(task.summary) || snippet);
   } else if (task.status === 'needs_human') {
     const text = line(task.reason || task.summary) || snippet;
     pushTaskToast('warn', '需要人工协助', text, task.id);

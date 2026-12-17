@@ -20,6 +20,7 @@ test('buildTaskPrompt：包含编号/目录/证据目录 + 验收证据与「确
   assert.match(p, /evidence=\[/);
   assert.match(p, /tests\.md/);
   assert.match(p, /截图/);
+  assert.match(p, /无需提交推送/);
   assert.match(p, /不需要文档/);
   assert.match(p, /在收到用户确认消息之前，不要上报 status="done"/);
 });

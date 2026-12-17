@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { WebSocket } from 'ws';
 import { startServer } from '../server/index.js';
 
@@ -10,6 +11,20 @@ function safeRm(p) {
   try {
     fs.rmSync(p, { recursive: true, force: true, maxRetries: 8, retryDelay: 120 });
   } catch {}
+}
+
+/** 建一个带初始提交的干净 git 仓库（测试用） */
+function initGitRepo(dir) {
+  const run = (args) => {
+    const r = spawnSync('git', args, { cwd: dir, encoding: 'utf8', windowsHide: true });
+    assert.equal(r.status, 0, `git ${args.join(' ')} failed: ${r.stderr}`);
+  };
+  run(['init']);
+  run(['config', 'user.email', 'test@example.com']);
+  run(['config', 'user.name', 'Test']);
+  fs.writeFileSync(path.join(dir, 'app.txt'), 'v1\n');
+  run(['add', '.']);
+  run(['-c', 'commit.gpgsign=false', 'commit', '-m', 'init']);
 }
 
 function makeClient(url) {
@@ -121,6 +136,9 @@ test('WS 派发需求：证据 → 待验收 → 确认提交 → done；未确�
   const distDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task-dist-'));
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task-data-'));
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task-cwd-'));
+  const roCwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task-ro-'));
+  initGitRepo(cwd);
+  initGitRepo(roCwd);
   const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task-home-'));
   const srv = await startServer({
     port: 0,
@@ -134,7 +152,7 @@ test('WS 派发需求：证据 → 待验收 → 确认提交 → done；未确�
   });
   t.after(async () => {
     await srv.close();
-    for (const d of [distDir, dataDir, cwd, homeDir]) safeRm(d);
+    for (const d of [distDir, dataDir, cwd, roCwd, homeDir]) safeRm(d);
   });
   const client = makeClient(`ws://127.0.0.1:${srv.port}/ws?token=tok`);
   t.after(() => client.close());
@@ -196,6 +214,9 @@ test('WS 派发需求：证据 → 待验收 → 确认提交 → done；未确�
   assert.equal(srv.tasks.get(t2.id).status, 'queued');
   assert.equal(srv.tasks.get(t2.id).sessionId, null);
 
+  // 模拟子会话改了项目文件（工作区变脏）→ 待验收时必须走「确认并提交推送」
+  fs.writeFileSync(path.join(cwd, 'app.txt'), 'v1\nv2\n');
+
   // 写证据 → 上报 review（只接受证据目录内真实存在的文件）
   writeEvidence(dataDir, t1.id, 'tests.md', 'npm test 65 pass');
   writeEvidence(dataDir, t1.id, 'shot.png', Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
@@ -216,6 +237,8 @@ test('WS 派发需求：证据 → 待验收 → 确认提交 → done；未确�
   assert.match(review1.task.summary, /npm test 全绿/);
   assert.deepEqual(review1.task.evidence, ['tests.md', 'shot.png']);
   assert.ok(review1.task.endedAt);
+  assert.equal(review1.task.git.isRepo, true);
+  assert.equal(review1.task.git.clean, false);
 
   // 证据接口：token 校验 + 内容 + 越界/不存在 404
   const evBase = `http://127.0.0.1:${srv.port}/api/task-evidence`;
@@ -324,6 +347,42 @@ test('WS 派发需求：证据 → 待验收 → 确认提交 → done；未确�
   assert.equal(fail.tasks.length, 0);
   assert.match(fail.error, /工作目录不存在/);
 
+  // 只读任务（干净 git 仓库，无改动）：待验收 → 点确认直接置 done，不进入 committing、不发确认消息
+  client.send({ type: 'task_submit', reqId: 4, items: [{ text: '只读盘点一下', cwd: roCwd }] });
+  const subRo = await client.waitFor((m) => m.type === 'task_submitted' && m.reqId === 4, 5000, 'submitted ro');
+  const roTask = subRo.tasks[0];
+  await client.waitFor(
+    (m) => m.type === 'task' && m.task.id === roTask.id && m.task.status === 'running',
+    15000,
+    'ro running'
+  );
+  writeEvidence(dataDir, roTask.id, 'tests.md', '只读盘点，无需提交');
+  await postJson(eventUrl, {
+    taskId: roTask.id,
+    event: 'report',
+    status: 'review',
+    summary: '只读盘点完成：无改动、无需提交推送',
+    evidence: ['tests.md'],
+  });
+  const roReview = await client.waitFor(
+    (m) => m.type === 'task' && m.task.id === roTask.id && m.task.status === 'review',
+    5000,
+    'ro review'
+  );
+  assert.equal(roReview.task.git.isRepo, true);
+  assert.equal(roReview.task.git.clean, true);
+  client.send({ type: 'task_confirm', id: roTask.id });
+  const roDone = await client.waitFor(
+    (m) => m.type === 'task' && m.task.id === roTask.id && m.task.status === 'done',
+    5000,
+    'ro done directly'
+  );
+  assert.match(roDone.task.summary, /无需提交/);
+  assert.equal(
+    client.inbox.some((m) => m.type === 'task' && m.task.id === roTask.id && m.task.status === 'committing'),
+    false
+  );
+
   const saved = JSON.parse(fs.readFileSync(path.join(dataDir, 'tasks.json'), 'utf8'));
   assert.ok(saved.tasks.some((x) => x.id === t2.id && x.status === 'review'));
   assert.ok(saved.tasks.some((x) => x.id === t3.id && x.status === 'interrupted'));
@@ -333,6 +392,7 @@ test('服务启动恢复：running → interrupted、queued 自动续派；revie
   const distDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task2-dist-'));
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task2-data-'));
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task2-cwd-'));
+  initGitRepo(cwd);
   const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task2-home-'));
   const now = new Date().toISOString();
   fs.writeFileSync(
@@ -401,7 +461,8 @@ test('服务启动恢复：running → interrupted、queued 自动续派；revie
     'agent_start running'
   );
 
-  // 报 review（带证据文件）→ review
+  // 模拟改动项目文件（工作区变脏）+ 报 review（带证据文件）→ review
+  fs.writeFileSync(path.join(cwd, 'app.txt'), 'v1\nv2\n');
   writeEvidence(dataDir, 'old-queued', 'tests.md', 'ok');
   await postJson(eventUrl, {
     taskId: 'old-queued',
@@ -416,6 +477,7 @@ test('服务启动恢复：running → interrupted、queued 自动续派；revie
     'review'
   );
   assert.deepEqual(rev.task.evidence, ['tests.md']);
+  assert.equal(rev.task.git.clean, false);
 
   // 用户打开会话继续聊 → agent_start → running（清掉旧的验收摘要/证据）
   await postJson(eventUrl, { taskId: 'old-queued', event: 'agent_start' });

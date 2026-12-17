@@ -80,7 +80,7 @@
 
           <div v-if="resultBody(t)" class="task-block" :class="'blk-' + t.status" @click="toggleExpand(t.id)">
             <div class="task-block-title">
-              <Icon :name="blockIcon(t.status)" :size="11" />{{ resultTitle(t.status) }}
+              <Icon :name="blockIcon(t.status)" :size="11" />{{ resultTitle(t) }}
             </div>
             <div class="task-block-body" :class="{ 'clamp-4': !isExpanded(t.id) }">{{ resultBody(t) }}</div>
           </div>
@@ -124,15 +124,19 @@
             <span>{{ gitText(t) }}</span>
           </div>
 
+          <div v-if="t.status === 'review' && !needsCommit(t)" class="task-nochange">
+            <Icon name="check" :size="11" />本次未修改项目文件，无需提交推送
+          </div>
+
           <div v-if="t.sessionId || t.status === 'queued' || t.status === 'review' || durationLabel(t)" class="task-foot">
             <button
-              v-if="t.status === 'review' && t.sessionId && sessionExists(t.sessionId)"
+              v-if="t.status === 'review' && (needsCommit(t) ? t.sessionId && sessionExists(t.sessionId) : true)"
               class="btn primary task-open"
               :disabled="!state.connected"
-              title="确认验收通过；子会话会收到确认消息并执行 git commit + push"
+              :title="needsCommit(t) ? '确认验收通过；子会话会收到确认消息并执行 git commit + push' : '确认验收通过（本次没有修改项目文件，无需提交推送）'"
               @click="confirmTask(t.id)"
             >
-              <Icon name="check" :size="12" />确认并提交推送
+              <Icon name="check" :size="12" />{{ needsCommit(t) ? '确认并提交推送' : '确认验收' }}
             </button>
             <button
               v-if="t.sessionId && sessionExists(t.sessionId)"
@@ -322,6 +326,11 @@ const visibleTasks = computed(() => {
     return true;
   });
   return list.slice().sort((a, b) => {
+    // 具体筛选（进行中/待验收/需处理/已完成）：严格按创建时间倒序（最新派发的在最上面）
+    if (filter.value !== 'all') {
+      return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+    }
+    // 全部：先按待处理优先级（待验收/需处理 → 进行中/提交中 → 排队 → 已完成），同优先级内再按创建时间倒序
     const oa = STATUS_ORDER[a.status] ?? 9;
     const ob = STATUS_ORDER[b.status] ?? 9;
     if (oa !== ob) return oa - ob;
@@ -371,10 +380,16 @@ function blockIcon(status) {
   return status === 'done' || status === 'review' ? 'check' : 'alert';
 }
 
-function resultTitle(status) {
+/** 工作区有改动（git 仓库且不干净）才需要 commit/push；只读任务/无改动/非 git 目录不需要 */
+function needsCommit(t) {
+  return !!(t && t.git && t.git.isRepo && !t.git.clean);
+}
+
+function resultTitle(t) {
+  const status = t.status;
   if (status === 'review') return '验收汇报（待确认）';
   if (status === 'committing') return '提交中…';
-  if (status === 'done') return '已完成并推送';
+  if (status === 'done') return needsCommit(t) ? '已完成并推送' : '已完成（无需提交）';
   if (status === 'needs_human') return '需要人工协助';
   if (status === 'failed') return '启动失败';
   if (status === 'interrupted') return '已中断';
