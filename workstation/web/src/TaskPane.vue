@@ -22,7 +22,7 @@
           class="composer-input"
           rows="2"
           spellcheck="false"
-          placeholder="把需求贴在这里… 多条空一行，或写成列表（1. / -）；可拖入 / 粘贴文件"
+          placeholder="把需求贴在这里… 多条空一行，或写成列表（1. / -）；可拖入 / Ctrl+V 粘贴文件，Alt+V 粘贴截图"
           @input="autoGrow"
           @keydown="onKeydown"
           @paste="onPaste"
@@ -194,6 +194,7 @@ import {
 } from './client.js';
 import { splitRequirements, parseRequirementItem } from './task-input.js';
 import { formatDroppedPaths } from './drop.js';
+import { isAltVPaste, clipboardPayloadText, isImageFile } from './clipboard-paste.js';
 
 const draft = ref('');
 const inputEl = ref(null);
@@ -282,6 +283,12 @@ function onKeydown(ev) {
   if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') {
     ev.preventDefault();
     submit();
+    return;
+  }
+  // Alt+V：与 pi 会话一致，从剪贴板粘贴文件 / 图片（截图存临时 PNG 后插入真实路径）/ 文本
+  if (isAltVPaste(ev)) {
+    ev.preventDefault();
+    if (!ev.repeat) pasteFromClipboard();
   }
 }
 
@@ -289,13 +296,24 @@ function onKeydown(ev) {
 const dragOver = ref(false);
 let dragDepth = 0;
 
-function filePathOf(f) {
+function workstationApi() {
+  return typeof window !== 'undefined' ? window.workstation : null;
+}
+
+function realFilePathOf(f) {
   try {
-    const api = typeof window !== 'undefined' ? window.workstation : null;
-    const p = api && api.getPathForFile ? api.getPathForFile(f) : '';
-    if (p) return p;
-  } catch {}
-  return f && f.name ? f.name : '';
+    const api = workstationApi();
+    return api && api.getPathForFile ? api.getPathForFile(f) || '' : '';
+  } catch {
+    return '';
+  }
+}
+
+function filePathOf(f) {
+  const p = realFilePathOf(f);
+  if (p) return p;
+  // 浏览器退回文件名；但图片 File（截图）没有磁盘路径，不能把假的 image.png 当路径插入
+  return f && f.name && !isImageFile(f) ? f.name : '';
 }
 
 function insertIntoDraft(text) {
@@ -353,24 +371,75 @@ function onDropFiles(ev) {
 function onPaste(ev) {
   const dt = ev.clipboardData;
   const files = dt ? Array.from(dt.files || []) : [];
-  if (files.length) {
-    const paths = files.map(filePathOf).filter(Boolean);
-    const text = formatDroppedPaths(paths);
-    if (text) {
-      ev.preventDefault();
-      insertIntoDraft(text);
-    }
+  // 普通文本走浏览器原生粘贴（保留光标位置 / 撤销）；有文件（含截图图片 File）才拦截
+  if (!files.length) return;
+  ev.preventDefault();
+  const paths = [];
+  const imageFiles = [];
+  for (const f of files) {
+    const real = realFilePathOf(f);
+    if (real) paths.push(real);
+    else if (isImageFile(f)) imageFiles.push(f);
+    else if (f && f.name) paths.push(f.name);
+  }
+  if (!imageFiles.length) {
+    if (paths.length) insertIntoDraft(formatDroppedPaths(paths));
     return;
   }
-  // Electron：资源管理器复制文件后剪贴板是 CF_HDROP → 读真实路径；普通文本照常粘贴
-  try {
-    const api = typeof window !== 'undefined' ? window.workstation : null;
-    if (api && typeof api.readClipboardFiles === 'function') {
-      const paths = api.readClipboardFiles();
-      if (Array.isArray(paths) && paths.length) {
-        ev.preventDefault();
-        insertIntoDraft(formatDroppedPaths(paths));
+  // 剪贴板里的截图 / 图片：Chromium 给的 File 没有磁盘路径 → 字节送主进程落临时 PNG 再插入真实路径
+  const api = workstationApi();
+  if (!api || typeof api.saveClipboardImage !== 'function') {
+    if (paths.length) insertIntoDraft(formatDroppedPaths(paths));
+    return;
+  }
+  Promise.all(
+    imageFiles.map(async (f) => {
+      try {
+        const bytes = new Uint8Array(await f.arrayBuffer());
+        return (await api.saveClipboardImage(bytes, f.type || 'image/png')) || '';
+      } catch {
+        return '';
       }
+    })
+  ).then((saved) => {
+    const all = paths.concat(saved.filter(Boolean));
+    if (all.length) insertIntoDraft(formatDroppedPaths(all));
+  });
+}
+
+function insertClipboardPayload(payload) {
+  const text = clipboardPayloadText(payload);
+  if (!text) return false;
+  insertIntoDraft(text);
+  return true;
+}
+
+/** Alt+V：与 pi 会话 app.clipboard.pasteImage 一致（文件路径 → 图片临时 PNG → 文本） */
+async function pasteFromClipboard() {
+  const api = workstationApi();
+  if (api && typeof api.readClipboardPaste === 'function') {
+    try {
+      const payload = await api.readClipboardPaste();
+      if (payload && insertClipboardPayload(payload)) return;
+    } catch {}
+  } else if (api && typeof api.readClipboardFiles === 'function') {
+    try {
+      const paths = await api.readClipboardFiles();
+      if (Array.isArray(paths) && paths.length) {
+        insertIntoDraft(formatDroppedPaths(paths));
+        return;
+      }
+    } catch {}
+  }
+  // 浏览器（无 Electron preload）：退回异步读剪贴板文本
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
+      navigator.clipboard
+        .readText()
+        .then((text) => {
+          if (text) insertIntoDraft(text);
+        })
+        .catch(() => {});
     }
   } catch {}
 }

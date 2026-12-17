@@ -38,7 +38,7 @@ npm run serve            # 只起服务（node server/index.js，默认 127.0.0.
 ## 功能
 
 - **需求调度（侧栏「需求」页签）**：自动接需求 → 开子会话改代码 → 自测并交验收证据 → 用户确认 → 子会话才 commit + push。
-  - **输入**：主区居中单列（max 880px）；一个输入面板里贴需求，**一次可派发多条**——空行分段（每段可多行）；只有一段且每行都是列表项（`1.` / `-` / `*` / `•` / `①` / `（1）`…）时一行一条；其余多行整段算一条（不会把「标题 + 编号列表」误拆）。行首 `@项目名`（匹配 name / id / rel / 目录名）可覆盖批次目标目录；目标下拉默认 = 工作目录 + 已发现项目。`Ctrl+Enter` 派发，输入框高度自适应；**支持拖入文件 / Ctrl+V 粘贴文件**（与会话终端一致：插入完整路径、含空格加双引号；Electron 下粘贴资源管理器复制的文件经 preload `readClipboardFiles()` 读剪贴板 CF_HDROP 真实路径，浏览器下退回 `clipboardData.files`/文件名），拖到需求页时输入区域高亮。
+  - **输入**：主区居中单列（max 880px）；一个输入面板里贴需求，**一次可派发多条**——空行分段（每段可多行）；只有一段且每行都是列表项（`1.` / `-` / `*` / `•` / `①` / `（1）`…）时一行一条；其余多行整段算一条（不会把「标题 + 编号列表」误拆）。行首 `@项目名`（匹配 name / id / rel / 目录名）可覆盖批次目标目录；目标下拉默认 = 工作目录 + 已发现项目。`Ctrl+Enter` 派发，输入框高度自适应；**支持拖入文件 / Ctrl+V 粘贴文件 / Alt+V 粘贴截图**（与会话终端一致：插入完整路径、含空格加双引号；Electron 45+ 剪贴板是异步 W3C 风格 API——Ctrl+V 从 `paste` 事件 `clipboardData.files` 取真实路径，截图图片 File 无磁盘路径则字节经 preload `saveClipboardImage()` 落临时 `workstation-clipboard-*.png`；Alt+V 走 preload `readClipboardPaste()` → 主进程 `clipboard.read()`：`text/uri-list` 解析文件路径 → `image/*` Blob 存临时 PNG → 文本，与 pi 会话 `app.clipboard.pasteImage` 一致；普通文本 Ctrl+V 不拦截走原生粘贴；浏览器下退回 `clipboardData.files`/非图片文件名），拖到需求页时输入区域高亮。
   - **自动执行**：每条需求由服务端建一个任务（`data/tasks.json`）并按队列派发——**同一个工作目录串行、全局同时最多 9 条**（`WORKSTATION_AUTO_TASKS_MAX` 或 `startServer({autoTaskMax})` 可改，0/非法回退 9）；轮到时自动创建一个会话（名称 `需求：<需求正文摘要>`——会跳过需求开头像 `/operation-management/...` 的路由/路径前缀再取 30 字；`launch:'pi'`，出现在左侧会话列表）并立刻拉起 pi：`pi -a -e <server/pi-ext/workstation-auto-task.js> "@<dataDir>/auto-tasks/<taskId>.md" --use-theme dark`，同时建好验收证据目录 `data/auto-tasks/<taskId>/evidence/`。`-a` 避免项目信任弹窗卡住自动会话；需求提示词写进 md 文件走 pi 的 `@file` 初始消息（不走 cmd 命令行，避开 Windows 引号转义）。提示词明确：跳过方案确认与文档询问、直接实现、跑项目规定的验证命令并补充/更新测试用例、把验收证据（`tests.md` = 实际验证命令+输出+测试说明；前端/界面改动必须截图 png/jpg）存入证据目录；**不要自行 `git commit` / `git push`**。提示词内置**数据库操作规则**：先确认目标库是正式库还是测试库（判不准按正式库）；**正式库**未获用户明确授权只能 SELECT，写操作/DDL/DROP/TRUNCATE 一律禁止并停下报 needs_human（写清 SQL/目标库/影响行数请用户授权）；**测试库**无需授权可操作，但任何改数据/改表前必须先备份且可回滚（落盘可直接执行的回滚 SQL/导出，含全字段原值/表结构，校验行数），没备份或不可回滚就不动。遇需求不明/验证修不好/无法取证/缺环境/可能冲突也停下报 needs_human。
   - **验收闸门与状态**：`排队中 → 进行中 → 待验收(review) → 提交中(committing) → 已完成(done)`，另有 `需人工 / 已中断 / 失败`。子会话用 pi 扩展的 `workstation_report(status: review|done|needs_human, summary, evidence[])` 上报（另监听 `agent_start / agent_settled / ui_prompt_start / ui_prompt_end` 兜底，`POST /api/task-event?token=`）：首次完成只能报 `review`（待验收，附证据）；服务端**强制**「不在 `committing` 时上报 `done` 一律降级为 `review`」。报 `review` 时服务端先只读核对工作区 git 状态写入 `task.git`（cwd 不是 git 仓库时会扫 1~2 层子仓库，如工作区根 `D:\Codes` 下子项目仓库有改动也能识别为需提交）：**有改动** → 卡片显示**「确认并提交推送」**（WS `task_confirm`，要求会话 pty 存活）→ 转 `committing` 并通过 PTY 往该 pi 会话写入确认消息 → 子 agent 按项目规范 `git add/commit/push` → 报 `done` → 卡片显示 commit 摘要 + 只读核对 `git status` / 最近一次提交；提交失败 → `需人工`。**无改动**（只读盘点任务 / 工作区干净 / 非 git 目录）→ 卡片只显示**「确认验收」**（并标注「本次未修改项目文件，无需提交推送」），点确认直接置 `done`（不进 `committing`、不发会话消息、不要求会话存活）。提示词也要求只读需求不要为了提交而改文件。`needs_human` 卡片黄条写原因；`ui_prompt`（等交互确认）/ 进程退出 / 会话被删 / 会话重启 / 服务关闭 → `interrupted`；启动失败 → `failed`；没调工具时用最后一条助手文本兜底：`【需要人工】`/空文本 → `需人工`，`【已完成】`/普通文本 → `待验收`（提示未显式上报，由用户在需求窗口核对确认）；`settled` 不会把已进 `待验收` 的任务覆盖降级；`report` 在 `interrupted/needs_human` 时仍接收（应用重启后续聊重新上报）。证据文件经 `GET /api/task-evidence?token=&id=&file=` 读取（只允许该任务证据目录内真实存在的文件）。服务重启后残留 `running` → `interrupted`（可打开会话继续），`queued` 自动续派。任务会话重新打开 / 重启 / 续聊时仍加载自动任务扩展（不会重发需求），子 agent 开始干活（`agent_start` 或你在会话里回车提交输入）会把「需人工 / 待验收 / 已中断」自动改回「进行中」。
   - **通知与界面**：任务转为 `待验收 / 需人工 / 失败 / 已中断 / 已完成` 时主动通知：右下角 toast（可点击跳转；**需人工接入 / 失败 的 toast 不自动消失**）+ 系统通知——桌面版走 Electron 主进程 `Notification`（同时闪任务栏，点击把窗口拉到前台；无需授权），浏览器走 Web Notification（任务页提供「开启桌面通知」按钮，点「派发」时也会顺手申请权限）+ 提示音 + 窗口失焦时闪烁页面标题；堵点标题「需要人工接入」；任务会话在「会话」页也一眼能认：侧栏会话项直接显示需求正文（两行截断）+ 任务状态，顶栏以完整需求正文为主体（两行截断，点击展开全部，带状态标签与「需求页」按钮）；任务卡片按状态排序（待验收/需处理置顶→进行中/提交中→排队→已完成），左侧色条 + 状态点、需求正文与汇报可点击展开/收起、`验收证据` 区展示截图缩略图（点击看大图）与证据文件链接、`待验收` 卡片有改动时带「确认并提交推送」主按钮、无改动时带「确认验收」+「打开会话」、非活跃任务可移除记录（不影响会话）；筛选条（全部 / 进行中 / 待验收 / 需处理 / 已完成带计数）、侧栏「需求」页签徽标与队列概览。
@@ -60,7 +60,7 @@ npm run serve            # 只起服务（node server/index.js，默认 127.0.0.
 - **pi 会话续聊**：会话会记下它对应的 pi 会话 ID（`piSessionId`，从 `~/.pi/agent/sessions/<cwd>/*_<uuid>.jsonl` 文件名取，所有 pi 会话的 watcher 发现文件即记，不依赖是否自动标题）；重新打开 / 重启终端 / 重启应用后再点开 → 用 **`pi --session <uuid>`** 接着原对话聊（不用 `pi -r`——那是交互选择器；也不用 `-c`——会续错目录里其他会话）；对应 jsonl 被删时回退开新 pi 并在终端写黄字「历史 pi 会话未找到」。旧会话（无 `piSessionId`）仍开新 pi。
 - **主题自动总结**：pi 会话先叫「新会话」；服务端每 2s 盯该目录的 `~/.pi/agent/sessions/<cwd>/`，读到第一条用户消息后调一次性 `pi --no-session --no-extensions --no-tools -p`（prompt 走 stdin，复用本机 pi 默认模型/凭据，不产生新 pi 会话文件）生成 ≤12 字标题并写回侧栏；若你在 pi 里用 `/name` 命名过则优先用你的；手动重命名后不再自动改；总结失败/超时（30s）回退为消息前 20 字。
 - **会话 = 一个 cmd**：每个会话独立 `cmd.exe`（`chcp 65001` UTF-8）；切换 / 重命名 / 删除 / 重启终端；会话定义持久化（`launch:'pi'` 的会话重启/下次打开仍直接起 pi）。
-- **左侧会话列表按创建日期分组**：`今天 / 昨天 / MM-DD`（跨年 `YYYY-MM-DD`），组内创建时间倒序，组标题可折叠（状态存 localStorage）。
+- **左侧会话列表按创建日期分组**：`今天 / 昨天 / MM-DD`（跨年 `YYYY-MM-DD`），组内创建时间倒序；**今天的分组默认展开，其它日期默认折叠**，点组标题可展开/收起（显式状态存 localStorage `workstation.dayCollapsed`，旧版 `workstation.collapsedDays` 自动迁移）。
 - **真 PTY**：`pi`、`vim` 等交互程序可用；窗口大小自适应（FitAddon + resize）；256K 字符输出缓冲，切换会话不丢 scrollback，重连后回放。
 - **拖文件到窗口主区**：从资源管理器拖一个或多个文件到窗口主区（终端/顶栏/空白处，整块主区会亮蓝色虚线框），自动把文件完整路径插入当前会话的终端输入行；含空格的路径自动加双引号，多个用空格连接；没打开会话时提示先开会话。Electron 端由 `electron/preload.cjs` 用 `webUtils.getPathForFile` 取真实路径（Electron 32+ 已无 `File.path`），浏览器模式回退用文件名；拖到侧栏/窗口外沿会被拦下，不会让窗口导航到文件。
 - **终端**：xterm.js 深色主题；`Ctrl+Shift+C/V` 复制粘贴，选中时 `Ctrl+C` 复制；F12/Ctrl+Shift+I 开发者工具，Ctrl+R/F5 刷新。
@@ -76,7 +76,8 @@ npm run serve            # 只起服务（node server/index.js，默认 127.0.0.
 workstation/
 ├── electron/
 │   ├── main.cjs       # Electron 主进程：起服务 → 开窗口 → 退出回收；--smoke 自检
-│   ├── preload.cjs    # contextBridge 暴露 webUtils.getPathForFile（拖文件取真实路径）
+│   ├── preload.cjs    # contextBridge 暴露 getPathForFile / readClipboardPaste / readClipboardFiles
+│   ├── clipboard-util.cjs # 剪贴板读取（Electron 45+ 异步 API）：text/uri-list 文件路径 → 图片存临时 PNG → 文本
 │   └── launch.cjs     # 起服务并解析 URL（dev 用系统 node；packaged 用 ELECTRON_RUN_AS_NODE）
 ├── server/
 │   ├── index.js       # HTTP 静态 + WS 协议 + 鉴权 + /api/pi-dirs + 主题观察器
@@ -100,6 +101,7 @@ workstation/
 │       ├── xterm-theme.js          # xterm 共用深色主题
 │       ├── NewSessionDialog.vue    # 新建会话（最近目录 + pi 历史目录）
 │       ├── drop.js                 # 拖入路径格式化（含空格加引号）
+│       ├── clipboard-paste.js      # Alt+V 判定 + 剪贴板内容 → 插入文本（纯函数）
 │       ├── task-input.js           # 多条需求拆分 + @项目名 解析（纯函数）
 │       ├── TaskPane.vue            # 需求调度页（输入面板 + 任务卡片 + 筛选）
 │       ├── terminal-replies.js     # 过滤 xterm 自动回复的 OSC 颜色查询

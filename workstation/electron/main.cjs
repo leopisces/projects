@@ -5,6 +5,7 @@ const path = require('node:path');
 const { fileURLToPath } = require('node:url');
 const { app, BrowserWindow, dialog, ipcMain, shell, Notification, clipboard } = require('electron');
 const { spawnServer, killServer } = require('./launch.cjs');
+const { readClipboardFilePaths, readClipboardPaste, saveImageBytes } = require('./clipboard-util.cjs');
 
 const SMOKE = process.argv.includes('--smoke');
 const smokeOutArg = process.argv.find((a) => a.startsWith('--smoke-out='));
@@ -127,36 +128,6 @@ function writeSmokeResult(text) {
   try {
     fs.writeFileSync(SMOKE_OUT, text, 'utf8');
   } catch {}
-}
-
-/** Windows 资源管理器复制文件后剪贴板里是 CF_HDROP（FileNameW）→ 解出真实路径列表（只保留存在的） */
-function readClipboardFilePaths() {
-  try {
-    if (!clipboard || typeof clipboard.readBuffer !== 'function') return [];
-    const decode = (buf, enc) => {
-      if (!buf || !buf.length) return [];
-      return buf
-        .toString(enc)
-        .split('\u0000')
-        .map((s) => s.replace(/\u0000/g, '').trim())
-        .filter(Boolean);
-    };
-    let paths = decode(clipboard.readBuffer('FileNameW'), 'utf16le');
-    if (!paths.length) paths = decode(clipboard.readBuffer('FileName'), 'latin1');
-    const seen = new Set();
-    const out = [];
-    for (const p of paths) {
-      const key = p.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      try {
-        if (fs.existsSync(p)) out.push(p);
-      } catch {}
-    }
-    return out;
-  } catch {
-    return [];
-  }
 }
 
 function shutdownServer() {
@@ -285,9 +256,16 @@ if (!app.requestSingleInstanceLock()) {
       return false;
     });
 
-    // 需求输入框粘贴文件：同步读剪贴板里的文件路径（CF_HDROP / FileNameW），普通文本粘贴不受影响
+    // 需求输入框粘贴文件 / 图片：Electron 45+ 剪贴板是异步 W3C 风格 API（read/readText），必须走 invoke
+    ipcMain.handle('ws:clipboard-files', async () => readClipboardFilePaths(clipboard));
+    ipcMain.handle('ws:clipboard-paste', async () => readClipboardPaste(clipboard));
+    // 渲染进程 Ctrl+V 拿到图片 File 字节（无磁盘路径）→ 主进程写临时 PNG 后返回路径
+    ipcMain.handle('ws:save-clipboard-image', async (_ev, bytes, mimeType) =>
+      saveImageBytes(bytes, String(mimeType || 'image/png'))
+    );
     ipcMain.on('ws:clipboard-files-sync', (ev) => {
-      ev.returnValue = readClipboardFilePaths();
+      // 旧 preload 兼容：同步接口拿不到 Electron 45 的异步剪贴板，统一返回空让渲染层回退 clipboardData
+      ev.returnValue = [];
     });
 
     // 任务需要人工接入 / 待验收等系统通知：在主进程弹系统通知（Windows 更可靠，可闪任务栏），点击后把窗口拉到前台

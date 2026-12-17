@@ -385,6 +385,7 @@ import {
   openTaskSession,
 } from './client.js';
 import { formatDroppedPaths } from './drop.js';
+import { parseDayCollapse, migrateLegacyCollapsed, isDayCollapsed, toggleDayCollapsed } from './session-collapse.js';
 
 const showNew = ref(false);
 const renameTarget = ref(null);
@@ -589,8 +590,9 @@ function changeLabel(label) {
   return map[label] || label || '';
 }
 
-/* ---------- 侧栏：按创建日期分组 ---------- */
-const COLLAPSE_KEY = 'workstation.collapsedDays';
+/* ---------- 侧栏：按创建日期分组（今天默认展开，其它日期默认折叠） ---------- */
+const LEGACY_COLLAPSE_KEY = 'workstation.collapsedDays';
+const COLLAPSE_KEY = 'workstation.dayCollapsed';
 
 function dayKeyFromDate(d) {
   const y = d.getFullYear();
@@ -635,24 +637,33 @@ const groups = computed(() => {
 
 const collapsed = reactive(loadCollapsed());
 
+function todayDayKey() {
+  return dayKeyFromDate(new Date());
+}
+
 function loadCollapsed() {
   try {
-    const arr = JSON.parse(localStorage.getItem(COLLAPSE_KEY) || '[]');
-    return new Set(Array.isArray(arr) ? arr : []);
+    const raw = localStorage.getItem(COLLAPSE_KEY);
+    if (raw) return parseDayCollapse(raw);
+  } catch {}
+  // 旧版只记了「折叠过的日期数组」：迁移成显式记录；其余日期按新默认（今天展开、过去折叠）
+  try {
+    return migrateLegacyCollapsed(localStorage.getItem(LEGACY_COLLAPSE_KEY));
   } catch {
-    return new Set();
+    return {};
   }
 }
 
 function isCollapsed(key) {
-  return collapsed.has(key);
+  return isDayCollapsed(collapsed, key, todayDayKey());
 }
 
 function toggleGroup(key) {
-  if (collapsed.has(key)) collapsed.delete(key);
-  else collapsed.add(key);
+  const next = toggleDayCollapsed(collapsed, key, todayDayKey());
+  for (const k of Object.keys(collapsed)) delete collapsed[k];
+  Object.assign(collapsed, next);
   try {
-    localStorage.setItem(COLLAPSE_KEY, JSON.stringify([...collapsed]));
+    localStorage.setItem(COLLAPSE_KEY, JSON.stringify(collapsed));
   } catch {}
 }
 

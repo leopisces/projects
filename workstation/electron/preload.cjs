@@ -19,12 +19,30 @@ contextBridge.exposeInMainWorld('workstation', {
   // 任务需要人工接入 / 待验收等系统通知：走主进程 Notification（点击拉回窗口 + 闪任务栏）
   notify: (title, body) =>
     ipcRenderer.invoke('ws:notify', { title: String(title || ''), body: String(body || '') }),
-  // 需求输入框里 Ctrl+V 粘贴「资源管理器复制的文件」：同步返回剪贴板里的文件路径列表
+  // 需求输入框里粘贴「资源管理器复制的文件」：返回剪贴板里的文件路径列表（Electron 45+ 异步剪贴板 API）
   readClipboardFiles: () => {
     try {
-      return ipcRenderer.sendSync('ws:clipboard-files-sync') || [];
+      return ipcRenderer.invoke('ws:clipboard-files').catch(() => []);
     } catch {
-      return [];
+      return Promise.resolve([]);
+    }
+  },
+  // 需求输入框 Alt+V / Ctrl+V 粘贴：与 pi 会话一致——文件路径 → 图片（临时 PNG 路径）→ 文本
+  readClipboardPaste: () => {
+    try {
+      return ipcRenderer.invoke('ws:clipboard-paste').catch(() => null);
+    } catch {
+      return Promise.resolve(null);
+    }
+  },
+  // 渲染进程 Ctrl+V 拿到的图片 File 字节（无磁盘路径）→ 主进程落临时 PNG 并返回路径
+  saveClipboardImage: (bytes, mimeType) => {
+    try {
+      return ipcRenderer
+        .invoke('ws:save-clipboard-image', bytes, String(mimeType || 'image/png'))
+        .catch(() => '');
+    } catch {
+      return Promise.resolve('');
     }
   },
 });
