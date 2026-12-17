@@ -22,6 +22,13 @@ test('buildTaskPrompt：包含编号/目录/证据目录 + 验收证据与「确
   assert.match(p, /截图/);
   assert.match(p, /无需提交推送/);
   assert.match(p, /不需要文档/);
+  // 数据库规则：先分正式/测试库；正式库未授权只能 SELECT；测试库可操作但必须先备份可回滚
+  assert.match(p, /先确认目标库是「正式库」还是「测试库」/);
+  assert.match(p, /判不准一律按正式库处理/);
+  assert.match(p, /正式库：没有用户明确授权时，只能 SELECT 只读查询/);
+  assert.match(p, /测试库：无需用户授权可以操作；但任何改数据 \/ 改表/);
+  assert.match(p, /必须先备份且可回滚/);
+  assert.match(p, /没备份或无法回滚就不动/);
   assert.match(p, /在收到用户确认消息之前，不要上报 status="done"/);
 });
 
@@ -34,8 +41,9 @@ test('classifySettledText：显式标记分类 + 未上报按 needs_human', () =
   assert.equal(nh.status, 'needs_human');
   assert.match(nh.reason, /需要确认数据库字段/);
 
+  // 有最终文本但没调工具：进待验收让用户核对确认（不直接判需要人工）
   const unknown = classifySettledText('我做完了');
-  assert.equal(unknown.status, 'needs_human');
+  assert.equal(unknown.status, 'review');
   assert.match(unknown.reason, /未显式上报/);
   assert.match(unknown.summary, /我做完了/);
 

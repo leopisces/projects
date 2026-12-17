@@ -241,6 +241,37 @@ test('WS 派发需求：证据 → 待验收 → 确认提交 → done；未确�
   assert.equal(review1.task.git.isRepo, true);
   assert.equal(review1.task.git.clean, false);
 
+  // 迟到的 settled（手动 POST report 后扩展又发的）不得把待验收覆盖降级为需人工
+  const lateSettled = await postJson(eventUrl, {
+    taskId: t1.id,
+    event: 'settled',
+    text: '已撤销完毕（扩展兜底文本）',
+  });
+  assert.equal(lateSettled.body.ignored, true);
+  assert.equal(srv.tasks.get(t1.id).status, 'review');
+
+  // 任务会话重启 / 续聊：仍带 -e 自动任务扩展（但不再重发 @prompt 需求）
+  const beforeRestart = client.inbox.length;
+  client.send({ type: 'restart', id: sid1 });
+  await waitUntil(
+    () =>
+      client.inbox
+        .slice(beforeRestart)
+        .some((m) => m.type === 'output' && m.id === sid1 && String(m.data).includes('FAKE_PI')),
+    15000,
+    'restarted task pty'
+  );
+  const restartedOut = client.inbox
+    .slice(beforeRestart)
+    .filter((m) => m.type === 'output' && m.id === sid1)
+    .map((m) => String(m.data || ''))
+    .join('')
+    .replace(/[\r\n]+/g, '');
+  assert.match(restartedOut, /-a/);
+  assert.match(restartedOut, /-e/);
+  assert.match(restartedOut, /workstation-auto-task\.js/);
+  assert.ok(!/@\S*auto-tasks\S*\.md/.test(restartedOut), 'restart must not resend @prompt');
+
   // 证据接口：token 校验 + 内容 + 越界/不存在 404
   const evBase = `http://127.0.0.1:${srv.port}/api/task-evidence`;
   const ev1 = await fetch(`${evBase}?token=tok&id=${t1.id}&file=tests.md`);
@@ -445,6 +476,21 @@ test('服务启动恢复：running → interrupted、queued 自动续派；revie
 
   const eventUrl = `http://127.0.0.1:${srv.port}/api/task-event?token=tok`;
 
+  // interrupted（应用重启后）续聊重新上报 review → 接受并进待验收
+  writeEvidence(dataDir, 'old-running', 'tests.md', 'ok');
+  await postJson(eventUrl, {
+    taskId: 'old-running',
+    event: 'report',
+    status: 'review',
+    summary: '重启后续聊完成',
+    evidence: ['tests.md'],
+  });
+  await client.waitFor(
+    (m) => m.type === 'task' && m.task.id === 'old-running' && m.task.status === 'review',
+    5000,
+    'interrupted -> review'
+  );
+
   // UI 交互提示 → needs_human（等待人工交互）
   await postJson(eventUrl, { taskId: 'old-queued', event: 'ui_prompt', title: '确认执行？' });
   const nh = await client.waitFor(
@@ -454,7 +500,20 @@ test('服务启动恢复：running → interrupted、queued 自动续派；revie
   );
   assert.match(nh.task.reason, /等待人工交互：确认执行？/);
 
-  // 用户接手响应 → agent_start → 重新 running
+  // 用户接手：往会话输入并回车 → 输入侦测把 needs_human 改回 running
+  client.send({ type: 'input', id: queuedTask.sessionId, data: '继续处理\r' });
+  await client.waitFor(
+    (m) => m.type === 'task' && m.task.id === 'old-queued' && m.task.status === 'running' && m.task.reason === null,
+    5000,
+    'input -> running'
+  );
+  // 再置回 needs_human，验证 agent_start 也能改回 running
+  await postJson(eventUrl, { taskId: 'old-queued', event: 'ui_prompt', title: '再确认？' });
+  await client.waitFor(
+    (m) => m.type === 'task' && m.task.id === 'old-queued' && m.task.status === 'needs_human',
+    5000,
+    'needs_human again'
+  );
   await postJson(eventUrl, { taskId: 'old-queued', event: 'agent_start' });
   await client.waitFor(
     (m) => m.type === 'task' && m.task.id === 'old-queued' && m.task.status === 'running' && m.task.reason === null,
@@ -526,4 +585,65 @@ test('服务启动恢复：running → interrupted、queued 自动续派；revie
   const ignored = await postJson(eventUrl, { taskId: 'old-queued', event: 'settled', text: '随便说点什么' });
   assert.equal(ignored.body.ignored, true);
   assert.equal(srv.tasks.get('old-queued').status, 'done');
+});
+
+test('工作区根非 git 仓库：子仓库有改动也能识别为需提交；settled 未调工具进待验收', async (t) => {
+  const distDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task3-dist-'));
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task3-data-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task3-root-'));
+  const proj = path.join(root, 'proj');
+  fs.mkdirSync(proj);
+  initGitRepo(proj);
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task3-home-'));
+  const srv = await startServer({
+    port: 0,
+    dataDir,
+    distDir,
+    token: 'tok',
+    homeDir,
+    piLaunchCommand: 'echo FAKE_PI',
+    titlePollMs: 600,
+  });
+  t.after(async () => {
+    await srv.close();
+    for (const d of [distDir, dataDir, root, homeDir]) safeRm(d);
+  });
+  const client = makeClient(`ws://127.0.0.1:${srv.port}/ws?token=tok`);
+  t.after(() => client.close());
+  await client.waitOpen();
+
+  client.send({ type: 'task_submit', reqId: 1, items: [{ text: '改一下子项目', cwd: root }] });
+  const sub = await client.waitFor((m) => m.type === 'task_submitted' && m.reqId === 1, 5000, 'submitted');
+  const task = sub.tasks[0];
+  await client.waitFor(
+    (m) => m.type === 'task' && m.task.id === task.id && m.task.status === 'running',
+    15000,
+    'running'
+  );
+
+  // 模拟子项目仓库有未提交改动（root 本身不是 git 仓库）
+  fs.writeFileSync(path.join(proj, 'app.txt'), 'v1\nv2\n');
+  writeEvidence(dataDir, task.id, 'tests.md', '验证通过');
+  const eventUrl = `http://127.0.0.1:${srv.port}/api/task-event?token=tok`;
+  // 没调 workstation_report（只发了最终文本兜底）→ 进待验收而不是需人工
+  await postJson(eventUrl, { taskId: task.id, event: 'settled', text: '改动完成，见 tests.md' });
+  const rev = await client.waitFor(
+    (m) => m.type === 'task' && m.task.id === task.id && m.task.status === 'review',
+    5000,
+    'settled -> review'
+  );
+  assert.match(rev.task.summary, /改动完成/);
+  assert.match(rev.task.reason, /未显式上报/);
+  assert.equal(rev.task.git.isRepo, true);
+  assert.equal(rev.task.git.clean, false);
+  assert.ok(rev.task.git.files >= 1);
+  assert.equal(rev.task.git.repos[0].name, 'proj');
+
+  // 识别为需提交 → 确认后进 committing（向子会话下发提交指令）
+  client.send({ type: 'task_confirm', id: task.id });
+  await client.waitFor(
+    (m) => m.type === 'task' && m.task.id === task.id && m.task.status === 'committing',
+    5000,
+    'confirm -> committing'
+  );
 });

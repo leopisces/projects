@@ -126,8 +126,8 @@
               </a>
             </div>
           </div>
-          <div v-else-if="t.status === 'review'" class="task-evidence-missing">
-            <Icon name="alert" :size="11" />未附验收证据文件，建议先打开会话确认再提交
+          <div v-if="reviewNote(t)" class="task-evidence-missing">
+            <Icon name="alert" :size="11" />{{ reviewNote(t) }}
           </div>
 
           <div v-if="t.git && t.git.isRepo" class="task-git" :class="{ warn: !t.git.clean }">
@@ -421,13 +421,25 @@ function resultBody(t) {
   return t.summary || t.reason || '';
 }
 
+/** 待验收卡片上的提示：优先用后端给的 reason；没附证据时也提醒一下 */
+function reviewNote(t) {
+  if (!t || t.status !== 'review') return '';
+  if (t.reason) return t.reason;
+  if (!t.evidence || !t.evidence.length) return '未附验收证据文件，建议先打开会话确认再提交';
+  return '';
+}
+
 function gitText(t) {
   const g = t.git;
   if (!g || !g.isRepo) return '';
   const commit = g.sha ? `${g.sha}${g.subject ? ' ' + g.subject : ''}` : '';
   if (g.clean) return commit ? `工作区干净 · ${commit}` : '工作区干净';
   const dirty = `仍有 ${g.files || 0} 个未提交改动`;
-  return commit ? `${dirty} · ${commit}` : dirty;
+  const where =
+    Array.isArray(g.repos) && g.repos.length
+      ? `（${g.repos.map((r) => `${r.name}：${r.files}`).join('，')}）`
+      : '';
+  return `${dirty}${where}${commit ? ` · ${commit}` : ''}`;
 }
 
 function fmtClock(iso) {

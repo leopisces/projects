@@ -886,14 +886,47 @@ export async function startServer(options = {}) {
     return updated;
   }
 
-  /** 只读核对工作目录 git 状态：{ isRepo, files, clean, sha, subject } */
+  /** 扫描 cwd 下（1~2 层）带 .git 的子仓库（cwd 不是仓库时用：任务目标是 D:\Codes，改动落在子项目仓库里） */
+  function findChildGitRepos(cwd) {
+    const out = [];
+    const scan = (parent, depth, prefix) => {
+      let ents = [];
+      try {
+        ents = fs.readdirSync(parent, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const ent of ents) {
+        if (!ent.isDirectory()) continue;
+        const name = ent.name;
+        if (name === 'node_modules' || name.startsWith('.')) continue;
+        const full = path.join(parent, name);
+        const rel = prefix ? `${prefix}/${name}` : name;
+        let isRepo = false;
+        try {
+          isRepo = fs.existsSync(path.join(full, '.git'));
+        } catch {}
+        if (isRepo) {
+          out.push({ dir: full, name: rel });
+          continue;
+        }
+        if (depth > 0) scan(full, depth - 1, rel);
+      }
+    };
+    scan(cwd, 1, '');
+    return out;
+  }
+
+  /**
+   * 只读核对工作目录 git 状态：{ isRepo, files, clean, sha, subject, repos? }
+   * cwd 本身是仓库 → 只看它；cwd 不是仓库（如工作区根 D:\Codes）→ 扫一层/两层子仓库，汇总有改动的仓库。
+   */
   async function computeTaskGit(cwd) {
-    let git = { isRepo: false };
     try {
       const st = await gitStatusAsync(cwd);
       if (st.isRepo) {
         const last = await lastCommitAsync(cwd);
-        git = {
+        return {
           isRepo: true,
           files: Array.isArray(st.files) ? st.files.length : 0,
           clean: !st.files || st.files.length === 0,
@@ -902,7 +935,28 @@ export async function startServer(options = {}) {
         };
       }
     } catch {}
-    return git;
+    const repos = findChildGitRepos(cwd);
+    if (!repos.length) return { isRepo: false };
+    let dirty = [];
+    try {
+      const results = await Promise.all(
+        repos.map(async (r) => {
+          const st = await gitStatusAsync(r.dir);
+          const files = st.isRepo && Array.isArray(st.files) ? st.files.length : 0;
+          return { name: r.name, files };
+        })
+      );
+      dirty = results.filter((r) => r.files > 0);
+    } catch {}
+    const total = dirty.reduce((n, r) => n + r.files, 0);
+    return {
+      isRepo: true,
+      files: total,
+      clean: total === 0,
+      sha: null,
+      subject: null,
+      repos: dirty,
+    };
   }
 
   async function inspectTaskGit(taskId, cwd) {
@@ -991,6 +1045,22 @@ export async function startServer(options = {}) {
     }
   }
 
+  /** 用户接手会话（往终端里回车提交）或 agent_start：把「需人工 / 待验收 / 已中断」改回进行中 */
+  function markTaskRunningBySession(sessionId) {
+    const task = taskBySession(sessionId);
+    if (!task) return;
+    if (task.status === 'needs_human' || task.status === 'review' || task.status === 'interrupted') {
+      const updated = taskStore.update(task.id, {
+        status: 'running',
+        reason: null,
+        summary: null,
+        evidence: [],
+        endedAt: null,
+      });
+      if (updated) broadcastTask(updated);
+    }
+  }
+
   async function handleTaskEvent(body) {
     if (!body || typeof body !== 'object') return { status: 400, body: { error: 'bad body' } };
     const taskId = typeof body.taskId === 'string' ? body.taskId : '';
@@ -1001,7 +1071,7 @@ export async function startServer(options = {}) {
     const rawSummary = typeof body.summary === 'string' ? body.summary.trim() : '';
 
     if (event === 'agent_start') {
-      if (task.status === 'needs_human' || task.status === 'review') {
+      if (task.status === 'needs_human' || task.status === 'review' || task.status === 'interrupted') {
         broadcastTask(
           taskStore.update(task.id, {
             status: 'running',
@@ -1032,7 +1102,8 @@ export async function startServer(options = {}) {
     }
     /* 验收闸门：首次完成只能进 review（待验收）；只有用户确认（status=committing）后才接受 done */
     if (event === 'report') {
-      if (task.status === 'done' || task.status === 'failed' || task.status === 'interrupted') {
+      // done/failed 是终态忽略；interrupted/needs_human/review 都能接收重新上报（应用重启后续聊、人工接手后完成）
+      if (task.status === 'done' || task.status === 'failed') {
         return { status: 200, body: { ok: true, ignored: true } };
       }
       const requested = String(body.status || '');
@@ -1069,7 +1140,8 @@ export async function startServer(options = {}) {
       return { status: 200, body: { ok: true } };
     }
     if (event === 'settled') {
-      if (task.status === 'done' || task.status === 'failed' || task.status === 'interrupted') {
+      // review 已由显式 report 确认过，迟到的 settled（如手动 POST 上报后扩展又发了 settled）不得覆盖降级
+      if (task.status === 'done' || task.status === 'failed' || task.status === 'interrupted' || task.status === 'review') {
         return { status: 200, body: { ok: true, ignored: true } };
       }
       const cls = classifySettledText(typeof body.text === 'string' ? body.text : '');
@@ -1093,7 +1165,7 @@ export async function startServer(options = {}) {
         reason:
           status === 'needs_human'
             ? cls.reason || 'AI 上报需要人工协助'
-            : 'AI 未显式调用 workstation_report 上报验收证据，请打开会话确认',
+            : cls.reason || 'AI 未显式调用 workstation_report 上报验收证据，请核对后确认',
         evidence: task.evidence || [],
         ...(git ? { git } : {}),
         endedAt: now,
@@ -1167,8 +1239,20 @@ export async function startServer(options = {}) {
       resumeNotice = `历史 pi 会话未找到（${resumeId}），已开新会话`;
       resumeId = null;
     }
-    const extraArgs = launchExtra && Array.isArray(launchExtra.extraArgs) ? launchExtra.extraArgs : [];
-    const extraEnv = launchExtra && launchExtra.env && typeof launchExtra.env === 'object' ? launchExtra.env : undefined;
+    let extraArgs = launchExtra && Array.isArray(launchExtra.extraArgs) ? launchExtra.extraArgs : [];
+    let extraEnv = launchExtra && launchExtra.env && typeof launchExtra.env === 'object' ? launchExtra.env : undefined;
+    // 任务会话被用户重新打开 / 重启 / 续聊（非首次派发）：仍加载自动任务扩展 + 环境变量（不带 @prompt，不会重发需求），
+    // 这样子 agent 干活时能上报 agent_start/review/done/needs_human，状态才能从「需人工/待验收/已中断」自动变回进行中
+    if (!launchExtra && session.launch === 'pi' && boundPort) {
+      const linkedTask = taskBySession(session.id);
+      if (linkedTask) {
+        extraArgs = ['-a', '-e', taskExtensionPath];
+        extraEnv = {
+          WORKSTATION_TASK_ID: linkedTask.id,
+          WORKSTATION_TASK_EVENT_URL: `http://127.0.0.1:${boundPort}/api/task-event?token=${encodeURIComponent(token)}`,
+        };
+      }
+    }
     const sh = defaultShell(session.launch, piLaunchCommand, resumeId, extraArgs);
     let p;
     try {
@@ -1264,7 +1348,12 @@ export async function startServer(options = {}) {
 
       case 'input': {
         const p = ptys.get(msg.id);
-        if (p && p.alive && typeof msg.data === 'string') p.write(msg.data);
+        if (p && p.alive && typeof msg.data === 'string') {
+          p.write(msg.data);
+          // 用户回车提交输入（真正接手处理）→ 需人工/待验收/已中断的任务改回进行中；
+          // 仅回车才触发，避免滚轮 F9/F10、方向键等误改状态
+          if (/[\r\n]/.test(msg.data)) markTaskRunningBySession(msg.id);
+        }
         return;
       }
 

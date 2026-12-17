@@ -29,17 +29,22 @@ export function buildTaskPrompt(task = {}) {
     '   - 前端/界面改动：必须保存页面截图（.png/.jpg，例如 login.png）证明改动生效；优先用项目已有 Playwright/E2E/截图能力或无头浏览器截图，确实无法截图时按 needs_human 上报说明（不要伪造）',
     '   - 其它可选：接口返回样例、diff 摘要等，写成 .md/.txt/.log 放同目录',
     '   - 若本次需求只是只读查看/盘点/分析，确实没有修改项目文件：不要为了提交而改文件；在 tests.md / summary 里说明「无改动、无需提交推送」，用户确认验收后任务会直接完成',
-    '5. 遇到以下任一情况立即停止（不要猜测或冒险），用 workstation_report 上报 needs_human 并写清原因：',
+    '5. 数据库操作规则（必须严格遵守）：',
+    '   - 连接数据库、执行任何 SQL 之前，先确认目标库是「正式库」还是「测试库」（看项目 AGENTS.md / DATABASES.md / 连接串配置；判不准一律按正式库处理）',
+    '   - 正式库：没有用户明确授权时，只能 SELECT 只读查询；任何 INSERT / UPDATE / DELETE / DDL / DROP / TRUNCATE 等写操作一律禁止 → 需要写正式库时立即停止，用 workstation_report 上报 needs_human，写清要执行的 SQL、目标库、影响表/行数并请用户授权',
+    '   - 测试库：无需用户授权可以操作；但任何改数据 / 改表（INSERT / UPDATE / DELETE / DDL 等）前必须先备份且可回滚：备份落盘为可直接执行的回滚 SQL / 导出文件（含被改/被删行的全字段原值或表结构），并校验备份行数后可恢复；没备份或无法回滚就不动',
+    '   - 任何库都禁止无备份、不可回滚的破坏性操作（DROP / TRUNCATE / 无 WHERE 的 UPDATE·DELETE 等）',
+    '6. 遇到以下任一情况立即停止（不要猜测或冒险），用 workstation_report 上报 needs_human 并写清原因：',
     '   - 需求不明确、有多种理解，需要用户拍板',
-    '   - 需要执行数据库写操作 / DDL / 任何 AGENTS.md 数据库红线操作',
+    '   - 需要写正式库且未获得用户明确授权，或数据库操作无法备份/回滚',
     '   - 验证失败且自己无法修好，或无法提供验收证据',
     '   - 缺少权限、密钥、环境或依赖，需要人工协助',
     '   - 发现工作区有并非你产生的未提交改动，或可能与其他任务冲突',
-    '6. 收尾必须调用 workstation_report 工具上报结果：',
+    '7. 收尾必须调用 workstation_report 工具上报结果：',
     '   - 开发 + 验证完成、等待用户验收：status="review"，summary 写清「改了什么（只读任务写「无改动、无需提交推送」）/ 实际执行的验证命令与结果 / 证据文件名」，evidence=["tests.md","xxx.png"]（只列验收证据目录里真实存在的文件名）',
     '   - 受阻需人工：status="needs_human"，summary 写清「阻塞原因 + 需要用户做什么」（可附 evidence）',
     '   - 只有收到用户确认验收通过的消息后：按项目规范 git add / git commit / git push，完成后调用 workstation_report：status="done"，summary 写清 commit hash / 分支 / 推送结果；若提交或推送失败，上报 status="needs_human" 并说明原因',
-    '7. 在收到用户确认消息之前，不要上报 status="done"。',
+    '8. 在收到用户确认消息之前，不要上报 status="done"。',
   ];
   return lines.join('\n') + '\n';
 }
@@ -70,9 +75,10 @@ export function classifySettledText(text) {
       reason: 'AI 未上报结果（会话已空闲），请打开会话确认',
     };
   }
+  // 有最终文本、但没调用 workstation_report：当成待验收让用户在需求窗口核对确认（不直接判需人工）
   return {
-    status: 'needs_human',
+    status: 'review',
     summary: raw.slice(0, 8000),
-    reason: 'AI 未显式上报结果，请打开会话确认',
+    reason: 'AI 未显式上报验收结果，请核对后确认',
   };
 }
