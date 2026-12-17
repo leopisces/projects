@@ -30,6 +30,9 @@ test('buildTaskPrompt：包含编号/目录/证据目录 + 验收证据与「确
   assert.match(p, /必须先备份且可回滚/);
   assert.match(p, /没备份或无法回滚就不动/);
   assert.match(p, /在收到用户确认消息之前，不要上报 status="done"/);
+  // 确认后的提交推送不再重复跑验证命令
+  assert.match(p, /不要重复跑 build \/ test/);
+  assert.match(p, /git add \/ git commit \/ git push/);
 });
 
 test('classifySettledText：显式标记分类 + 未上报按 needs_human', () => {
