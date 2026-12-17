@@ -2,7 +2,20 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-const STATUSES = new Set(['queued', 'running', 'done', 'needs_human', 'interrupted', 'failed']);
+const STATUSES = new Set(['queued', 'running', 'review', 'committing', 'done', 'needs_human', 'interrupted', 'failed']);
+
+function cleanEvidence(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const x of list) {
+    if (typeof x !== 'string') continue;
+    const name = x.trim();
+    if (!name || out.includes(name)) continue;
+    out.push(name);
+    if (out.length >= 24) break;
+  }
+  return out;
+}
 
 function nowIso() {
   return new Date().toISOString();
@@ -23,6 +36,7 @@ function normalizeTask(t) {
     endedAt: t.endedAt || null,
     summary: typeof t.summary === 'string' && t.summary ? t.summary : null,
     reason: typeof t.reason === 'string' && t.reason ? t.reason : null,
+    evidence: cleanEvidence(t.evidence),
     git: t.git && typeof t.git === 'object' ? t.git : null,
   };
 }
@@ -103,6 +117,7 @@ export class TaskStore {
       endedAt: null,
       summary: null,
       reason: null,
+      evidence: [],
       git: null,
     };
     this.data.tasks.push(task);
@@ -128,6 +143,7 @@ export class TaskStore {
       const r = typeof patch.reason === 'string' ? patch.reason : '';
       t.reason = r ? r.slice(0, 1000) : null;
     }
+    if (patch.evidence !== undefined) t.evidence = cleanEvidence(patch.evidence);
     if (patch.git !== undefined) t.git = patch.git && typeof patch.git === 'object' ? patch.git : null;
     if (patch.project !== undefined && typeof patch.project === 'string') t.project = patch.project;
     if (patch.autoCommit !== undefined) t.autoCommit = patch.autoCommit !== false;

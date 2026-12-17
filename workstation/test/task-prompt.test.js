@@ -2,22 +2,26 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildTaskPrompt, classifySettledText } from '../server/task-prompt.js';
 
-test('buildTaskPrompt：包含编号/目录/需求 + 自动提交推送与上报指令', () => {
-  const p = buildTaskPrompt({ id: 't1', text: '修复登录页样式', cwd: 'D:\\Codes\\x', autoCommit: true });
+test('buildTaskPrompt：包含编号/目录/证据目录 + 验收证据与「确认后才提交推送」约定', () => {
+  const p = buildTaskPrompt({
+    id: 't1',
+    text: '修复登录页样式',
+    cwd: 'D:\\Codes\\x',
+    evidenceDir: 'D:\\data\\auto-tasks\\t1\\evidence',
+  });
   assert.match(p, /任务编号：t1/);
   assert.match(p, /工作目录：D:\\Codes\\x/);
+  assert.match(p, /验收证据目录：D:\\data\\auto-tasks\\t1\\evidence/);
   assert.match(p, /修复登录页样式/);
   assert.match(p, /workstation_report/);
-  assert.match(p, /git commit \/ git push/);
+  assert.match(p, /不要自行 git commit \/ git push/);
+  assert.match(p, /status="review"/);
+  assert.match(p, /status="done"/);
+  assert.match(p, /evidence=\[/);
+  assert.match(p, /tests\.md/);
+  assert.match(p, /截图/);
   assert.match(p, /不需要文档/);
-  assert.match(p, /【已完成】/);
-  assert.match(p, /【需要人工】/);
-});
-
-test('buildTaskPrompt：关闭自动提交时不指示提交推送', () => {
-  const p = buildTaskPrompt({ id: 't2', text: '只改代码', cwd: 'D:\\x', autoCommit: false });
-  assert.match(p, /不要执行 git commit \/ git push/);
-  assert.ok(!/验证通过后，按项目规范提交并推送/.test(p));
+  assert.match(p, /在收到用户确认消息之前，不要上报 status="done"/);
 });
 
 test('classifySettledText：显式标记分类 + 未上报按 needs_human', () => {

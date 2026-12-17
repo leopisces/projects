@@ -55,9 +55,21 @@ test('TaskQueue：并发上限 + 同目录串行（大小写/尾斜杠归一）'
   assert.equal(q.activeCount, 0);
 });
 
-test('TaskQueue：非法/缺省 maxConcurrent 处理', () => {
-  assert.equal(new TaskQueue({ maxConcurrent: 0 }).maxConcurrent, 1);
-  assert.equal(new TaskQueue({ maxConcurrent: 'abc' }).maxConcurrent, 1);
-  assert.equal(new TaskQueue({}).maxConcurrent, 2);
+test('TaskQueue：默认最多 9 条并行；0 / 非法值回退 9；正数才是上限', () => {
+  assert.equal(new TaskQueue({}).maxConcurrent, 9);
+  assert.equal(new TaskQueue({ maxConcurrent: 0 }).maxConcurrent, 9);
+  assert.equal(new TaskQueue({ maxConcurrent: 'abc' }).maxConcurrent, 9);
   assert.equal(new TaskQueue({ maxConcurrent: 5 }).maxConcurrent, 5);
+
+  // 默认上限 9：10 个不同目录的 queued 一次只挑 9 个；同目录仍只进一条
+  const q = new TaskQueue();
+  const tasks = Array.from({ length: 10 }, (_, i) => queued(`t${i}`, `C:\\p${i}`));
+  tasks.push(queued('dup', 'C:\\p0'));
+  const picked = q.pick(tasks);
+  assert.equal(picked.length, 9);
+  assert.deepEqual(
+    picked.map((t) => t.id),
+    tasks.slice(0, 9).map((t) => t.id)
+  );
+  assert.equal(q.activeCount, 9);
 });

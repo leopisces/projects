@@ -31,10 +31,12 @@ test('TaskStore：创建 / 持久化 / 白名单更新 / 删除', (t) => {
     status: 'running',
     sessionId: 's1',
     startedAt: '2026-01-01T00:00:00.000Z',
+    evidence: ['x.png', 'x.png', '', 'y.md'],
     foo: 'bar',
   });
   assert.equal(updated.status, 'running');
   assert.equal(updated.sessionId, 's1');
+  assert.deepEqual(updated.evidence, ['x.png', 'y.md']);
   assert.equal('foo' in updated, false);
 
   // 落盘内容：running 原样写入（之后重启载入时才归为 interrupted）

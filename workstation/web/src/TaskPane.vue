@@ -4,7 +4,7 @@
       <header class="tasks-head">
         <div>
           <h1 class="tasks-title">需求调度</h1>
-          <p class="tasks-sub">贴一条或多条需求，每条会自动开一个 pi 会话去完成、验证并提交；受阻时会停下来等你接手。</p>
+          <p class="tasks-sub">贴一条或多条需求，每条自动开一个 pi 会话去实现、自测并交验收证据；你确认后它才提交推送。</p>
         </div>
       </header>
 
@@ -28,18 +28,7 @@
               </select>
               <Icon name="chevron" :size="11" class="select-arrow" />
             </label>
-            <button
-              type="button"
-              class="opt-toggle"
-              :class="{ on: autoCommit }"
-              role="checkbox"
-              :aria-checked="autoCommit"
-              title="验证通过后由子会话自动 git commit + push"
-              @click="autoCommit = !autoCommit"
-            >
-              <span class="opt-box"><Icon v-if="autoCommit" name="check" :size="10" /></span>
-              <span>验证通过后自动提交推送</span>
-            </button>
+            <span class="composer-tip">完成后先验收 · 确认后才提交推送</span>
           </div>
           <div class="composer-actions">
             <span class="composer-hint">Ctrl + Enter</span>
@@ -78,7 +67,7 @@
             <span class="task-target" :title="t.cwd">{{ projectLabel(t) }}</span>
             <span class="task-time" :title="fullTime(t.createdAt)">{{ fmtClock(t.createdAt) }}</span>
             <button
-              v-if="t.status !== 'running' && t.status !== 'queued'"
+              v-if="t.status !== 'running' && t.status !== 'queued' && t.status !== 'committing'"
               class="icon-btn task-del"
               title="移除记录（不影响会话）"
               @click="dismissTask(t.id)"
@@ -87,22 +76,47 @@
             </button>
           </div>
 
-          <p
-            class="task-text"
-            :class="{ 'clamp-3': !isExpanded(t.id) }"
-            @click="toggleExpand(t.id)"
-          >{{ t.text }}</p>
+          <p class="task-text" :class="{ 'clamp-3': !isExpanded(t.id) }" @click="toggleExpand(t.id)">{{ t.text }}</p>
 
-          <div
-            v-if="resultBody(t)"
-            class="task-block"
-            :class="'blk-' + t.status"
-            @click="toggleExpand(t.id)"
-          >
+          <div v-if="resultBody(t)" class="task-block" :class="'blk-' + t.status" @click="toggleExpand(t.id)">
             <div class="task-block-title">
-              <Icon :name="t.status === 'done' ? 'check' : 'alert'" :size="11" />{{ resultTitle(t.status) }}
+              <Icon :name="blockIcon(t.status)" :size="11" />{{ resultTitle(t.status) }}
             </div>
             <div class="task-block-body" :class="{ 'clamp-4': !isExpanded(t.id) }">{{ resultBody(t) }}</div>
+          </div>
+
+          <div v-if="t.evidence && t.evidence.length" class="task-evidence">
+            <div class="task-evidence-title"><Icon name="file" :size="11" />验收证据</div>
+            <div v-if="evidenceShots(t).length" class="evidence-shots">
+              <a
+                v-for="name in evidenceShots(t)"
+                :key="name"
+                class="evidence-shot"
+                :href="evidenceUrl(t.id, name)"
+                target="_blank"
+                rel="noopener"
+                :title="`点击查看大图：${name}`"
+              >
+                <img :src="evidenceUrl(t.id, name)" :alt="name" loading="lazy" />
+                <span class="evidence-shot-name">{{ name }}</span>
+              </a>
+            </div>
+            <div v-if="evidenceFiles(t).length" class="evidence-files">
+              <a
+                v-for="name in evidenceFiles(t)"
+                :key="name"
+                class="evidence-file"
+                :href="evidenceUrl(t.id, name)"
+                target="_blank"
+                rel="noopener"
+                :title="`打开证据文件：${name}`"
+              >
+                <Icon name="file" :size="11" /><span>{{ name }}</span>
+              </a>
+            </div>
+          </div>
+          <div v-else-if="t.status === 'review'" class="task-evidence-missing">
+            <Icon name="alert" :size="11" />未附验收证据文件，建议先打开会话确认再提交
           </div>
 
           <div v-if="t.git && t.git.isRepo" class="task-git" :class="{ warn: !t.git.clean }">
@@ -110,11 +124,19 @@
             <span>{{ gitText(t) }}</span>
           </div>
 
-          <div v-if="t.sessionId || t.status === 'queued' || durationLabel(t)" class="task-foot">
+          <div v-if="t.sessionId || t.status === 'queued' || t.status === 'review' || durationLabel(t)" class="task-foot">
+            <button
+              v-if="t.status === 'review' && t.sessionId && sessionExists(t.sessionId)"
+              class="btn primary task-open"
+              :disabled="!state.connected"
+              title="确认验收通过；子会话会收到确认消息并执行 git commit + push"
+              @click="confirmTask(t.id)"
+            >
+              <Icon name="check" :size="12" />确认并提交推送
+            </button>
             <button
               v-if="t.sessionId && sessionExists(t.sessionId)"
               class="btn task-open"
-              :class="{ primary: isAttention(t) }"
               @click="openTaskSession(t)"
             >
               <Icon name="terminal" :size="12" />打开会话
@@ -138,7 +160,14 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import Icon from './Icon.vue';
-import { state, submitTasks, openTaskSession, dismissTask } from './client.js';
+import {
+  state,
+  submitTasks,
+  openTaskSession,
+  dismissTask,
+  confirmTask,
+  evidenceUrl,
+} from './client.js';
 import { splitRequirements, parseRequirementItem } from './task-input.js';
 
 const draft = ref('');
@@ -149,9 +178,7 @@ const nowTick = ref(Date.now());
 const submitting = ref(false);
 
 const TARGET_KEY = 'workstation.taskTarget';
-const AUTO_COMMIT_KEY = 'workstation.taskAutoCommit';
 const targetCwd = ref(localStorage.getItem(TARGET_KEY) || '');
-const autoCommit = ref(localStorage.getItem(AUTO_COMMIT_KEY) !== '0');
 
 function shortDir(p) {
   const parts = String(p || '')
@@ -196,12 +223,6 @@ watch(targetCwd, (v) => {
   } catch {}
 });
 
-watch(autoCommit, (v) => {
-  try {
-    localStorage.setItem(AUTO_COMMIT_KEY, v ? '1' : '0');
-  } catch {}
-});
-
 const parsed = computed(() =>
   splitRequirements(draft.value)
     .map((block) => parseRequirementItem(block, state.projects, targetCwd.value))
@@ -237,7 +258,7 @@ async function submit() {
   const items = parsed.value.map((p) => ({ text: p.text, cwd: p.cwd }));
   submitting.value = true;
   try {
-    const created = await submitTasks({ items, autoCommit: autoCommit.value });
+    const created = await submitTasks({ items });
     if (!created) return;
     draft.value = '';
     expanded.value = new Set();
@@ -251,15 +272,27 @@ async function submit() {
 /* ---------- 状态与筛选 ---------- */
 
 const ATTENTION = new Set(['needs_human', 'interrupted', 'failed']);
+const ACTIVE = new Set(['queued', 'running', 'committing']);
 const STATUS_LABEL = {
   queued: '排队中',
   running: '进行中',
+  committing: '提交中',
+  review: '待验收',
   done: '已完成',
   needs_human: '需人工',
   interrupted: '已中断',
   failed: '失败',
 };
-const STATUS_ORDER = { needs_human: 0, failed: 0, interrupted: 0, running: 1, queued: 2, done: 3 };
+const STATUS_ORDER = {
+  review: 0,
+  needs_human: 1,
+  failed: 1,
+  interrupted: 1,
+  committing: 2,
+  running: 2,
+  queued: 3,
+  done: 4,
+};
 
 function isAttention(t) {
   return ATTENTION.has(t.status);
@@ -273,11 +306,8 @@ const filters = computed(() => {
   const all = state.tasks;
   return [
     { key: 'all', label: '全部', count: all.length },
-    {
-      key: 'active',
-      label: '进行中',
-      count: all.filter((t) => t.status === 'queued' || t.status === 'running').length,
-    },
+    { key: 'active', label: '进行中', count: all.filter((t) => ACTIVE.has(t.status)).length },
+    { key: 'review', label: '待验收', count: all.filter((t) => t.status === 'review').length },
     { key: 'attention', label: '需处理', count: all.filter(isAttention).length },
     { key: 'done', label: '已完成', count: all.filter((t) => t.status === 'done').length },
   ];
@@ -285,7 +315,8 @@ const filters = computed(() => {
 
 const visibleTasks = computed(() => {
   const list = state.tasks.filter((t) => {
-    if (filter.value === 'active') return t.status === 'queued' || t.status === 'running';
+    if (filter.value === 'active') return ACTIVE.has(t.status);
+    if (filter.value === 'review') return t.status === 'review';
     if (filter.value === 'attention') return isAttention(t);
     if (filter.value === 'done') return t.status === 'done';
     return true;
@@ -302,10 +333,20 @@ const emptyTitle = computed(() => (state.tasks.length ? '这个筛选下没有�
 const emptySub = computed(() =>
   state.tasks.length
     ? '换个筛选看看'
-    : '在上方贴入需求并派发：每条需求会自动开一个 pi 会话，结果会汇报在这里'
+    : '在上方贴入需求并派发：每条需求会自动开一个 pi 会话，完成后提交验收证据等你确认'
 );
 
 /* ---------- 展示辅助 ---------- */
+
+const IMAGE_RE = /\.(png|jpe?g|webp|gif)$/i;
+
+function evidenceShots(t) {
+  return (Array.isArray(t.evidence) ? t.evidence : []).filter((n) => IMAGE_RE.test(n));
+}
+
+function evidenceFiles(t) {
+  return (Array.isArray(t.evidence) ? t.evidence : []).filter((n) => !IMAGE_RE.test(n));
+}
 
 function isExpanded(id) {
   return expanded.value.has(id);
@@ -326,8 +367,14 @@ function sessionExists(id) {
   return state.sessions.some((s) => s.id === id);
 }
 
+function blockIcon(status) {
+  return status === 'done' || status === 'review' ? 'check' : 'alert';
+}
+
 function resultTitle(status) {
-  if (status === 'done') return '完成汇报';
+  if (status === 'review') return '验收汇报（待确认）';
+  if (status === 'committing') return '提交中…';
+  if (status === 'done') return '已完成并推送';
   if (status === 'needs_human') return '需要人工协助';
   if (status === 'failed') return '启动失败';
   if (status === 'interrupted') return '已中断';
@@ -379,7 +426,7 @@ function durationLabel(t) {
   if (!t.startedAt) return '';
   const start = new Date(t.startedAt).getTime();
   if (!Number.isFinite(start)) return '';
-  if (t.status === 'running') return `已运行 ${fmtDuration(nowTick.value - start)}`;
+  if (t.status === 'running' || t.status === 'committing') return `已运行 ${fmtDuration(nowTick.value - start)}`;
   if (t.endedAt) {
     const end = new Date(t.endedAt).getTime();
     if (Number.isFinite(end)) return `耗时 ${fmtDuration(end - start)}`;
@@ -392,7 +439,7 @@ let tick = null;
 onMounted(() => {
   autoGrow();
   tick = setInterval(() => {
-    if (state.tasks.some((t) => t.status === 'running')) nowTick.value = Date.now();
+    if (state.tasks.some((t) => t.status === 'running' || t.status === 'committing')) nowTick.value = Date.now();
   }, 10000);
 });
 

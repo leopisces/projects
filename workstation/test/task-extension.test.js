@@ -65,7 +65,7 @@ function makeFakePi() {
   };
 }
 
-test('自动任务扩展：注册 workstation_report 工具 + 事件上报 + 无 env 不激活', async (t) => {
+test('自动任务扩展：注册 workstation_report 工具（review/done/needs_human + evidence）+ 事件上报', async (t) => {
   const sink = await startSink();
   t.after(() => sink.close());
   const prevId = process.env.WORKSTATION_TASK_ID;
@@ -86,17 +86,23 @@ test('自动任务扩展：注册 workstation_report 工具 + 事件上报 + 无
   const tool = pi.tools.get('workstation_report');
   assert.ok(tool, 'registers workstation_report');
   assert.equal(tool.parameters.type, 'object');
-  assert.deepEqual(tool.parameters.properties.status.enum, ['done', 'needs_human']);
+  assert.deepEqual(tool.parameters.properties.status.enum, ['review', 'done', 'needs_human']);
+  assert.equal(tool.parameters.properties.evidence.type, 'array');
   assert.deepEqual(tool.parameters.required, ['status', 'summary']);
 
-  // 显式 report → POST report；随后 agent_settled 不重复上报
-  const res = await tool.execute('call-1', { status: 'done', summary: '改完，npm test 全绿' });
-  assert.match(res.content[0].text, /已完成/);
+  // 显式 report（review + 证据）→ POST report；随后 agent_settled 不重复上报
+  const res = await tool.execute('call-1', {
+    status: 'review',
+    summary: '改完，npm test 全绿，附截图',
+    evidence: ['tests.md', 'login.png', '  '],
+  });
+  assert.match(res.content[0].text, /等待用户验收/);
   await waitFor(() => sink.received.some((x) => x.event === 'report'), 3000, 'report event');
   const rep = sink.received.find((x) => x.event === 'report');
   assert.equal(rep.taskId, 'task-1');
-  assert.equal(rep.status, 'done');
-  assert.equal(rep.summary, '改完，npm test 全绿');
+  assert.equal(rep.status, 'review');
+  assert.equal(rep.summary, '改完，npm test 全绿，附截图');
+  assert.deepEqual(rep.evidence, ['tests.md', 'login.png']);
 
   await pi.emit('agent_settled', {}, { sessionManager: { getBranch: () => [] } });
   assert.equal(sink.received.some((x) => x.event === 'settled'), false);
@@ -115,6 +121,18 @@ test('自动任务扩展：注册 workstation_report 工具 + 事件上报 + 无
   await pi.emit('agent_settled', {}, ctx);
   await waitFor(() => sink.received.some((x) => x.event === 'settled'), 3000, 'settled');
   assert.equal(sink.received.find((x) => x.event === 'settled').text, '【需要人工】需要确认字段');
+
+  // done 上报（用户确认后才用）
+  await tool.execute('call-2', { status: 'done', summary: 'commit abc1234 已推送', evidence: ['tests.md'] });
+  await waitFor(() => sink.received.filter((x) => x.event === 'report').length >= 2, 3000, 'done report');
+  const rep2 = sink.received.filter((x) => x.event === 'report')[1];
+  assert.equal(rep2.status, 'done');
+  assert.deepEqual(rep2.evidence, ['tests.md']);
+
+  // 非法 status → needs_human
+  await tool.execute('call-3', { status: 'weird', summary: 'x' });
+  await waitFor(() => sink.received.filter((x) => x.event === 'report').length >= 3, 3000, 'fallback report');
+  assert.equal(sink.received.filter((x) => x.event === 'report')[2].status, 'needs_human');
 
   // UI 交互提示 → 等待人工
   await pi.emit('ui_prompt_start', { title: '确认执行？', kind: 'confirm' }, {});

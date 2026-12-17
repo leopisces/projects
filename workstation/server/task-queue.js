@@ -1,15 +1,18 @@
 /**
  * 自动任务调度队列：
- * - 同时执行的任务数不超过 maxConcurrent
+ * - 同时执行上限默认 9 条（可传 maxConcurrent 覆盖）
  * - 同一个工作目录串行（避免两个 pi 会话同时改同一仓库 / 抢 git push）
  *
  * 只做「挑谁可以开始」的决策；真正启停由调用方负责。
- * pick() 会立刻占住槽位，任务结束（done/needs_human/interrupted/failed）时必须 release(id)。
+ * pick() 会立刻占住槽位，任务结束（review/needs_human/done/interrupted/failed）时必须 release(id)。
  */
+export const DEFAULT_MAX_CONCURRENT = 9;
+
 export class TaskQueue {
-  constructor({ maxConcurrent = 2 } = {}) {
+  constructor({ maxConcurrent = DEFAULT_MAX_CONCURRENT } = {}) {
     const n = Math.floor(Number(maxConcurrent));
-    this.maxConcurrent = Number.isFinite(n) && n >= 1 ? n : 1;
+    // >0 的有限数 = 并发上限；未传 / 0 / 非法值 = 默认 9
+    this.maxConcurrent = Number.isFinite(n) && n > 0 ? n : DEFAULT_MAX_CONCURRENT;
     /** @type {Map<string, string>} taskId -> 归一化的 cwd key */
     this.active = new Map();
   }

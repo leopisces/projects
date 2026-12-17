@@ -15,6 +15,7 @@
         <button class="view-tab" :class="{ active: state.view === 'tasks' }" @click="switchView('tasks')">
           <Icon name="list" :size="13" /><span>需求</span>
           <span v-if="taskAttentionCount" class="tab-count danger" :title="`${taskAttentionCount} 条需要人工处理`">{{ taskAttentionCount }}</span>
+          <span v-else-if="taskReviewCount" class="tab-count" :title="`${taskReviewCount} 条待验收`">{{ taskReviewCount }}</span>
           <span v-else-if="taskActiveCount" class="tab-run" :title="`${taskActiveCount} 条进行中`"
             ><i class="tab-run-dot"></i>{{ taskActiveCount }}</span
           >
@@ -105,6 +106,9 @@
         <div class="task-side-title">队列</div>
         <div class="task-side-row">
           <span class="task-side-dot run"></span><span>进行中</span><b>{{ taskRunningCount }}</b>
+        </div>
+        <div class="task-side-row">
+          <span class="task-side-dot review"></span><span>待验收</span><b>{{ taskReviewCount }}</b>
         </div>
         <div class="task-side-row">
           <span class="task-side-dot warn"></span><span>需处理</span><b>{{ taskAttentionCount }}</b>
@@ -390,21 +394,28 @@ const runningCount = computed(() => state.projects.filter((p) => p.state === 'ru
 
 /* ---------- 需求调度（侧栏徽标 / 汇总 / 提醒） ---------- */
 const taskActiveCount = computed(
-  () => state.tasks.filter((t) => t.status === 'queued' || t.status === 'running').length
+  () => state.tasks.filter((t) => t.status === 'queued' || t.status === 'running' || t.status === 'committing').length
 );
+const taskReviewCount = computed(() => state.tasks.filter((t) => t.status === 'review').length);
 const taskAttentionCount = computed(
   () =>
     state.tasks.filter(
       (t) => t.status === 'needs_human' || t.status === 'interrupted' || t.status === 'failed'
     ).length
 );
-const taskRunningCount = computed(() => state.tasks.filter((t) => t.status === 'running').length);
+const taskRunningCount = computed(
+  () => state.tasks.filter((t) => t.status === 'running' || t.status === 'committing').length
+);
 const taskQueuedCount = computed(() => state.tasks.filter((t) => t.status === 'queued').length);
 const taskDoneCount = computed(() => state.tasks.filter((t) => t.status === 'done').length);
 
 function onTaskToastClick(t) {
   dismissToast(t.id);
   const task = state.tasks.find((x) => x.id === t.taskId);
+  if (t.kind === 'review' || t.kind === 'done') {
+    switchView('tasks');
+    return;
+  }
   if (task && task.sessionId && state.sessions.some((s) => s.id === task.sessionId)) {
     openTaskSession(task);
   } else {

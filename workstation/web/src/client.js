@@ -16,7 +16,7 @@ export const state = reactive({
   workspaceRoot: '',
   /* 自动需求任务 */
   tasks: [],
-  taskMax: 2,
+  taskMax: 9,
   toasts: [],
 });
 
@@ -173,7 +173,7 @@ function handleMessage(msg) {
     }
     case 'tasks': {
       state.tasks = Array.isArray(msg.tasks) ? msg.tasks : [];
-      if (Number.isFinite(msg.maxConcurrent) && msg.maxConcurrent > 0) state.taskMax = msg.maxConcurrent;
+      state.taskMax = Number.isFinite(msg.maxConcurrent) && msg.maxConcurrent > 0 ? msg.maxConcurrent : 9;
       break;
     }
     case 'task': {
@@ -247,19 +247,57 @@ function pushTaskToast(kind, title, text, taskId) {
   while (state.toasts.length > 4) dismissToast(state.toasts[0].id);
 }
 
+/** 系统级通知（Electron/浏览器 Notification API；不支持或被拒时静默退回页内提醒） */
+function systemNotify(title, body) {
+  try {
+    if (typeof Notification === 'undefined') return;
+    const fire = () => {
+      try {
+        const n = new Notification(title, { body: String(body || '').slice(0, 180) });
+        n.onclick = () => {
+          try {
+            window.focus();
+          } catch {}
+          try {
+            n.close();
+          } catch {}
+        };
+      } catch {}
+    };
+    if (Notification.permission === 'granted') fire();
+    else if (Notification.permission !== 'denied') {
+      Notification.requestPermission()
+        .then((p) => {
+          if (p === 'granted') fire();
+        })
+        .catch(() => {});
+    }
+  } catch {}
+}
+
 function notifyTaskChange(prev, task) {
   if (!prev || prev.status === task.status) return;
   const snippet = String(task.text || '').replace(/\s+/g, ' ').trim().slice(0, 60);
-  if (task.status === 'done') {
-    const line = String(task.summary || '').trim().split('\n')[0].slice(0, 120);
-    pushTaskToast('done', '需求已完成', line || snippet, task.id);
+  const line = (s) => String(s || '').trim().split('\n')[0].slice(0, 120);
+  if (task.status === 'review') {
+    const text = line(task.summary) || '已完成并附验收证据，点击查看并确认提交推送';
+    pushTaskToast('review', '需求待验收', text, task.id);
+    systemNotify('Workstation · 需求待验收', text);
+  } else if (task.status === 'done') {
+    pushTaskToast('done', '需求已完成并推送', line(task.summary) || snippet, task.id);
+    systemNotify('Workstation · 需求已完成并推送', line(task.summary) || snippet);
   } else if (task.status === 'needs_human') {
-    const line = String(task.reason || task.summary || '').trim().split('\n')[0].slice(0, 120);
-    pushTaskToast('warn', '需要人工协助', line || snippet, task.id);
+    const text = line(task.reason || task.summary) || snippet;
+    pushTaskToast('warn', '需要人工协助', text, task.id);
+    systemNotify('Workstation · 需求受阻，需要人工协助', text);
   } else if (task.status === 'failed') {
-    pushTaskToast('error', '需求启动失败', String(task.reason || snippet).slice(0, 120), task.id);
+    const text = line(task.reason) || snippet;
+    pushTaskToast('error', '需求启动失败', text, task.id);
+    systemNotify('Workstation · 需求启动失败', text);
   } else if (task.status === 'interrupted') {
-    pushTaskToast('warn', '需求已中断', String(task.reason || snippet).slice(0, 120), task.id);
+    const text = line(task.reason) || snippet;
+    pushTaskToast('warn', '需求已中断', text, task.id);
+    systemNotify('Workstation · 需求已中断', text);
   }
 }
 
@@ -439,6 +477,17 @@ export function submitTasks({ items, autoCommit }) {
 
 export function dismissTask(id) {
   send({ type: 'task_dismiss', id });
+}
+
+/** 用户确认验收通过：让子会话提交并推送代码 */
+export function confirmTask(id) {
+  send({ type: 'task_confirm', id });
+}
+
+/** 任务验收证据文件的访问地址（图片/文本） */
+export function evidenceUrl(taskId, file) {
+  const q = new URLSearchParams({ token: state.token, id: taskId, file });
+  return `/api/task-evidence?${q.toString()}`;
 }
 
 /** 打开任务对应的自动生成会话（切到会话页并选中）；会话已删除时返回 false */

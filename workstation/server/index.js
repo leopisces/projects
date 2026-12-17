@@ -37,6 +37,12 @@ const MIME_TYPES = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.txt': 'text/plain; charset=utf-8',
+  '.log': 'text/plain; charset=utf-8',
+  '.md': 'text/plain; charset=utf-8',
   '.ico': 'image/x-icon',
   '.woff': 'font/woff',
   '.woff2': 'font/woff2',
@@ -214,9 +220,10 @@ export async function startServer(options = {}) {
 
   const store = new SessionStore(path.join(dataDir, 'sessions.json'));
 
-  // 自动需求任务：同时执行上限（默认 2，env WORKSTATION_AUTO_TASKS_MAX 可调）
-  const autoTaskMaxRaw = options.autoTaskMax ?? process.env.WORKSTATION_AUTO_TASKS_MAX ?? 2;
-  const autoTaskMax = Math.max(1, Math.floor(Number(autoTaskMaxRaw)) || 2);
+  // 自动需求任务：同时执行上限默认 9（options.autoTaskMax / env WORKSTATION_AUTO_TASKS_MAX 可覆盖）
+  const autoTaskMaxRaw = options.autoTaskMax ?? process.env.WORKSTATION_AUTO_TASKS_MAX ?? 9;
+  const autoTaskMaxNum = Math.floor(Number(autoTaskMaxRaw));
+  const autoTaskMax = Number.isFinite(autoTaskMaxNum) && autoTaskMaxNum > 0 ? autoTaskMaxNum : 9;
 
   // 工作区根目录（=「新建会话」弹窗里的「工作目录」）：持久化在 dataDir/workspace.json；
   // 项目扫描范围 = 根目录 + 根目录\projects；没配过时用 codesDir / WORKSTATION_CODES_DIR / 默认值
@@ -830,6 +837,30 @@ export async function startServer(options = {}) {
     return s.length > max ? `${s.slice(0, max)}…` : s;
   }
 
+  function taskEvidenceDir(taskId) {
+    return path.join(taskPromptDir, String(taskId || ''), 'evidence');
+  }
+
+  /**
+   * 只接受任务证据目录内真实存在的文件：传绝对路径/带目录的字符串一律取基名后再校验，
+   * 不存在的文件不记录（防止子会话瞎报文件名）。
+   */
+  function resolveTaskEvidence(taskId, list) {
+    const dir = taskEvidenceDir(taskId);
+    const out = [];
+    for (const raw of Array.isArray(list) ? list : []) {
+      const name = path.basename(String(raw || '').replace(/\\/g, '/'));
+      if (!name || name === '.' || name === '..') continue;
+      if (out.includes(name)) continue;
+      try {
+        const st = fs.statSync(path.join(dir, name));
+        if (st.isFile()) out.push(name);
+      } catch {}
+      if (out.length >= 24) break;
+    }
+    return out;
+  }
+
   function schedulePump() {
     if (closing || pumpTimer) return;
     pumpTimer = setTimeout(() => {
@@ -876,11 +907,12 @@ export async function startServer(options = {}) {
       return;
     }
     const session = store.create({ name: `需求：${taskSnippet(task.text)}`, cwd, launch: 'pi' });
+    const evidenceDir = taskEvidenceDir(task.id);
     let promptFile;
     try {
-      fs.mkdirSync(taskPromptDir, { recursive: true });
+      fs.mkdirSync(evidenceDir, { recursive: true });
       promptFile = path.join(taskPromptDir, `${task.id}.md`);
-      fs.writeFileSync(promptFile, buildTaskPrompt(task), 'utf8');
+      fs.writeFileSync(promptFile, buildTaskPrompt({ ...task, evidenceDir }), 'utf8');
     } catch (err) {
       store.remove(session.id);
       finishTask(task.id, { status: 'failed', reason: `写任务提示词失败：${(err && err.message) || err}`, endedAt: now });
@@ -909,6 +941,7 @@ export async function startServer(options = {}) {
       endedAt: null,
       summary: null,
       reason: null,
+      evidence: [],
       git: null,
     });
     broadcastAll({ type: 'created', session: sessionInfo(session) });
@@ -934,7 +967,7 @@ export async function startServer(options = {}) {
   function handleTaskSessionGone(sessionId, reason) {
     const task = taskBySession(sessionId);
     if (!task) return;
-    if (task.status === 'running') {
+    if (task.status === 'running' || task.status === 'committing') {
       finishTask(task.id, { status: 'interrupted', reason, endedAt: new Date().toISOString() });
     }
   }
@@ -949,8 +982,16 @@ export async function startServer(options = {}) {
     const rawSummary = typeof body.summary === 'string' ? body.summary.trim() : '';
 
     if (event === 'agent_start') {
-      if (task.status === 'needs_human') {
-        broadcastTask(taskStore.update(task.id, { status: 'running', reason: null, endedAt: null }));
+      if (task.status === 'needs_human' || task.status === 'review') {
+        broadcastTask(
+          taskStore.update(task.id, {
+            status: 'running',
+            reason: null,
+            summary: null,
+            evidence: [],
+            endedAt: null,
+          })
+        );
       }
       return { status: 200, body: { ok: true } };
     }
@@ -970,18 +1011,39 @@ export async function startServer(options = {}) {
       }
       return { status: 200, body: { ok: true } };
     }
+    /* 验收闸门：首次完成只能进 review（待验收）；只有用户确认（status=committing）后才接受 done */
     if (event === 'report') {
       if (task.status === 'done' || task.status === 'failed' || task.status === 'interrupted') {
         return { status: 200, body: { ok: true, ignored: true } };
       }
-      const status = body.status === 'done' ? 'done' : 'needs_human';
+      const requested = String(body.status || '');
+      const evidence = resolveTaskEvidence(task.id, body.evidence);
+      // 已经过用户确认（committing）后上报的 done：最终完成
+      if (requested === 'done' && task.status === 'committing') {
+        finishTask(task.id, {
+          status: 'done',
+          summary: rawSummary || null,
+          reason: null,
+          evidence: evidence.length ? evidence : task.evidence || [],
+          endedAt: now,
+        });
+        inspectTaskGit(task.id, task.cwd).catch(() => {});
+        return { status: 200, body: { ok: true } };
+      }
+      // 未经用户确认的 done 也强制进待验收；needs_human 原样；其余进待验收
+      const status = requested === 'needs_human' ? 'needs_human' : 'review';
       finishTask(task.id, {
         status,
         summary: rawSummary || null,
-        reason: status === 'needs_human' ? firstLineOf(rawSummary) || 'AI 上报需要人工协助' : null,
+        reason:
+          status === 'needs_human'
+            ? firstLineOf(rawSummary) || 'AI 上报需要人工协助'
+            : evidence.length
+              ? null
+              : '未附验收证据文件，请打开会话确认',
+        evidence: evidence.length ? evidence : task.evidence || [],
         endedAt: now,
       });
-      if (status === 'done') inspectTaskGit(task.id, task.cwd).catch(() => {});
       return { status: 200, body: { ok: true } };
     }
     if (event === 'settled') {
@@ -989,13 +1051,29 @@ export async function startServer(options = {}) {
         return { status: 200, body: { ok: true, ignored: true } };
       }
       const cls = classifySettledText(typeof body.text === 'string' ? body.text : '');
+      // 只有已在提交中（用户确认过）且文本带完成标记时才允许 done；否则一律进待验收/需人工
+      if (cls.status === 'done' && task.status === 'committing') {
+        finishTask(task.id, {
+          status: 'done',
+          summary: cls.summary || null,
+          reason: null,
+          evidence: task.evidence || [],
+          endedAt: now,
+        });
+        inspectTaskGit(task.id, task.cwd).catch(() => {});
+        return { status: 200, body: { ok: true } };
+      }
+      const status = cls.status === 'needs_human' ? 'needs_human' : 'review';
       finishTask(task.id, {
-        status: cls.status,
+        status,
         summary: cls.summary || null,
-        reason: cls.reason || null,
+        reason:
+          status === 'needs_human'
+            ? cls.reason || 'AI 上报需要人工协助'
+            : 'AI 未显式调用 workstation_report 上报验收证据，请打开会话确认',
+        evidence: task.evidence || [],
         endedAt: now,
       });
-      if (cls.status === 'done') inspectTaskGit(task.id, task.cwd).catch(() => {});
       return { status: 200, body: { ok: true } };
     }
     if (event === 'error') {
@@ -1271,11 +1349,34 @@ export async function startServer(options = {}) {
         return;
       }
 
+      case 'task_confirm': {
+        const task = taskStore.get(typeof msg.id === 'string' ? msg.id : '');
+        if (!task) {
+          send(ws, { type: 'error', message: '任务不存在' });
+          return;
+        }
+        if (task.status !== 'review') {
+          send(ws, { type: 'error', message: '只有「待验收」的任务才能确认提交' });
+          return;
+        }
+        const p = task.sessionId ? ptys.get(task.sessionId) : null;
+        if (!p || !p.alive) {
+          send(ws, { type: 'error', message: '任务会话未在运行：请先点「打开会话」，等会话打开后再确认提交' });
+          return;
+        }
+        const updated = taskStore.update(task.id, { status: 'committing', reason: null, endedAt: null });
+        broadcastTask(updated);
+        const text =
+          '用户已在 Workstation 确认验收通过。请现在按项目规范执行 git add / git commit / git push（提交信息写清改动范围与验证结果）；完成后调用 workstation_report 上报 status="done"，summary 写清 commit hash / 分支 / 推送结果；若提交或推送失败，请上报 status="needs_human" 并说明原因。';
+        p.write(`${text}\r`);
+        return;
+      }
+
       case 'task_dismiss': {
         const task = taskStore.get(typeof msg.id === 'string' ? msg.id : '');
         if (!task) return;
-        if (task.status === 'running' || task.status === 'queued') {
-          send(ws, { type: 'error', message: '任务还在执行/排队中，请到会话里停止或删除对应会话' });
+        if (task.status === 'running' || task.status === 'queued' || task.status === 'committing') {
+          send(ws, { type: 'error', message: '任务还在执行/排队/提交中，请到会话里停止或删除对应会话' });
           return;
         }
         taskStore.remove(task.id);
@@ -1471,6 +1572,44 @@ export async function startServer(options = {}) {
       wanted(url.searchParams.get('id') || '', url.searchParams.get('path') || '')
         .then(({ status, body }) => json(res, status, body))
         .catch((err) => json(res, 500, { error: String((err && err.message) || err) }));
+      return;
+    }
+    if (url.pathname === '/api/task-evidence') {
+      if (url.searchParams.get('token') !== token) {
+        json(res, 401, { error: 'unauthorized' });
+        return;
+      }
+      const taskId = url.searchParams.get('id') || '';
+      const file = path.basename(String(url.searchParams.get('file') || '').replace(/\\/g, '/'));
+      const task = taskId ? taskStore.get(taskId) : null;
+      if (!task || !file || file === '.' || file === '..') {
+        json(res, 404, { error: '证据不存在' });
+        return;
+      }
+      const dir = taskEvidenceDir(task.id);
+      const full = path.resolve(dir, file);
+      if (full !== path.join(path.resolve(dir), file)) {
+        json(res, 404, { error: '证据不存在' });
+        return;
+      }
+      let st;
+      try {
+        st = fs.statSync(full);
+      } catch {
+        json(res, 404, { error: '证据文件不存在' });
+        return;
+      }
+      if (!st.isFile()) {
+        json(res, 404, { error: '证据不是文件' });
+        return;
+      }
+      const ext = path.extname(full).toLowerCase();
+      res.writeHead(200, {
+        'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+        'Content-Length': st.size,
+        'Cache-Control': 'no-store',
+      });
+      fs.createReadStream(full).pipe(res);
       return;
     }
     if (url.pathname === '/api/task-event') {

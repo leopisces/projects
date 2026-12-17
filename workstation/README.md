@@ -37,12 +37,12 @@ npm run serve            # 只起服务（node server/index.js，默认 127.0.0.
 
 ## 功能
 
-- **需求调度（侧栏「需求」页签）**：全自动接需求 → 开子会话改代码 → 自检 → 提交推送 → 回报结果。
+- **需求调度（侧栏「需求」页签）**：自动接需求 → 开子会话改代码 → 自测并交验收证据 → 用户确认 → 子会话才 commit + push。
   - **输入**：主区居中单列（max 880px）；一个输入面板里贴需求，**一次可派发多条**——空行分段（每段可多行）；只有一段且每行都是列表项（`1.` / `-` / `*` / `•` / `①` / `（1）`…）时一行一条；其余多行整段算一条（不会把「标题 + 编号列表」误拆）。行首 `@项目名`（匹配 name / id / rel / 目录名）可覆盖批次目标目录；目标下拉默认 = 工作目录 + 已发现项目。`Ctrl+Enter` 派发，输入框高度自适应。
-  - **自动执行**：每条需求由服务端建一个任务（`data/tasks.json`）并按队列派发——**同一个工作目录串行、全局同时最多 2 条**（`WORKSTATION_AUTO_TASKS_MAX` 或 `startServer({autoTaskMax})` 可改）；轮到时自动创建一个会话（`需求：<需求前 24 字>`，`launch:'pi'`，出现在左侧会话列表）并立刻拉起 pi：`pi -a -e <server/pi-ext/workstation-auto-task.js> "@<dataDir>/auto-tasks/<taskId>.md" --use-theme dark`。`-a` 避免项目信任弹窗卡住自动会话；需求提示词写进 md 文件走 pi 的 `@file` 初始消息（不走 cmd 命令行，避开 Windows 引号转义）。提示词明确：已预授权——跳过方案确认与文档询问、直接实现、跑项目规定的验证命令、通过后自动 `git commit + push`（可关掉）、遇数据库红线/需求不明/验证修不好/缺环境/可能冲突就停。
-  - **状态回报**：子会话里加载的 pi 扩展注册 `workstation_report(status: done|needs_human, summary)` 工具，并监听 `agent_start / agent_settled / ui_prompt_start / ui_prompt_end`，把结果 `POST /api/task-event?token=`：`done` = 已完成（卡片显示摘要 + 只读核对 `git status` / 最近一次提交）；`needs_human` = 需人工（卡片黄条 + 原因）；`ui_prompt`（等交互确认）/ 进程退出 / 会话被删 / 会话重启 / 服务关闭 → `interrupted`；启动失败 → `failed`；没调工具时用最后一条助手文本的 `【已完成】`/`【需要人工】` 标记兜底，没有任何标记则按 `needs_human`（宁可让人看一眼）。服务重启后残留 `running` → `interrupted`（可打开会话继续），`queued` 自动续派。
-  - **界面**：任务卡片按状态排序（需处理置顶→进行中→排队→已完成），左侧色条 + 状态点、需求正文与汇报均可点击展开/收起、`打开会话` 按钮切到会话页并选中那个 pi 终端（受阻时直接在那接着聊）、非活跃任务可移除记录（不影响会话）；筛选条（全部 / 进行中 / 需处理 / 已完成带计数）、侧栏「需求」页签徽标与队列概览、右下角完成/需人工提醒可点击跳转（`state.toasts`）。
-  - **数据**：`data/tasks.json`（任务定义/状态/摘要/git）；`data/auto-tasks/<taskId>.md`（提示词存档）；不改 `sessions.json` 结构。
+  - **自动执行**：每条需求由服务端建一个任务（`data/tasks.json`）并按队列派发——**同一个工作目录串行、全局同时最多 9 条**（`WORKSTATION_AUTO_TASKS_MAX` 或 `startServer({autoTaskMax})` 可改，0/非法回退 9）；轮到时自动创建一个会话（`需求：<需求前 24 字>`，`launch:'pi'`，出现在左侧会话列表）并立刻拉起 pi：`pi -a -e <server/pi-ext/workstation-auto-task.js> "@<dataDir>/auto-tasks/<taskId>.md" --use-theme dark`，同时建好验收证据目录 `data/auto-tasks/<taskId>/evidence/`。`-a` 避免项目信任弹窗卡住自动会话；需求提示词写进 md 文件走 pi 的 `@file` 初始消息（不走 cmd 命令行，避开 Windows 引号转义）。提示词明确：跳过方案确认与文档询问、直接实现、跑项目规定的验证命令并补充/更新测试用例、把验收证据（`tests.md` = 实际验证命令+输出+测试说明；前端/界面改动必须截图 png/jpg）存入证据目录；**不要自行 `git commit` / `git push`**；遇数据库红线/需求不明/验证修不好/无法取证/缺环境/可能冲突就停。
+  - **验收闸门与状态**：`排队中 → 进行中 → 待验收(review) → 提交中(committing) → 已完成(done)`，另有 `需人工 / 已中断 / 失败`。子会话用 pi 扩展的 `workstation_report(status: review|done|needs_human, summary, evidence[])` 上报（另监听 `agent_start / agent_settled / ui_prompt_start / ui_prompt_end` 兜底，`POST /api/task-event?token=`）：首次完成只能报 `review`（待验收，附证据）；服务端**强制**「不在 `committing` 时上报 `done` 一律降级为 `review`」。用户在卡片点**「确认并提交推送」**（WS `task_confirm`，要求 `review` 且会话 pty 存活）→ 转 `committing` 并通过 PTY 往该 pi 会话写入确认消息 → 子 agent 按项目规范 `git add/commit/push` → 报 `done` → 卡片显示 commit 摘要 + 只读核对 `git status` / 最近一次提交；提交失败 → `需人工`。`needs_human` 卡片黄条写原因；`ui_prompt`（等交互确认）/ 进程退出 / 会话被删 / 会话重启 / 服务关闭 → `interrupted`；启动失败 → `failed`；没调工具时用最后一条助手文本的 `【已完成】`/`【需要人工】` 标记兜底，没有任何标记按 `needs_human`。证据文件经 `GET /api/task-evidence?token=&id=&file=` 读取（只允许该任务证据目录内真实存在的文件）。服务重启后残留 `running` → `interrupted`（可打开会话继续），`queued` 自动续派。
+  - **通知与界面**：任务转为 `待验收 / 需人工 / 失败 / 已中断 / 已完成` 时弹右下角 toast（可点击跳转）+ **系统级通知（Notification API）**——堵点和待验收会主动通知用户；任务卡片按状态排序（待验收/需处理置顶→进行中/提交中→排队→已完成），左侧色条 + 状态点、需求正文与汇报可点击展开/收起、`验收证据` 区展示截图缩略图（点击看大图）与证据文件链接、`待验收` 卡片带「确认并提交推送」主按钮 +「打开会话」、非活跃任务可移除记录（不影响会话）；筛选条（全部 / 进行中 / 待验收 / 需处理 / 已完成带计数）、侧栏「需求」页签徽标与队列概览。
+  - **数据**：`data/tasks.json`（任务定义/状态/摘要/证据/git）；`data/auto-tasks/<taskId>.md`（提示词存档）+ `data/auto-tasks/<taskId>/evidence/`（验收证据）；不改 `sessions.json` 结构。
 - **项目管理（侧栏「项目」页签）**：**扫描范围 = 「工作目录」+ 它的 `projects` 子目录** ——「工作目录」就是「新建会话」弹窗里配的那个目录（全局设置，不是只管单个会话），持久化在数据目录 `workspace.json`；在弹窗里换成别的目录并创建会话，项目页就改扫那个目录（旧目录里在运行的项目会先停掉，选中的项目页签会回到空态）；没配过时默认 `D:\Codes`（打包版按 exe 位置自动找）。不写死项目名，按通用规则推断启动方式与端口：
   - Node：`package.json` 的 `scripts.dev`（否则 `start`）→ `npm run dev` / `pnpm run dev` / `yarn run dev`（看 lockfile）；端口取命令行 `--port N`、`vite.config` 的 `port:`，nuxt 默认 3000
   - .NET：找 `*.csproj`（优先 `*.Api` / Web SDK，跳过 legacy net4x 与 migration/tools 类子目录）→ `dotnet run --project <相对路径>`；端口优先 `appsettings.Development.json` 的顶层 `Port`，再 `launchSettings.json` 的 applicationUrl，再 Kestrel Endpoints
@@ -113,16 +113,16 @@ workstation/
 
 ## WS 协议（JSON）
 
-客户端 → 服务端：`list`、`create{reqId,name,cwd,autostart?,autoTitle?}`、`attach{id,cols,rows}`、`input{id,data}`、`resize{id,cols,rows}`、`rename{id,name}`、`launch_pi{id,autoTitle?}`、`restart{id}`、`delete{id}`、`detach{id}`、`projects_list`、`project_logs{id}`、`project_unlogs{id}`、`project_start{id}`、`project_stop{id}`、`project_restart{id}`、`tasks_list`、`task_submit{reqId,items:[{text,cwd}],autoCommit?}`、`task_dismiss{id}`
+客户端 → 服务端：`list`、`create{reqId,name,cwd,autostart?,autoTitle?}`、`attach{id,cols,rows}`、`input{id,data}`、`resize{id,cols,rows}`、`rename{id,name}`、`launch_pi{id,autoTitle?}`、`restart{id}`、`delete{id}`、`detach{id}`、`projects_list`、`project_logs{id}`、`project_unlogs{id}`、`project_start{id}`、`project_stop{id}`、`project_restart{id}`、`tasks_list`、`task_submit{reqId,items:[{text,cwd}]}`、`task_confirm{id}`、`task_dismiss{id}`
 
 服务端 → 客户端：`list`、`created`、`session`（单条更新）、`deleted`、`output{id,data,reset?}`、`reset`、`notice`、`exit`、`error`、`projects`（项目列表含状态）、`project_output{id,data,reset?}`、`tasks{tasks,maxConcurrent}`、`task{task}`、`task_removed{id}`、`task_submitted{reqId,tasks,error?}`
 
-HTTP：`POST /api/task-event?token=`（自动任务子会话扩展上报：`{taskId, event: report|settled|agent_start|ui_prompt|ui_prompt_end|error, status?, summary?, text?, title?, reason?}`）
+HTTP：`POST /api/task-event?token=`（自动任务子会话扩展上报：`{taskId, event: report|settled|agent_start|ui_prompt|ui_prompt_end|error, status?: review|done|needs_human, summary?, evidence?, text?, title?, reason?}`）、`GET /api/task-evidence?token=&id=&file=`（读取任务验收证据文件）
 
 ## 已知边界
 
 - 服务重启后**进程不保活**：只恢复会话定义，首次 attach 时才重新拉起 cmd（目录不存在时落到用户主目录并提示）。自动需求任务同理：重启时运行中的任务标「已中断」，点「打开会话」用 `pi --session <id>` 续上对话继续；排队中的任务会自动续派。
-- 自动任务的「验证符合预期」由子会话按项目 AGENTS.md 跑验证命令并上报（Workstation 无法代替语义验收）；完成后 Workstation 只做只读 git 核对（工作区是否干净 + 最近一次提交）。
+- 自动任务的「验证符合预期」由子会话按项目 AGENTS.md 跑验证命令/补测试并交验收证据（`tests.md` + 截图等）；Workstation 只校验证据文件真实存在并做只读 git 核对；是否验收通过由用户点「确认并提交推送」拍板，**确认前不会 commit/push**。
 - 会话删除/重启时用 `taskkill /T /F` 结束进程树；node-pty 退出后释放其 worker/socket。
 - 单机单用户工具，无多用户/权限设计；只绑 `127.0.0.1`，不要暴露到公网。
 - 首次 `npm install` 后若 `node_modules/electron/dist` 为空，执行 `node node_modules/electron/install.js`（走 `.npmrc` 的 npmmirror 镜像）。

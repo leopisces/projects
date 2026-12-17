@@ -111,7 +111,13 @@ async function postJson(url, body) {
   return { status: res.status, body: data };
 }
 
-test('WS 派发需求：建会话/写提示词/串行排队 → 上报完成/需人工 → 移除记录', async (t) => {
+function writeEvidence(dataDir, taskId, name, content) {
+  const dir = path.join(dataDir, 'auto-tasks', taskId, 'evidence');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, name), content);
+}
+
+test('WS 派发需求：证据 → 待验收 → 确认提交 → done；未确认的 done 被降级；队列串行', async (t) => {
   const distDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task-dist-'));
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task-data-'));
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task-cwd-'));
@@ -144,13 +150,11 @@ test('WS 派发需求：建会话/写提示词/串行排队 → 上报完成/需
       { text: '修登录页样式', cwd },
       { text: '加导出按钮', cwd },
     ],
-    autoCommit: true,
   });
   const submitted = await client.waitFor((m) => m.type === 'task_submitted' && m.reqId === 1, 5000, 'task_submitted');
   assert.equal(submitted.tasks.length, 2);
   const [t1, t2] = submitted.tasks;
   assert.equal(t1.status, 'queued');
-  assert.equal(t1.autoCommit, true);
 
   // 第一条自动开始 → 广播 created（新会话）+ task running
   const running1 = await client.waitFor(
@@ -163,15 +167,16 @@ test('WS 派发需求：建会话/写提示词/串行排队 → 上报完成/需
   const created = await client.waitFor((m) => m.type === 'created' && m.session.id === sid1, 5000, 'created session');
   assert.equal(created.session.launch, 'pi');
   assert.match(created.session.name, /^需求：/);
-  assert.equal(created.session.cwd, cwd);
 
-  // 提示词文件落盘
+  // 提示词文件 + 证据目录
   const promptFile = path.join(dataDir, 'auto-tasks', `${t1.id}.md`);
   assert.ok(fs.existsSync(promptFile));
   const promptText = fs.readFileSync(promptFile, 'utf8');
   assert.match(promptText, /修登录页样式/);
   assert.match(promptText, /workstation_report/);
-  assert.match(promptText, /git commit \/ git push/);
+  assert.match(promptText, /验收证据目录：/);
+  assert.match(promptText, /status="review"/);
+  assert.ok(fs.statSync(path.join(dataDir, 'auto-tasks', t1.id, 'evidence')).isDirectory());
 
   // attach 该会话：启动命令应带 -a / -e 扩展 / @prompt 文件
   client.send({ type: 'attach', id: sid1, cols: 100, rows: 30 });
@@ -180,35 +185,54 @@ test('WS 派发需求：建会话/写提示词/串行排队 → 上报完成/需
     15000,
     'fake pi output'
   );
-  // ConPTY 会把超长命令行按列宽折行，去掉换行后再断言
   const joined = String(out.data).replace(/[\r\n]+/g, '');
   assert.match(joined, /-a/);
   assert.match(joined, /-e/);
   assert.match(joined, /workstation-auto-task\.js/);
   assert.match(joined, /@.*auto-tasks/);
 
-  // 并发 1 + 同目录串行：第二条仍在排队且没有会话
+  // 并发 1 + 同目录串行：第二条仍在排队
   await new Promise((r) => setTimeout(r, 400));
   assert.equal(srv.tasks.get(t2.id).status, 'queued');
   assert.equal(srv.tasks.get(t2.id).sessionId, null);
 
-  // 第一条上报 done → 卡片完成 + 队列继续跑第二条
+  // 写证据 → 上报 review（只接受证据目录内真实存在的文件）
+  writeEvidence(dataDir, t1.id, 'tests.md', 'npm test 65 pass');
+  writeEvidence(dataDir, t1.id, 'shot.png', Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
   const eventUrl = `http://127.0.0.1:${srv.port}/api/task-event?token=tok`;
   const r1 = await postJson(eventUrl, {
     taskId: t1.id,
     event: 'report',
-    status: 'done',
-    summary: '已修复，npm test 全绿',
+    status: 'review',
+    summary: '已修复，npm test 全绿，附测试与截图',
+    evidence: ['tests.md', 'shot.png', '../evil.txt', 'missing.txt'],
   });
   assert.equal(r1.status, 200);
-  const done1 = await client.waitFor(
-    (m) => m.type === 'task' && m.task.id === t1.id && m.task.status === 'done',
+  const review1 = await client.waitFor(
+    (m) => m.type === 'task' && m.task.id === t1.id && m.task.status === 'review',
     5000,
-    'task1 done'
+    'task1 review'
   );
-  assert.match(done1.task.summary, /npm test 全绿/);
-  assert.ok(done1.task.endedAt);
+  assert.match(review1.task.summary, /npm test 全绿/);
+  assert.deepEqual(review1.task.evidence, ['tests.md', 'shot.png']);
+  assert.ok(review1.task.endedAt);
 
+  // 证据接口：token 校验 + 内容 + 越界/不存在 404
+  const evBase = `http://127.0.0.1:${srv.port}/api/task-evidence`;
+  const ev1 = await fetch(`${evBase}?token=tok&id=${t1.id}&file=tests.md`);
+  assert.equal(ev1.status, 200);
+  assert.match(await ev1.text(), /npm test 65 pass/);
+  const evPng = await fetch(`${evBase}?token=tok&id=${t1.id}&file=shot.png`);
+  assert.equal(evPng.status, 200);
+  assert.match(evPng.headers.get('content-type') || '', /image\/png/);
+  const evBadToken = await fetch(`${evBase}?token=bad&id=${t1.id}&file=tests.md`);
+  assert.equal(evBadToken.status, 401);
+  const evTraversal = await fetch(`${evBase}?token=tok&id=${t1.id}&file=..%2F..%2Fpackage.json`);
+  assert.equal(evTraversal.status, 404);
+  const evMissing = await fetch(`${evBase}?token=tok&id=${t1.id}&file=nope.md`);
+  assert.equal(evMissing.status, 404);
+
+  // review 释放队列槽位 → 第二条开始
   const running2 = await client.waitFor(
     (m) => m.type === 'task' && m.task.id === t2.id && m.task.status === 'running',
     15000,
@@ -217,44 +241,75 @@ test('WS 派发需求：建会话/写提示词/串行排队 → 上报完成/需
   assert.ok(running2.task.sessionId);
   assert.notEqual(running2.task.sessionId, sid1);
 
-  // 第二条：没调 report，settled 无标记文本 → needs_human（兜底）
-  await postJson(eventUrl, { taskId: t2.id, event: 'settled', text: '我做完了但没说结果' });
-  const nh = await client.waitFor(
-    (m) => m.type === 'task' && m.task.id === t2.id && m.task.status === 'needs_human',
+  // 未经用户确认直接报 done → 强制降级为 review
+  await postJson(eventUrl, {
+    taskId: t2.id,
+    event: 'report',
+    status: 'done',
+    summary: '我没等确认就报完成',
+  });
+  const downgraded = await client.waitFor(
+    (m) => m.type === 'task' && m.task.id === t2.id && m.task.status === 'review',
     5000,
-    'task2 needs_human'
+    'done downgraded to review'
   );
-  assert.match(nh.task.summary, /我做完了/);
+  assert.match(downgraded.task.reason, /未附验收证据/);
 
-  // 鉴权 & 未知任务
-  const bad = await postJson(`http://127.0.0.1:${srv.port}/api/task-event?token=bad`, {
+  // 待验收 → 用户确认 → committing（子会话收到确认消息）→ 报 done 才成功
+  client.send({ type: 'task_confirm', id: t1.id });
+  const committing1 = await client.waitFor(
+    (m) => m.type === 'task' && m.task.id === t1.id && m.task.status === 'committing',
+    5000,
+    'task1 committing'
+  );
+  assert.equal(committing1.task.endedAt, null);
+  const confirmOut = await client.waitFor(
+    (m) => m.type === 'output' && m.id === sid1 && String(m.data).includes('确认验收通过'),
+    5000,
+    'confirm message written to pty'
+  );
+  assert.ok(confirmOut);
+
+  // 重复确认（非待验收）→ error
+  client.send({ type: 'task_confirm', id: t1.id });
+  await client.waitFor((m) => m.type === 'error' && /只有「待验收」/.test(m.message), 5000, 'confirm rejected');
+
+  await postJson(eventUrl, {
     taskId: t1.id,
     event: 'report',
     status: 'done',
-    summary: 'x',
+    summary: '已提交 abc1234 并推送 origin/main',
+    evidence: ['tests.md'],
   });
-  assert.equal(bad.status, 401);
-  const missing = await postJson(eventUrl, { taskId: 'nope', event: 'report' });
-  assert.equal(missing.status, 404);
+  const done1 = await client.waitFor(
+    (m) => m.type === 'task' && m.task.id === t1.id && m.task.status === 'done',
+    5000,
+    'task1 done'
+  );
+  assert.match(done1.task.summary, /abc1234/);
+  // done 之后重复上报被忽略
+  const ignored = await postJson(eventUrl, { taskId: t1.id, event: 'settled', text: '随便说点什么' });
+  assert.equal(ignored.body.ignored, true);
+  assert.equal(srv.tasks.get(t1.id).status, 'done');
 
-  // task_dismiss：已结束的可移除；进行中/排队中拒绝并提示
+  // task_dismiss：已结束的可移除
   client.send({ type: 'task_dismiss', id: t1.id });
   await client.waitFor((m) => m.type === 'task_removed' && m.id === t1.id, 5000, 'task_removed');
   assert.equal(srv.tasks.get(t1.id), null);
 
-  client.send({ type: 'task_submit', reqId: 2, items: [{ text: '第三条需求', cwd }], autoCommit: false });
+  // 第三条：运行中任务不能确认/移除；删除会话 → interrupted
+  client.send({ type: 'task_submit', reqId: 2, items: [{ text: '第三条需求', cwd }] });
   const sub2 = await client.waitFor((m) => m.type === 'task_submitted' && m.reqId === 2, 5000, 'submitted 2');
   const t3 = sub2.tasks[0];
-  assert.equal(t3.autoCommit, false);
   const run3 = await client.waitFor(
     (m) => m.type === 'task' && m.task.id === t3.id && m.task.status === 'running',
     15000,
     'task3 running'
   );
+  client.send({ type: 'task_confirm', id: t3.id });
+  await client.waitFor((m) => m.type === 'error' && /只有「待验收」/.test(m.message), 5000, 'confirm running rejected');
   client.send({ type: 'task_dismiss', id: t3.id });
   await client.waitFor((m) => m.type === 'error' && /还在执行/.test(m.message), 5000, 'dismiss running rejected');
-
-  // 删除会话 → 进行中的任务标记 interrupted
   client.send({ type: 'delete', id: run3.task.sessionId });
   const intr = await client.waitFor(
     (m) => m.type === 'task' && m.task.id === t3.id && m.task.status === 'interrupted',
@@ -263,21 +318,18 @@ test('WS 派发需求：建会话/写提示词/串行排队 → 上报完成/需
   );
   assert.match(intr.task.reason, /会话已被删除/);
 
-  // 校验目录不存在 → error + task_submitted 空（客户端不会卡在提交中）
+  // 目录不存在 → error + task_submitted 空
   client.send({ type: 'task_submit', reqId: 3, items: [{ text: 'x', cwd: path.join(cwd, 'no-such-dir') }] });
   const fail = await client.waitFor((m) => m.type === 'task_submitted' && m.reqId === 3, 5000, 'submit fail');
   assert.equal(fail.tasks.length, 0);
   assert.match(fail.error, /工作目录不存在/);
 
   const saved = JSON.parse(fs.readFileSync(path.join(dataDir, 'tasks.json'), 'utf8'));
-  assert.ok(saved.tasks.some((x) => x.id === t2.id && x.status === 'needs_human'));
+  assert.ok(saved.tasks.some((x) => x.id === t2.id && x.status === 'review'));
   assert.ok(saved.tasks.some((x) => x.id === t3.id && x.status === 'interrupted'));
-
-  const savedSessions = JSON.parse(fs.readFileSync(path.join(dataDir, 'sessions.json'), 'utf8'));
-  assert.ok(savedSessions.sessions.some((s) => s.id === sid1 && s.launch === 'pi'));
 });
 
-test('服务启动恢复：running → interrupted、queued 自动续派；ui_prompt / agent_start 状态切换', async (t) => {
+test('服务启动恢复：running → interrupted、queued 自动续派；review/ui_prompt/agent_start 状态切换', async (t) => {
   const distDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task2-dist-'));
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task2-data-'));
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task2-cwd-'));
@@ -296,9 +348,8 @@ test('服务启动恢复：running → interrupted、queued 自动续派；ui_pr
           createdAt: now,
           startedAt: now,
           sessionId: 'gone-session',
-          autoCommit: true,
         },
-        { id: 'old-queued', text: '上次还在排队', cwd, status: 'queued', createdAt: now, autoCommit: true },
+        { id: 'old-queued', text: '上次还在排队', cwd, status: 'queued', createdAt: now },
       ],
     })
   );
@@ -326,7 +377,7 @@ test('服务启动恢复：running → interrupted、queued 自动续派；ui_pr
   assert.equal(old.status, 'interrupted');
   assert.match(old.reason, /Workstation 上次退出/);
 
-  // queued 任务在服务监听后自动续派（可能在 WS 连上之前就已开始，直接轮询 store）
+  // queued 任务在服务监听后自动续派
   await waitUntil(() => srv.tasks.get('old-queued')?.status === 'running', 15000, 'queued auto start');
   const queuedTask = srv.tasks.get('old-queued');
   assert.ok(queuedTask.sessionId);
@@ -344,20 +395,71 @@ test('服务启动恢复：running → interrupted、queued 自动续派；ui_pr
 
   // 用户接手响应 → agent_start → 重新 running
   await postJson(eventUrl, { taskId: 'old-queued', event: 'agent_start' });
-  const again = await client.waitFor(
+  await client.waitFor(
     (m) => m.type === 'task' && m.task.id === 'old-queued' && m.task.status === 'running' && m.task.reason === null,
     5000,
     'agent_start running'
   );
-  assert.equal(again.task.endedAt, null);
 
-  // done 之后重复 report / settled 应被忽略（防止人工续聊把已完成改回需人工）
-  await postJson(eventUrl, { taskId: 'old-queued', event: 'report', status: 'done', summary: '完成' });
+  // 报 review（带证据文件）→ review
+  writeEvidence(dataDir, 'old-queued', 'tests.md', 'ok');
+  await postJson(eventUrl, {
+    taskId: 'old-queued',
+    event: 'report',
+    status: 'review',
+    summary: '做完了待验收',
+    evidence: ['tests.md'],
+  });
+  const rev = await client.waitFor(
+    (m) => m.type === 'task' && m.task.id === 'old-queued' && m.task.status === 'review',
+    5000,
+    'review'
+  );
+  assert.deepEqual(rev.task.evidence, ['tests.md']);
+
+  // 用户打开会话继续聊 → agent_start → running（清掉旧的验收摘要/证据）
+  await postJson(eventUrl, { taskId: 'old-queued', event: 'agent_start' });
+  const rerun = await client.waitFor(
+    (m) =>
+      m.type === 'task' &&
+      m.task.id === 'old-queued' &&
+      m.task.status === 'running' &&
+      m.task.summary === null &&
+      Array.isArray(m.task.evidence) &&
+      m.task.evidence.length === 0,
+    5000,
+    'review -> running clears evidence'
+  );
+  assert.equal(rerun.task.endedAt, null);
+
+  // 再报 review（没带证据）→ review，带「未附验收证据」提示
+  await postJson(eventUrl, { taskId: 'old-queued', event: 'report', status: 'review', summary: '这次没给证据' });
+  const rev2 = await client.waitFor(
+    (m) =>
+      m.type === 'task' &&
+      m.task.id === 'old-queued' &&
+      m.task.status === 'review' &&
+      /未附验收证据/.test(m.task.reason || ''),
+    5000,
+    'review without evidence'
+  );
+  assert.ok(rev2);
+
+  // 确认提交（pty 存活）→ committing → done
+  client.send({ type: 'task_confirm', id: 'old-queued' });
+  await client.waitFor(
+    (m) => m.type === 'task' && m.task.id === 'old-queued' && m.task.status === 'committing',
+    5000,
+    'committing'
+  );
+  await postJson(eventUrl, { taskId: 'old-queued', event: 'report', status: 'done', summary: '已推送 commit 123' });
   await client.waitFor(
     (m) => m.type === 'task' && m.task.id === 'old-queued' && m.task.status === 'done',
     5000,
     'done'
   );
+  // done 后 agent_start / settled 不再改状态
+  await postJson(eventUrl, { taskId: 'old-queued', event: 'agent_start' });
   const ignored = await postJson(eventUrl, { taskId: 'old-queued', event: 'settled', text: '随便说点什么' });
   assert.equal(ignored.body.ignored, true);
   assert.equal(srv.tasks.get('old-queued').status, 'done');

@@ -1488,6 +1488,11 @@ button:focus:not(:focus-visible) {
   background: var(--run);
 }
 
+.task-side-dot.review {
+  background: #7db4ff;
+  box-shadow: 0 0 0 3px rgba(74, 141, 248, 0.16);
+}
+
 .task-side-hint {
   margin-top: 12px;
   padding: 10px 6px 0;
@@ -1686,6 +1691,13 @@ button:focus:not(:focus-visible) {
   color: var(--dim);
 }
 
+.composer-tip {
+  font-size: 11px;
+  color: var(--dim);
+  white-space: nowrap;
+  padding-left: 2px;
+}
+
 .composer-send {
   padding: 6px 13px;
   font-size: 12.5px;
@@ -1791,6 +1803,16 @@ button:focus:not(:focus-visible) {
   border-left: 2px solid rgba(76, 201, 176, 0.45);
 }
 
+.task-card.st-review {
+  border-color: rgba(74, 141, 248, 0.42);
+  border-left: 2px solid var(--accent);
+  background: linear-gradient(180deg, rgba(74, 141, 248, 0.075), #1b1c20 62%);
+}
+
+.task-card.st-committing {
+  border-left: 2px solid #c586c0;
+}
+
 .task-card.st-needs_human {
   border-color: rgba(227, 179, 65, 0.32);
   border-left: 2px solid var(--warn);
@@ -1844,6 +1866,24 @@ button:focus:not(:focus-visible) {
 .st-running .task-dot {
   background: var(--accent);
   animation: dotPulseBlue 1.8s ease-in-out infinite;
+}
+
+.st-review .task-status {
+  color: #8fbaff;
+}
+
+.st-review .task-dot {
+  background: var(--accent-hi);
+  box-shadow: 0 0 0 3px rgba(74, 141, 248, 0.18);
+}
+
+.st-committing .task-status {
+  color: #cf9ad6;
+}
+
+.st-committing .task-dot {
+  background: #c586c0;
+  animation: dotBlink 1.2s ease-in-out infinite;
 }
 
 .st-done .task-status {
@@ -1963,6 +2003,14 @@ button:focus:not(:focus-visible) {
   user-select: text;
 }
 
+.blk-review .task-block-title {
+  color: #8fbaff;
+}
+
+.blk-committing .task-block-title {
+  color: #cf9ad6;
+}
+
 .blk-done .task-block-title {
   color: var(--run);
 }
@@ -1977,6 +2025,109 @@ button:focus:not(:focus-visible) {
 
 .blk-failed .task-block-title {
   color: var(--danger);
+}
+
+/* 验收证据 */
+.task-evidence {
+  margin-top: 9px;
+  padding: 8px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.045);
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.16);
+}
+
+.task-evidence-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #9fb8d8;
+  margin-bottom: 6px;
+}
+
+.evidence-shots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.evidence-shot {
+  display: flex;
+  flex-direction: column;
+  width: 148px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  overflow: hidden;
+  background: #15161a;
+  text-decoration: none;
+  transition: border-color 0.15s, transform 0.12s;
+}
+
+.evidence-shot:hover {
+  border-color: #4c4f58;
+  transform: translateY(-1px);
+}
+
+.evidence-shot img {
+  display: block;
+  width: 100%;
+  height: 92px;
+  object-fit: cover;
+  background: #0e0f12;
+}
+
+.evidence-shot-name {
+  padding: 3px 6px;
+  font-size: 10.5px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.evidence-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.evidence-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #15161a;
+  color: #c6c8cf;
+  font-size: 11px;
+  font-family: var(--font-mono);
+  text-decoration: none;
+  transition: border-color 0.15s, color 0.15s;
+}
+
+.evidence-file span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.evidence-file:hover {
+  border-color: #4c4f58;
+  color: #fff;
+}
+
+.task-evidence-missing {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--warn);
 }
 
 .task-git {
@@ -2113,6 +2264,10 @@ button:focus:not(:focus-visible) {
   background: var(--accent);
 }
 
+.task-toast.k-review .task-toast-bar {
+  background: var(--accent);
+}
+
 .task-toast.k-done .task-toast-bar {
   background: var(--run);
 }
@@ -2134,6 +2289,10 @@ button:focus:not(:focus-visible) {
   font-size: 12px;
   font-weight: 600;
   color: var(--text-strong);
+}
+
+.task-toast.k-review .task-toast-title {
+  color: #8fbaff;
 }
 
 .task-toast.k-done .task-toast-title {
