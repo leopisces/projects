@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { PtySession, defaultShell } from '../server/pty.js';
+import { PtySession, defaultShell, piCommandLine } from '../server/pty.js';
 
 function waitFor(predicate, timeoutMs, label) {
   return new Promise((resolve, reject) => {
@@ -47,6 +47,49 @@ test(
     assert.match(fake.args.join(' '), /echo FAKE --session abc --use-theme dark/);
     const cmdShell = defaultShell(undefined, 'pi', 'ignored');
     assert.match(cmdShell.args.join(' '), /chcp 65001>nul$/);
+  }
+);
+
+test(
+  'piCommandLine / defaultShell：追加参数（-a / -e / @prompt）与含空格路径引号',
+  { skip: process.platform !== 'win32' },
+  () => {
+    const ext = 'C:\\Program Files\\Workstation\\pi-ext\\workstation-auto-task.js';
+    const prompt = 'C:\\Users\\Some User\\AppData\\Roaming\\Workstation\\data\\auto-tasks\\t1.md';
+    const line = piCommandLine('pi', null, ['-a', '-e', ext, `@${prompt}`]);
+    assert.match(line, /^pi -a -e "C:\\Program Files\\Workstation\\pi-ext\\workstation-auto-task\.js"/);
+    assert.match(line, /"@C:\\Users\\Some User\\AppData\\Roaming\\Workstation\\data\\auto-tasks\\t1\.md" --use-theme dark$/);
+
+    const shell = defaultShell('pi', 'pi', null, ['-a', '-e', 'D:\\ws\\ext.js', '@D:\\ws\\p.md']);
+    assert.match(shell.args.join(' '), /chcp 65001>nul & pi -a -e D:\\ws\\ext\.js @D:\\ws\\p\.md --use-theme dark$/);
+
+    // 缺省 extraArgs 时输出与原来一致（现有测试与 launch_pi 依赖）
+    assert.equal(piCommandLine('pi', null), 'pi --use-theme dark');
+  }
+);
+
+test(
+  'PtySession：env 追加变量能被 cmd 继承',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-pty-env-'));
+    t.after(() => {
+      try {
+        fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      } catch {}
+    });
+    const p = new PtySession({ id: 'env-test', cwd, cols: 100, rows: 30, env: { WS_TEST_ENV: 'TASK_ENV_OK' } });
+    t.after(() => p.kill());
+    await waitFor(() => p.buffer.length > 0, 10000, 'cmd ready');
+    let seen = false;
+    for (let i = 0; i < 5 && !seen; i++) {
+      p.write('echo %WS_TEST_ENV%\r');
+      try {
+        await waitFor(() => p.buffer.includes('TASK_ENV_OK'), 3000, 'env echoed');
+        seen = true;
+      } catch {}
+    }
+    assert.equal(seen, true);
   }
 );
 

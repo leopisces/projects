@@ -19,17 +19,31 @@ const DEFAULT_ROWS = 30;
  *   滚轮逐行滚靠 pi keybindings.json 里的 `tui.altScreen.lineUp: ["f9"]` / `lineDown: ["f10"]`
  *   （TerminalPane onWheel 发 F9/F10 键；ConPTY 会把鼠标序列/OSC 回复吃掉，但普通按键序列能送到）。
  */
-export function piCommandLine(piCommand = 'pi', piSessionId = null) {
+export function piCommandLine(piCommand = 'pi', piSessionId = null, extraArgs = []) {
   const parts = [piCommand];
   if (piSessionId) parts.push('--session', piSessionId);
+  if (Array.isArray(extraArgs)) {
+    for (const arg of extraArgs) parts.push(quoteCmdArg(arg));
+  }
   parts.push('--use-theme', 'dark');
   return parts.join(' ');
 }
 
+/** cmd.exe 命令行参数引号：含空白 / shell 元字符时包一层双引号（仅 win32 需要）。
+ *  例：`-e` 的扩展路径、`@<prompt 文件>` 在路径含空格时不会被 cmd 拆开。 */
+export function quoteCmdArg(arg) {
+  const s = String(arg ?? '');
+  if (!s) return '""';
+  if (process.platform !== 'win32') return s;
+  if (/[\s"&|<>^()%!,;=]/.test(s)) return `"${s.replace(/"/g, '')}"`;
+  return s;
+}
+
 /** 默认 shell：Windows 下是 cmd.exe（UTF-8 代码页），其它平台用 $SHELL/bash。
- *  launch === 'pi' 时启动后直接跑 pi（退出 pi 回到 shell）。 */
-export function defaultShell(launch, piCommand = 'pi', piSessionId = null) {
-  const piCmd = piCommandLine(piCommand, piSessionId);
+ *  launch === 'pi' 时启动后直接跑 pi（退出 pi 回到 shell）。
+ *  extraArgs 追加在 --use-theme dark 之前（自动任务用：`-a`、`-e <扩展>`、`@<prompt 文件>`）。 */
+export function defaultShell(launch, piCommand = 'pi', piSessionId = null, extraArgs = []) {
+  const piCmd = piCommandLine(piCommand, piSessionId, extraArgs);
   if (process.platform === 'win32') {
     const file = process.env.ComSpec || 'cmd.exe';
     if (launch === 'pi') return { file, args: ['/k', `chcp 65001>nul & ${piCmd}`] };
@@ -45,7 +59,7 @@ export function defaultShell(launch, piCommand = 'pi', piSessionId = null) {
  * 保留最近 256K 字符输出，供新连接回放。
  */
 export class PtySession {
-  constructor({ id, cwd, cols, rows, shell, args, nodeBinDir }) {
+  constructor({ id, cwd, cols, rows, shell, args, nodeBinDir, env }) {
     this.id = id;
     this.cwd = cwd;
     this.cols = cols || DEFAULT_COLS;
@@ -63,6 +77,7 @@ export class PtySession {
     const sh = shell ? { file: shell, args: args || [] } : defaultShell();
     const ptyEnv = {
       ...process.env,
+      ...(env && typeof env === 'object' ? env : {}),
       TERM: 'xterm-256color',
       // pi 默认用自己画的假光标并隐藏硬件光标，但终端的 IME 组合框/候选窗是跟着
       // 真实光标（xterm 的 textarea）定位的 —— 会让中文输入法弹到错误位置。
@@ -139,6 +154,12 @@ export class PtySession {
       // node-pty 在 Windows 的 kill() 会 fork 一个 AttachConsole 助手进程来枚举控制台进程，
       // 在无控制台 / 重定向环境会报错并白等 5s。这里把它换成空实现，只保留原生 kill + worker 释放。
       if (p._agent) p._agent._getConsoleProcessList = () => Promise.resolve([]);
+    } catch {}
+    try {
+      // node-pty 的 WindowsTerminal.kill() 在首帧数据到达前（_isReady=false）会把 kill 排进 _deferreds，
+      // 永远不执行 → 会话刚起就被关闭（立即删除 / 服务退出 / 测试）时会泄漏 conhost + worker，
+      // 进程退不掉。标记 ready 让 kill() 立刻执行 _close() + _agent.kill()。
+      if (p._isReady === false) p._isReady = true;
     } catch {}
     try {
       p.kill();

@@ -46,6 +46,9 @@ const ICONS = {
   chevron: '<path d="M6.5 9.5l5.5 5.5 5.5-5.5"/>',
   file: '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/>',
   send: '<path d="M4 12l16-8-6 16-3-6.5z"/>',
+  list: '<path d="M8 6.5h12"/><path d="M8 12h12"/><path d="M8 17.5h12"/><circle cx="4" cy="6.5" r="1" fill="currentColor" stroke="none"/><circle cx="4" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="4" cy="17.5" r="1" fill="currentColor" stroke="none"/>',
+  check: '<path d="M5 12.5l4.5 4.5L19 7"/>',
+  alert: '<path d="M12 4.5l8.5 15h-17z"/><path d="M12 10v4"/><circle cx="12" cy="16.6" r=".6" fill="currentColor" stroke="none"/>',
 };
 
 const markup = computed(() => ICONS[props.name] || '');

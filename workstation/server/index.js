@@ -18,6 +18,9 @@ import {
 } from './pi-sessions.js';
 import { summarizeTitle, cleanTitle } from './pi-title.js';
 import { createProjectManager, resolveNodeBinDir, gitStatusAsync, gitDiffAsync, gitPrefixAsync } from './projects.js';
+import { TaskStore } from './tasks.js';
+import { TaskQueue } from './task-queue.js';
+import { buildTaskPrompt, classifySettledText } from './task-prompt.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const ROOT = path.resolve(path.dirname(__filename), '..');
@@ -47,6 +50,83 @@ function json(res, status, body) {
     'Cache-Control': 'no-store',
   });
   res.end(data);
+}
+
+/** 读小体积 JSON 请求体（自动任务扩展上报状态用）；超过 limit 拒绝 */
+function readJsonBody(req, limit = 256 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    let failed = false;
+    req.on('data', (chunk) => {
+      if (failed) return;
+      size += chunk.length;
+      if (size > limit) {
+        failed = true;
+        reject(new Error('body too large'));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (failed) return;
+      if (!chunks.length) return resolve({});
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      } catch {
+        reject(new Error('invalid json'));
+      }
+    });
+    req.on('error', (err) => {
+      if (!failed) reject(err);
+    });
+  });
+}
+
+/**
+ * 只读查目录最近一次提交（相对该目录 `-- .`，嵌套在父仓库里的项目不会取到别的项目的提交）。
+ * 返回 { sha, subject } 或 null。
+ */
+function lastCommitAsync(cwd, timeoutMs = 5000) {
+  return new Promise((resolve) => {
+    let out = '';
+    let done = false;
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(v);
+    };
+    let child;
+    try {
+      child = spawn('git', ['-C', cwd, 'log', '-1', '--format=%h%x09%s', '--', '.'], {
+        stdio: ['ignore', 'pipe', 'ignore'],
+        windowsHide: true,
+      });
+    } catch {
+      resolve(null);
+      return;
+    }
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {}
+      finish(null);
+    }, timeoutMs);
+    timer.unref?.();
+    child.stdout.on('data', (d) => {
+      out += d.toString();
+      if (out.length > 8192) out = out.slice(0, 8192);
+    });
+    child.on('error', () => finish(null));
+    child.on('close', (code) => {
+      if (code !== 0) return finish(null);
+      const line = out.trim().split('\n')[0] || '';
+      const tab = line.indexOf('\t');
+      if (tab < 0) return finish(null);
+      finish({ sha: line.slice(0, tab).trim(), subject: line.slice(tab + 1).trim().slice(0, 200) });
+    });
+  });
 }
 
 function clampInt(value, min, max, fallback) {
@@ -133,6 +213,10 @@ export async function startServer(options = {}) {
   const summarize = options.summarizeTitle ?? summarizeTitle;
 
   const store = new SessionStore(path.join(dataDir, 'sessions.json'));
+
+  // 自动需求任务：同时执行上限（默认 2，env WORKSTATION_AUTO_TASKS_MAX 可调）
+  const autoTaskMaxRaw = options.autoTaskMax ?? process.env.WORKSTATION_AUTO_TASKS_MAX ?? 2;
+  const autoTaskMax = Math.max(1, Math.floor(Number(autoTaskMaxRaw)) || 2);
 
   // 工作区根目录（=「新建会话」弹窗里的「工作目录」）：持久化在 dataDir/workspace.json；
   // 项目扫描范围 = 根目录 + 根目录\projects；没配过时用 codesDir / WORKSTATION_CODES_DIR / 默认值
@@ -703,7 +787,232 @@ export async function startServer(options = {}) {
     titleWatchers.set(session.id, watcher);
   }
 
-  function spawnSessionPty(session, cols, rows) {
+  /* ---------- 自动需求任务（需求调度台） ---------- */
+
+  const taskStore = new TaskStore(path.join(dataDir, 'tasks.json'));
+  const taskQueue = new TaskQueue({ maxConcurrent: autoTaskMax });
+  const taskPromptDir = path.join(dataDir, 'auto-tasks');
+  const taskExtensionPath =
+    options.taskExtensionPath ?? path.join(path.dirname(__filename), 'pi-ext', 'workstation-auto-task.js');
+  let boundPort = null;
+  let closing = false;
+  let pumpTimer = null;
+
+  function broadcastTask(task) {
+    if (task) broadcastAll({ type: 'task', task });
+  }
+
+  function broadcastTasks() {
+    broadcastAll({ type: 'tasks', tasks: taskStore.list(), maxConcurrent: autoTaskMax });
+  }
+
+  function taskBySession(sessionId) {
+    if (!sessionId) return null;
+    return taskStore.list().find((t) => t.sessionId === sessionId) || null;
+  }
+
+  function projectLabelForCwd(cwd) {
+    try {
+      const norm = path.resolve(cwd).toLowerCase();
+      const hit = projectManager.list().find((p) => path.resolve(p.dir).toLowerCase() === norm);
+      if (hit && hit.name) return hit.name;
+    } catch {}
+    return path.basename(String(cwd || '')) || String(cwd || '');
+  }
+
+  function taskSnippet(text, max = 24) {
+    const s = String(text || '').replace(/\s+/g, ' ').trim() || '需求';
+    return s.length > max ? `${s.slice(0, max)}…` : s;
+  }
+
+  function firstLineOf(text, max = 160) {
+    const s = String(text || '').trim().split('\n')[0].trim();
+    return s.length > max ? `${s.slice(0, max)}…` : s;
+  }
+
+  function schedulePump() {
+    if (closing || pumpTimer) return;
+    pumpTimer = setTimeout(() => {
+      pumpTimer = null;
+      pumpTasks();
+    }, 0);
+    pumpTimer.unref?.();
+  }
+
+  function finishTask(taskId, patch) {
+    taskQueue.release(taskId);
+    const updated = taskStore.update(taskId, patch);
+    if (updated) broadcastTask(updated);
+    schedulePump();
+    return updated;
+  }
+
+  async function inspectTaskGit(taskId, cwd) {
+    let git = { isRepo: false };
+    try {
+      const st = await gitStatusAsync(cwd);
+      if (st.isRepo) {
+        const last = await lastCommitAsync(cwd);
+        git = {
+          isRepo: true,
+          files: Array.isArray(st.files) ? st.files.length : 0,
+          clean: !st.files || st.files.length === 0,
+          sha: last ? last.sha : null,
+          subject: last ? last.subject : null,
+        };
+      }
+    } catch {}
+    const updated = taskStore.update(taskId, { git });
+    if (updated) broadcastTask(updated);
+  }
+
+  function startTask(task) {
+    const now = new Date().toISOString();
+    const cwd = task.cwd;
+    try {
+      if (!path.isAbsolute(cwd) || !fs.statSync(cwd).isDirectory()) throw new Error('not dir');
+    } catch {
+      finishTask(task.id, { status: 'failed', reason: `工作目录不存在：${cwd}`, endedAt: now });
+      return;
+    }
+    const session = store.create({ name: `需求：${taskSnippet(task.text)}`, cwd, launch: 'pi' });
+    let promptFile;
+    try {
+      fs.mkdirSync(taskPromptDir, { recursive: true });
+      promptFile = path.join(taskPromptDir, `${task.id}.md`);
+      fs.writeFileSync(promptFile, buildTaskPrompt(task), 'utf8');
+    } catch (err) {
+      store.remove(session.id);
+      finishTask(task.id, { status: 'failed', reason: `写任务提示词失败：${(err && err.message) || err}`, endedAt: now });
+      return;
+    }
+    sizes.set(session.id, { cols: 120, rows: 30 });
+    try {
+      spawnSessionPty(session, 120, 30, {
+        extraArgs: ['-a', '-e', taskExtensionPath, `@${promptFile}`],
+        env: {
+          WORKSTATION_TASK_ID: task.id,
+          WORKSTATION_TASK_EVENT_URL: `http://127.0.0.1:${boundPort}/api/task-event?token=${encodeURIComponent(token)}`,
+        },
+      });
+    } catch (err) {
+      ptys.delete(session.id);
+      stopTitleWatcher(session.id);
+      store.remove(session.id);
+      finishTask(task.id, { status: 'failed', reason: `启动 pi 失败：${(err && err.message) || err}`, endedAt: now });
+      return;
+    }
+    const updated = taskStore.update(task.id, {
+      status: 'running',
+      sessionId: session.id,
+      startedAt: now,
+      endedAt: null,
+      summary: null,
+      reason: null,
+      git: null,
+    });
+    broadcastAll({ type: 'created', session: sessionInfo(session) });
+    broadcastTask(updated);
+  }
+
+  function pumpTasks() {
+    if (closing || !boundPort) return;
+    const picked = taskQueue.pick(taskStore.list());
+    for (const task of picked) {
+      try {
+        startTask(task);
+      } catch (err) {
+        finishTask(task.id, {
+          status: 'failed',
+          reason: `启动失败：${(err && err.message) || err}`,
+          endedAt: new Date().toISOString(),
+        });
+      }
+    }
+  }
+
+  function handleTaskSessionGone(sessionId, reason) {
+    const task = taskBySession(sessionId);
+    if (!task) return;
+    if (task.status === 'running') {
+      finishTask(task.id, { status: 'interrupted', reason, endedAt: new Date().toISOString() });
+    }
+  }
+
+  function handleTaskEvent(body) {
+    if (!body || typeof body !== 'object') return { status: 400, body: { error: 'bad body' } };
+    const taskId = typeof body.taskId === 'string' ? body.taskId : '';
+    const task = taskId ? taskStore.get(taskId) : null;
+    if (!task) return { status: 404, body: { error: '任务不存在' } };
+    const event = String(body.event || '');
+    const now = new Date().toISOString();
+    const rawSummary = typeof body.summary === 'string' ? body.summary.trim() : '';
+
+    if (event === 'agent_start') {
+      if (task.status === 'needs_human') {
+        broadcastTask(taskStore.update(task.id, { status: 'running', reason: null, endedAt: null }));
+      }
+      return { status: 200, body: { ok: true } };
+    }
+    if (event === 'ui_prompt') {
+      if (task.status === 'running') {
+        const title =
+          typeof body.title === 'string' && body.title.trim()
+            ? `等待人工交互：${body.title.trim().slice(0, 80)}`
+            : '等待人工交互确认';
+        finishTask(task.id, { status: 'needs_human', reason: title, endedAt: now });
+      }
+      return { status: 200, body: { ok: true } };
+    }
+    if (event === 'ui_prompt_end') {
+      if (task.status === 'needs_human' && String(task.reason || '').startsWith('等待人工交互')) {
+        broadcastTask(taskStore.update(task.id, { status: 'running', reason: null, endedAt: null }));
+      }
+      return { status: 200, body: { ok: true } };
+    }
+    if (event === 'report') {
+      if (task.status === 'done' || task.status === 'failed' || task.status === 'interrupted') {
+        return { status: 200, body: { ok: true, ignored: true } };
+      }
+      const status = body.status === 'done' ? 'done' : 'needs_human';
+      finishTask(task.id, {
+        status,
+        summary: rawSummary || null,
+        reason: status === 'needs_human' ? firstLineOf(rawSummary) || 'AI 上报需要人工协助' : null,
+        endedAt: now,
+      });
+      if (status === 'done') inspectTaskGit(task.id, task.cwd).catch(() => {});
+      return { status: 200, body: { ok: true } };
+    }
+    if (event === 'settled') {
+      if (task.status === 'done' || task.status === 'failed' || task.status === 'interrupted') {
+        return { status: 200, body: { ok: true, ignored: true } };
+      }
+      const cls = classifySettledText(typeof body.text === 'string' ? body.text : '');
+      finishTask(task.id, {
+        status: cls.status,
+        summary: cls.summary || null,
+        reason: cls.reason || null,
+        endedAt: now,
+      });
+      if (cls.status === 'done') inspectTaskGit(task.id, task.cwd).catch(() => {});
+      return { status: 200, body: { ok: true } };
+    }
+    if (event === 'error') {
+      if (task.status === 'done' || task.status === 'failed' || task.status === 'interrupted') {
+        return { status: 200, body: { ok: true, ignored: true } };
+      }
+      finishTask(task.id, {
+        status: 'failed',
+        reason: String(body.reason || '自动任务扩展上报错误').slice(0, 500),
+        endedAt: now,
+      });
+      return { status: 200, body: { ok: true } };
+    }
+    return { status: 200, body: { ok: true } };
+  }
+
+  function spawnSessionPty(session, cols, rows, launchExtra) {
     let cwd = session.cwd;
     let notice = null;
     if (!cwd || !fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) {
@@ -717,15 +1026,17 @@ export async function startServer(options = {}) {
       resumeNotice = `历史 pi 会话未找到（${resumeId}），已开新会话`;
       resumeId = null;
     }
-    const sh = defaultShell(session.launch, piLaunchCommand, resumeId);
+    const extraArgs = launchExtra && Array.isArray(launchExtra.extraArgs) ? launchExtra.extraArgs : [];
+    const extraEnv = launchExtra && launchExtra.env && typeof launchExtra.env === 'object' ? launchExtra.env : undefined;
+    const sh = defaultShell(session.launch, piLaunchCommand, resumeId, extraArgs);
     let p;
     try {
-      p = new PtySession({ id: session.id, cwd, cols, rows, shell: sh.file, args: sh.args, nodeBinDir: defaultNodeBinDir });
+      p = new PtySession({ id: session.id, cwd, cols, rows, shell: sh.file, args: sh.args, nodeBinDir: defaultNodeBinDir, env: extraEnv });
     } catch (err) {
       const home = os.homedir();
       if (cwd === home) throw err;
       notice = `在 ${cwd} 启动失败（${err.message}），已在 ${home} 打开`;
-      p = new PtySession({ id: session.id, cwd: home, cols, rows, shell: sh.file, args: sh.args, nodeBinDir: defaultNodeBinDir });
+      p = new PtySession({ id: session.id, cwd: home, cols, rows, shell: sh.file, args: sh.args, nodeBinDir: defaultNodeBinDir, env: extraEnv });
     }
     if (!notice && resumeNotice) notice = resumeNotice;
     if (!notice && session.launch === 'pi' && nodeEnvNotice) notice = nodeEnvNotice;
@@ -737,6 +1048,7 @@ export async function startServer(options = {}) {
       stopTitleWatcher(session.id);
       broadcastSession(session.id, { type: 'exit', id: session.id, exitCode });
       broadcastSessionInfo(store.get(session.id));
+      handleTaskSessionGone(session.id, `终端进程已退出（code ${exitCode ?? '?'}），未上报结果`);
     });
     ptys.set(session.id, p);
     // 所有 pi 会话都盯：负责记下 piSessionId（autoTitle 的才继续做标题）
@@ -854,6 +1166,7 @@ export async function startServer(options = {}) {
           old.kill();
         }
         stopTitleWatcher(session.id);
+        handleTaskSessionGone(session.id, '会话已重启，自动执行已停止');
         const size = sizes.get(session.id) || { cols: 120, rows: 30 };
         try {
           const p = spawnSessionPty(session, size.cols, size.rows);
@@ -888,6 +1201,7 @@ export async function startServer(options = {}) {
         sizes.delete(msg.id);
         subs.delete(msg.id);
         store.remove(msg.id);
+        handleTaskSessionGone(msg.id, '会话已被删除，自动执行已停止');
         broadcastAll({ type: 'deleted', id: msg.id });
         return;
       }
@@ -916,6 +1230,56 @@ export async function startServer(options = {}) {
         p.write(`${piCommandLine(piLaunchCommand, resumeId)}\r`);
         if (updated) ensureTitleWatcher(updated);
         broadcastSessionInfo(updated || session);
+        return;
+      }
+
+      case 'tasks_list': {
+        send(ws, { type: 'tasks', tasks: taskStore.list(), maxConcurrent: autoTaskMax });
+        return;
+      }
+
+      case 'task_submit': {
+        const items = Array.isArray(msg.items) ? msg.items.slice(0, 50) : [];
+        const autoCommit = msg.autoCommit !== false;
+        const prepared = [];
+        for (const item of items) {
+          const text = typeof item?.text === 'string' ? item.text.trim().slice(0, 8000) : '';
+          if (!text) continue;
+          const rawCwd =
+            typeof item?.cwd === 'string' && item.cwd.trim() ? item.cwd.trim().replace(/^"(.*)"$/, '$1') : workspaceRoot;
+          const cwd = path.resolve(rawCwd);
+          try {
+            if (!fs.statSync(cwd).isDirectory()) throw new Error('not dir');
+          } catch {
+            send(ws, { type: 'error', message: `工作目录不存在：${cwd}` });
+            send(ws, { type: 'task_submitted', reqId: msg.reqId, tasks: [], error: `工作目录不存在：${cwd}` });
+            return;
+          }
+          prepared.push({ text, cwd });
+        }
+        if (!prepared.length) {
+          send(ws, { type: 'error', message: '没有可提交的需求' });
+          send(ws, { type: 'task_submitted', reqId: msg.reqId, tasks: [], error: '没有可提交的需求' });
+          return;
+        }
+        const created = prepared.map(({ text, cwd }) =>
+          taskStore.create({ text, cwd, project: projectLabelForCwd(cwd), autoCommit })
+        );
+        send(ws, { type: 'task_submitted', reqId: msg.reqId, tasks: created });
+        broadcastTasks();
+        schedulePump();
+        return;
+      }
+
+      case 'task_dismiss': {
+        const task = taskStore.get(typeof msg.id === 'string' ? msg.id : '');
+        if (!task) return;
+        if (task.status === 'running' || task.status === 'queued') {
+          send(ws, { type: 'error', message: '任务还在执行/排队中，请到会话里停止或删除对应会话' });
+          return;
+        }
+        taskStore.remove(task.id);
+        broadcastAll({ type: 'task_removed', id: task.id });
         return;
       }
 
@@ -995,6 +1359,7 @@ export async function startServer(options = {}) {
     ws.sessionIds = new Set();
     ws.projectIds = new Set();
     send(ws, { type: 'list', sessions: store.list().map(sessionInfo) });
+    send(ws, { type: 'tasks', tasks: taskStore.list(), maxConcurrent: autoTaskMax });
     ws.on('message', (raw) => {
       let msg;
       try {
@@ -1108,6 +1473,24 @@ export async function startServer(options = {}) {
         .catch((err) => json(res, 500, { error: String((err && err.message) || err) }));
       return;
     }
+    if (url.pathname === '/api/task-event') {
+      if (url.searchParams.get('token') !== token) {
+        json(res, 401, { error: 'unauthorized' });
+        return;
+      }
+      if (req.method !== 'POST') {
+        res.writeHead(405);
+        res.end();
+        return;
+      }
+      readJsonBody(req, 256 * 1024)
+        .then((body) => {
+          const out = handleTaskEvent(body);
+          json(res, out.status, out.body);
+        })
+        .catch((err) => json(res, 400, { error: String((err && err.message) || err) }));
+      return;
+    }
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       res.writeHead(405);
       res.end();
@@ -1157,8 +1540,23 @@ export async function startServer(options = {}) {
   }
 
   const url = `http://${host}:${actualPort}/?token=${token}`;
+  boundPort = actualPort;
+  schedulePump();
 
   async function close() {
+    closing = true;
+    if (pumpTimer) clearTimeout(pumpTimer);
+    pumpTimer = null;
+    taskQueue.clear();
+    for (const t of taskStore.list()) {
+      if (t.status === 'running') {
+        taskStore.update(t.id, {
+          status: 'interrupted',
+          reason: 'Workstation 已关闭，自动执行中断；打开会话可继续',
+          endedAt: t.endedAt || new Date().toISOString(),
+        });
+      }
+    }
     clearInterval(changesTimer);
     for (const t of changeWatchTimers.values()) clearTimeout(t);
     changeWatchTimers.clear();
@@ -1195,7 +1593,7 @@ export async function startServer(options = {}) {
     await new Promise((resolve) => server.close(() => resolve()));
   }
 
-  return { host, port: actualPort, token, url, store, close };
+  return { host, port: actualPort, token, url, store, tasks: taskStore, close };
 }
 
 function openBrowser(url) {

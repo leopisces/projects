@@ -14,6 +14,10 @@ export const state = reactive({
   activeProjectId: null,
   projectChanges: {},
   workspaceRoot: '',
+  /* 自动需求任务 */
+  tasks: [],
+  taskMax: 2,
+  toasts: [],
 });
 
 /** id -> { term, fit, doFit, attached } */
@@ -25,6 +29,7 @@ let reconnectTimer = null;
 let reconnectAttempts = 0;
 let reqSeq = 0;
 const pending = new Map();
+const pendingTasks = new Map();
 let messageTimer = null;
 
 export function showMessage(text) {
@@ -62,6 +67,7 @@ function connect() {
     if (state.message && state.message.startsWith('连接已断开')) state.message = '';
     send({ type: 'list' });
     send({ type: 'projects_list' });
+    send({ type: 'tasks_list' });
     for (const pane of panes.values()) pane.attached = false;
     for (const id of state.openIds) attach(id);
     for (const id of projectPanes.keys()) send({ type: 'project_logs', id });
@@ -84,6 +90,8 @@ function connect() {
     for (const pane of panes.values()) pane.attached = false;
     for (const [, resolve] of pending) resolve(null);
     pending.clear();
+    for (const [, resolve] of pendingTasks) resolve(null);
+    pendingTasks.clear();
     reconnectAttempts += 1;
     if (reconnectAttempts === 4) {
       showMessage('连接已断开：token 可能已失效，请用启动终端里打印的新链接重新打开');
@@ -163,6 +171,32 @@ function handleMessage(msg) {
       showMessage(msg.message || '未知错误');
       break;
     }
+    case 'tasks': {
+      state.tasks = Array.isArray(msg.tasks) ? msg.tasks : [];
+      if (Number.isFinite(msg.maxConcurrent) && msg.maxConcurrent > 0) state.taskMax = msg.maxConcurrent;
+      break;
+    }
+    case 'task': {
+      if (!msg.task || !msg.task.id) break;
+      const prev = state.tasks.find((t) => t.id === msg.task.id);
+      upsertTask(msg.task);
+      if (prev) notifyTaskChange(prev, msg.task);
+      break;
+    }
+    case 'task_removed': {
+      const idx = state.tasks.findIndex((t) => t.id === msg.id);
+      if (idx >= 0) state.tasks.splice(idx, 1);
+      break;
+    }
+    case 'task_submitted': {
+      const list = Array.isArray(msg.tasks) ? msg.tasks : [];
+      for (const t of list) upsertTask(t);
+      if (msg.reqId && pendingTasks.has(msg.reqId)) {
+        pendingTasks.get(msg.reqId)(list.length ? list : null);
+        pendingTasks.delete(msg.reqId);
+      }
+      break;
+    }
     case 'projects': {
       state.projects = Array.isArray(msg.projects) ? msg.projects : [];
       if (msg.changes && typeof msg.changes === 'object') state.projectChanges = msg.changes;
@@ -183,6 +217,49 @@ function handleMessage(msg) {
     }
     default:
       break;
+  }
+}
+
+/* ---------- 自动需求任务（状态 / 提醒） ---------- */
+
+function upsertTask(task) {
+  if (!task || !task.id) return;
+  const idx = state.tasks.findIndex((t) => t.id === task.id);
+  if (idx >= 0) state.tasks[idx] = task;
+  else state.tasks.push(task);
+}
+
+const toastTimers = new Map();
+
+export function dismissToast(id) {
+  const idx = state.toasts.findIndex((t) => t.id === id);
+  if (idx >= 0) state.toasts.splice(idx, 1);
+  const timer = toastTimers.get(id);
+  if (timer) clearTimeout(timer);
+  toastTimers.delete(id);
+}
+
+function pushTaskToast(kind, title, text, taskId) {
+  const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  state.toasts.push({ id, kind, title, text: String(text || '').slice(0, 180), taskId });
+  const timer = setTimeout(() => dismissToast(id), kind === 'done' ? 6000 : 20000);
+  toastTimers.set(id, timer);
+  while (state.toasts.length > 4) dismissToast(state.toasts[0].id);
+}
+
+function notifyTaskChange(prev, task) {
+  if (!prev || prev.status === task.status) return;
+  const snippet = String(task.text || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+  if (task.status === 'done') {
+    const line = String(task.summary || '').trim().split('\n')[0].slice(0, 120);
+    pushTaskToast('done', '需求已完成', line || snippet, task.id);
+  } else if (task.status === 'needs_human') {
+    const line = String(task.reason || task.summary || '').trim().split('\n')[0].slice(0, 120);
+    pushTaskToast('warn', '需要人工协助', line || snippet, task.id);
+  } else if (task.status === 'failed') {
+    pushTaskToast('error', '需求启动失败', String(task.reason || snippet).slice(0, 120), task.id);
+  } else if (task.status === 'interrupted') {
+    pushTaskToast('warn', '需求已中断', String(task.reason || snippet).slice(0, 120), task.id);
   }
 }
 
@@ -342,11 +419,46 @@ export function rememberDir(cwd) {
   } catch {}
 }
 
+/* ---------- 自动需求任务（action） ---------- */
+
+export function loadTasks() {
+  send({ type: 'tasks_list' });
+}
+
+export function submitTasks({ items, autoCommit }) {
+  return new Promise((resolve) => {
+    const reqId = ++reqSeq;
+    pendingTasks.set(reqId, resolve);
+    if (!send({ type: 'task_submit', reqId, items, autoCommit: autoCommit !== false })) {
+      pendingTasks.delete(reqId);
+      showMessage('提交失败：服务未连接，稍后再试');
+      resolve(null);
+    }
+  });
+}
+
+export function dismissTask(id) {
+  send({ type: 'task_dismiss', id });
+}
+
+/** 打开任务对应的自动生成会话（切到会话页并选中）；会话已删除时返回 false */
+export function openTaskSession(task) {
+  if (!task || !task.sessionId) return false;
+  if (!state.sessions.some((s) => s.id === task.sessionId)) {
+    showMessage('会话已删除');
+    return false;
+  }
+  setView('sessions');
+  openSession(task.sessionId);
+  return true;
+}
+
 /* ---------- 项目管理 ---------- */
 
 export function setView(view) {
-  state.view = view === 'projects' ? 'projects' : 'sessions';
+  state.view = view === 'projects' ? 'projects' : view === 'tasks' ? 'tasks' : 'sessions';
   if (state.view === 'projects') send({ type: 'projects_list' });
+  if (state.view === 'tasks') send({ type: 'tasks_list' });
 }
 
 export function refreshProjects() {

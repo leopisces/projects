@@ -12,6 +12,13 @@
       </div>
 
       <div class="view-tabs">
+        <button class="view-tab" :class="{ active: state.view === 'tasks' }" @click="switchView('tasks')">
+          <Icon name="list" :size="13" /><span>需求</span>
+          <span v-if="taskAttentionCount" class="tab-count danger" :title="`${taskAttentionCount} 条需要人工处理`">{{ taskAttentionCount }}</span>
+          <span v-else-if="taskActiveCount" class="tab-run" :title="`${taskActiveCount} 条进行中`"
+            ><i class="tab-run-dot"></i>{{ taskActiveCount }}</span
+          >
+        </button>
         <button class="view-tab" :class="{ active: state.view === 'sessions' }" @click="switchView('sessions')">
           <Icon name="chat" :size="13" /><span>会话</span>
         </button>
@@ -58,7 +65,7 @@
         </div>
       </template>
 
-      <div v-else class="session-list project-list">
+      <div v-else-if="state.view === 'projects'" class="session-list project-list">
         <div
           v-for="p in state.projects"
           :key="p.id"
@@ -92,6 +99,23 @@
         <div v-if="!state.projects.length" class="empty-list">
           没有发现可管理的项目<br />（自动扫描 D:\Codes 与 D:\Codes\projects）
         </div>
+      </div>
+
+      <div v-else class="session-list task-side">
+        <div class="task-side-title">队列</div>
+        <div class="task-side-row">
+          <span class="task-side-dot run"></span><span>进行中</span><b>{{ taskRunningCount }}</b>
+        </div>
+        <div class="task-side-row">
+          <span class="task-side-dot warn"></span><span>需处理</span><b>{{ taskAttentionCount }}</b>
+        </div>
+        <div class="task-side-row">
+          <span class="task-side-dot idle"></span><span>排队中</span><b>{{ taskQueuedCount }}</b>
+        </div>
+        <div class="task-side-row">
+          <span class="task-side-dot done"></span><span>已完成</span><b>{{ taskDoneCount }}</b>
+        </div>
+        <div class="task-side-hint">最多 {{ state.taskMax }} 条并行 · 同目录串行</div>
       </div>
 
       <div class="sidebar-foot">本地 · 仅监听 127.0.0.1</div>
@@ -257,6 +281,27 @@
         </div>
       </div>
 
+      <TaskPane v-show="state.view === 'tasks'" />
+
+      <div v-if="state.toasts.length" class="task-toasts">
+        <div
+          v-for="t in state.toasts"
+          :key="t.id"
+          class="task-toast"
+          :class="'k-' + t.kind"
+          @click="onTaskToastClick(t)"
+        >
+          <span class="task-toast-bar"></span>
+          <div class="task-toast-main">
+            <div class="task-toast-title">{{ t.title }}</div>
+            <div class="task-toast-text">{{ t.text }}</div>
+          </div>
+          <button class="task-toast-x" title="关闭" @click.stop="dismissToast(t.id)">
+            <Icon name="close" :size="10" />
+          </button>
+        </div>
+      </div>
+
       <div v-if="state.message" class="toast">{{ state.message }}</div>
     </main>
 
@@ -275,6 +320,7 @@ import NewSessionDialog from './NewSessionDialog.vue';
 import RenameDialog from './RenameDialog.vue';
 import DiffPane from './DiffPane.vue';
 import FilePreviewPane from './FilePreviewPane.vue';
+import TaskPane from './TaskPane.vue';
 import {
   state,
   initClient,
@@ -293,6 +339,8 @@ import {
   openProjectUrl,
   refreshProjects,
   refreshProjectChanges,
+  dismissToast,
+  openTaskSession,
 } from './client.js';
 import { formatDroppedPaths } from './drop.js';
 
@@ -339,6 +387,30 @@ const activeProject = computed(
 const totalChanges = computed(() => state.projects.reduce((n, p) => n + changeCount(p), 0));
 /** 运行中的项目数，标在「项目」页签上（>0 时显示绿点 + 数字） */
 const runningCount = computed(() => state.projects.filter((p) => p.state === 'running').length);
+
+/* ---------- 需求调度（侧栏徽标 / 汇总 / 提醒） ---------- */
+const taskActiveCount = computed(
+  () => state.tasks.filter((t) => t.status === 'queued' || t.status === 'running').length
+);
+const taskAttentionCount = computed(
+  () =>
+    state.tasks.filter(
+      (t) => t.status === 'needs_human' || t.status === 'interrupted' || t.status === 'failed'
+    ).length
+);
+const taskRunningCount = computed(() => state.tasks.filter((t) => t.status === 'running').length);
+const taskQueuedCount = computed(() => state.tasks.filter((t) => t.status === 'queued').length);
+const taskDoneCount = computed(() => state.tasks.filter((t) => t.status === 'done').length);
+
+function onTaskToastClick(t) {
+  dismissToast(t.id);
+  const task = state.tasks.find((x) => x.id === t.taskId);
+  if (task && task.sessionId && state.sessions.some((s) => s.id === task.sessionId)) {
+    openTaskSession(task);
+  } else {
+    switchView('tasks');
+  }
+}
 
 function switchView(view) {
   setView(view);
