@@ -53,8 +53,21 @@
               >
                 <span class="dot" :class="{ on: s.alive }" :title="s.alive ? '终端运行中' : '未启动'"></span>
                 <div class="session-meta">
-                  <div class="session-name" :title="s.name">{{ s.name }}</div>
-                  <div class="session-cwd" :title="s.cwd">{{ shortCwd(s.cwd) }}</div>
+                  <template v-if="taskBySession.get(s.id)">
+                    <div class="session-name task-name" :title="taskBySession.get(s.id).text">
+                      {{ taskBySession.get(s.id).text }}
+                    </div>
+                    <div class="session-cwd task-sub">
+                      <span class="task-mini-status" :class="'ts-' + taskBySession.get(s.id).status">{{
+                        taskStatusLabel(taskBySession.get(s.id).status)
+                      }}</span>
+                      <span class="task-sub-cwd" :title="s.cwd">· {{ shortCwd(s.cwd) }}</span>
+                    </div>
+                  </template>
+                  <template v-else>
+                    <div class="session-name" :title="s.name">{{ s.name }}</div>
+                    <div class="session-cwd" :title="s.cwd">{{ shortCwd(s.cwd) }}</div>
+                  </template>
                 </div>
                 <button class="icon-btn" title="删除会话" @click.stop="removeSession(s)"><Icon name="close" :size="11" /></button>
               </div>
@@ -133,12 +146,37 @@
       @dragleave.prevent.stop="onDragLeave"
       @drop.prevent.stop="onDrop"
     >
-      <header v-if="state.view === 'sessions' && active" class="topbar">
+      <header v-if="state.view === 'sessions' && active" class="topbar" :class="{ 'task-topbar': !!activeTask }">
         <div class="topbar-info">
-          <div class="topbar-name" :title="active.name">{{ active.name }}</div>
-          <div class="topbar-cwd" :title="active.cwd">{{ active.cwd }}</div>
+          <template v-if="activeTask">
+            <div class="topbar-req-head">
+              <span class="task-mini-status" :class="'ts-' + activeTask.status">{{ taskStatusLabel(activeTask.status) }}</span>
+              <span class="topbar-req-tag">自动需求</span>
+              <span class="topbar-req-cwd" :title="active.cwd">{{ active.cwd }}</span>
+            </div>
+            <div
+              class="topbar-req"
+              :class="{ expanded: reqExpanded }"
+              :title="reqExpanded ? '点击收起' : '点击展开完整需求'"
+              @click="reqExpanded = !reqExpanded"
+            >
+              {{ activeTask.text }}
+            </div>
+          </template>
+          <template v-else>
+            <div class="topbar-name" :title="active.name">{{ active.name }}</div>
+            <div class="topbar-cwd" :title="active.cwd">{{ active.cwd }}</div>
+          </template>
         </div>
         <div class="topbar-actions">
+          <button
+            v-if="activeTask"
+            class="btn"
+            title="回到需求调度页查看 / 确认这个需求"
+            @click="switchView('tasks')"
+          >
+            <Icon name="list" :size="13" />需求页
+          </button>
           <button
             class="btn primary"
             :disabled="!state.connected"
@@ -383,6 +421,39 @@ watch(
 );
 
 const active = computed(() => state.sessions.find((s) => s.id === state.activeId) || null);
+
+/* ---------- 任务会话：侧栏/顶栏直接展示需求正文，一看就知道是哪个需求 ---------- */
+const taskBySession = computed(() => {
+  const map = new Map();
+  for (const t of state.tasks) {
+    if (t && t.sessionId) map.set(t.sessionId, t);
+  }
+  return map;
+});
+const activeTask = computed(() =>
+  state.activeId ? taskBySession.value.get(state.activeId) || null : null
+);
+const reqExpanded = ref(false);
+watch(
+  () => state.activeId,
+  () => {
+    reqExpanded.value = false;
+  }
+);
+
+const TASK_STATUS_LABEL = {
+  queued: '排队中',
+  running: '进行中',
+  committing: '提交中',
+  review: '待验收',
+  done: '已完成',
+  needs_human: '需人工',
+  interrupted: '已中断',
+  failed: '失败',
+};
+function taskStatusLabel(status) {
+  return TASK_STATUS_LABEL[status] || status || '';
+}
 
 /* ---------- 项目视图 ---------- */
 const activeProject = computed(

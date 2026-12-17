@@ -165,7 +165,7 @@ test('WS 派发需求：证据 → 待验收 → 确认提交 → done；未确�
     type: 'task_submit',
     reqId: 1,
     items: [
-      { text: '修登录页样式', cwd },
+      { text: '/operation-management/operation-manage 修登录页样式', cwd },
       { text: '加导出按钮', cwd },
     ],
   });
@@ -184,7 +184,8 @@ test('WS 派发需求：证据 → 待验收 → 确认提交 → done；未确�
   assert.ok(sid1);
   const created = await client.waitFor((m) => m.type === 'created' && m.session.id === sid1, 5000, 'created session');
   assert.equal(created.session.launch, 'pi');
-  assert.match(created.session.name, /^需求：/);
+  // 需求开头的路由/路径 token 不应占满会话名：跳过路径取可读正文
+  assert.equal(created.session.name, '需求：修登录页样式');
 
   // 提示词文件 + 证据目录
   const promptFile = path.join(dataDir, 'auto-tasks', `${t1.id}.md`);

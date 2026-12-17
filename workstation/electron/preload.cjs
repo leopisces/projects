@@ -16,4 +16,7 @@ contextBridge.exposeInMainWorld('workstation', {
   openLink: (url) => ipcRenderer.invoke('ws:open-link', String(url || '')),
   // 终端里扫描到的本地路径（D:/… 、~/…）：主进程按 cwd / home 解析后用默认程序打开
   openPath: (target, cwd) => ipcRenderer.invoke('ws:open-path', String(target || ''), String(cwd || '')),
+  // 任务需要人工接入 / 待验收等系统通知：走主进程 Notification（点击拉回窗口 + 闪任务栏）
+  notify: (title, body) =>
+    ipcRenderer.invoke('ws:notify', { title: String(title || ''), body: String(body || '') }),
 });

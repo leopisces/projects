@@ -449,6 +449,71 @@ button:focus:not(:focus-visible) {
   transition: opacity 0.15s, background 0.15s, color 0.15s, transform 0.1s;
 }
 
+/* 任务会话：侧栏显示需求正文（两行截断，悬停看全文）而不是被截断的会话名 */
+.session-name.task-name {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: normal;
+  line-height: 1.45;
+  color: #e6e7ea;
+  user-select: text;
+}
+
+.session-cwd.task-sub {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.task-mini-status {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+  white-space: nowrap;
+  flex: none;
+}
+
+.task-mini-status.ts-queued {
+  color: var(--muted);
+}
+
+.task-mini-status.ts-running {
+  color: #7fb2ff;
+}
+
+.task-mini-status.ts-committing {
+  color: #cf9ad6;
+}
+
+.task-mini-status.ts-review {
+  color: var(--run);
+}
+
+.task-mini-status.ts-done {
+  color: var(--run);
+}
+
+.task-mini-status.ts-needs_human {
+  color: var(--warn);
+}
+
+.task-mini-status.ts-interrupted {
+  color: #b8a06a;
+}
+
+.task-mini-status.ts-failed {
+  color: var(--danger);
+}
+
+.task-sub-cwd {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
 .session-item:hover .icon-btn {
   opacity: 1;
 }
@@ -647,6 +712,57 @@ button:focus:not(:focus-visible) {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* 任务会话顶栏：把需求正文作为主体清晰展示（默认两行，点击展开完整需求） */
+.topbar-req-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  min-width: 0;
+  font-size: 11px;
+}
+
+.topbar-req-tag {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgba(74, 141, 248, 0.14);
+  color: #8fbaff;
+  font-size: 10px;
+  line-height: 15px;
+  flex: none;
+}
+
+.topbar-req-cwd {
+  color: var(--dim);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.topbar-req {
+  color: var(--text-strong);
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  cursor: pointer;
+  user-select: text;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.topbar-req.expanded {
+  display: block;
+  max-height: 180px;
+  overflow-y: auto;
 }
 
 .topbar-actions {
@@ -1764,10 +1880,38 @@ button:focus:not(:focus-visible) {
   color: #b9c6dd;
 }
 
+.tasks-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
 .tasks-hint {
   font-size: 11px;
   color: var(--dim);
   white-space: nowrap;
+}
+
+.notify-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border: 1px solid rgba(227, 179, 65, 0.35);
+  border-radius: 6px;
+  background: rgba(227, 179, 65, 0.08);
+  color: #e3c37a;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.notify-btn:hover {
+  background: rgba(227, 179, 65, 0.16);
+  border-color: rgba(227, 179, 65, 0.55);
+  color: #ffe2a0;
 }
 
 /* 任务卡片 */

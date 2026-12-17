@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { fileURLToPath } = require('node:url');
-const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, shell, Notification } = require('electron');
 const { spawnServer, killServer } = require('./launch.cjs');
 
 const SMOKE = process.argv.includes('--smoke');
@@ -158,6 +158,11 @@ function createWindow(url) {
   win.once('ready-to-show', () => {
     if (!SMOKE) win.show();
   });
+  win.on('focus', () => {
+    try {
+      win.flashFrame(false);
+    } catch {}
+  });
   win.on('closed', () => {
     mainWindow = null;
   });
@@ -248,6 +253,36 @@ if (!app.requestSingleInstanceLock()) {
         }
       } catch {}
       return false;
+    });
+
+    // 任务需要人工接入 / 待验收等系统通知：在主进程弹系统通知（Windows 更可靠，可闪任务栏），点击后把窗口拉到前台
+    ipcMain.handle('ws:notify', async (_ev, payload) => {
+      try {
+        const title = String((payload && payload.title) || 'Workstation');
+        const body = String((payload && payload.body) || '');
+        if (mainWindow) {
+          try {
+            mainWindow.flashFrame(true);
+          } catch {}
+        }
+        if (Notification && Notification.isSupported()) {
+          const n = new Notification({ title, body });
+          n.on('click', () => {
+            try {
+              if (mainWindow) {
+                if (mainWindow.isMinimized()) mainWindow.restore();
+                mainWindow.show();
+                mainWindow.focus();
+              }
+            } catch {}
+          });
+          n.show();
+          return true;
+        }
+        return false;
+      } catch {
+        return false;
+      }
     });
 
     // 终端里扫描到的本地路径（pi 的 read <path> 等）→ 解析 ~ / 相对路径后用系统默认程序打开

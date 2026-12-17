@@ -18,6 +18,7 @@ export const state = reactive({
   tasks: [],
   taskMax: 9,
   toasts: [],
+  notifyPermission: 'default',
 });
 
 /** id -> { term, fit, doFit, attached } */
@@ -41,6 +42,12 @@ export function showMessage(text) {
 }
 
 export function initClient() {
+  try {
+    state.notifyPermission = typeof Notification !== 'undefined' ? Notification.permission : 'unsupported';
+  } catch {
+    state.notifyPermission = 'unsupported';
+  }
+  window.addEventListener('focus', stopTitleFlash);
   const url = new URL(location.href);
   const fromUrl = url.searchParams.get('token');
   if (fromUrl) sessionStorage.setItem('workstation.token', fromUrl);
@@ -239,21 +246,105 @@ export function dismissToast(id) {
   toastTimers.delete(id);
 }
 
-function pushTaskToast(kind, title, text, taskId) {
+function pushTaskToast(kind, title, text, taskId, opts = {}) {
   const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-  state.toasts.push({ id, kind, title, text: String(text || '').slice(0, 180), taskId });
-  const timer = setTimeout(() => dismissToast(id), kind === 'done' ? 6000 : 20000);
-  toastTimers.set(id, timer);
+  state.toasts.push({ id, kind, title, text: String(text || '').slice(0, 180), taskId, persistent: !!opts.persistent });
+  if (!opts.persistent) {
+    const timer = setTimeout(() => dismissToast(id), kind === 'done' ? 6000 : 20000);
+    toastTimers.set(id, timer);
+  }
   while (state.toasts.length > 4) dismissToast(state.toasts[0].id);
 }
 
-/** 系统级通知（Electron/浏览器 Notification API；不支持或被拒时静默退回页内提醒） */
-function systemNotify(title, body) {
+let titleFlashTimer = null;
+
+/** 窗口失焦时闪烁页面标题（浏览器模式下除了系统通知之外的强提醒） */
+function flashTitle(label) {
   try {
+    if (typeof document === 'undefined') return;
+    if (titleFlashTimer) clearInterval(titleFlashTimer);
+    let on = false;
+    document.title = `【${label}】Workstation`;
+    titleFlashTimer = setInterval(() => {
+      on = !on;
+      document.title = on ? `【${label}】Workstation` : 'Workstation';
+    }, 900);
+  } catch {}
+}
+
+function stopTitleFlash() {
+  if (titleFlashTimer) clearInterval(titleFlashTimer);
+  titleFlashTimer = null;
+  try {
+    if (typeof document !== 'undefined') document.title = 'Workstation';
+  } catch {}
+}
+
+let audioCtx = null;
+
+/** 简短提示音（需要人工接入/待验收；被自动播放策略拦住时静默忽略） */
+function beep() {
+  try {
+    if (typeof window === 'undefined') return;
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    if (!audioCtx) audioCtx = new Ctx();
+    if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+    const t = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(880, t);
+    osc.frequency.setValueAtTime(660, t + 0.12);
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.exponentialRampToValueAtTime(0.08, t + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.28);
+    osc.connect(gain).connect(audioCtx.destination);
+    osc.start(t);
+    osc.stop(t + 0.3);
+  } catch {}
+}
+
+/** 浏览器里请求桌面通知权限（需用户手势：点「派发」或「开启桌面通知」按钮时调） */
+export function requestNotify() {
+  try {
+    if (typeof Notification === 'undefined') return;
+    if (Notification.permission === 'granted' || Notification.permission === 'denied') {
+      state.notifyPermission = Notification.permission;
+      return;
+    }
+    Notification.requestPermission()
+      .then((p) => {
+        state.notifyPermission = p;
+        if (p === 'granted') showMessage('桌面通知已开启');
+      })
+      .catch(() => {});
+  } catch {}
+}
+
+/**
+ * 系统级通知：
+ * - Electron：走主进程 Notification（Windows 更可靠，同时闪任务栏；点击把窗口拉回前台）
+ * - 浏览器：Web Notification（已授权时）+ 提示音 + 窗口失焦时闪烁标题（未授权也不至完全无声）
+ */
+function systemNotify(title, body, opts = {}) {
+  const text = String(body || '').slice(0, 180);
+  const api = typeof window !== 'undefined' ? window.workstation : null;
+  if (api && typeof api.notify === 'function') {
+    try {
+      api.notify(title, text).catch(() => {});
+      return;
+    } catch {}
+  }
+  try {
+    if (opts.beep) beep();
+    if (typeof document !== 'undefined' && (document.hidden || !document.hasFocus())) {
+      flashTitle(opts.flashLabel || '提醒');
+    }
     if (typeof Notification === 'undefined') return;
     const fire = () => {
       try {
-        const n = new Notification(title, { body: String(body || '').slice(0, 180) });
+        const n = new Notification(title, { body: text });
         n.onclick = () => {
           try {
             window.focus();
@@ -268,6 +359,7 @@ function systemNotify(title, body) {
     else if (Notification.permission !== 'denied') {
       Notification.requestPermission()
         .then((p) => {
+          state.notifyPermission = p;
           if (p === 'granted') fire();
         })
         .catch(() => {});
@@ -280,24 +372,24 @@ function notifyTaskChange(prev, task) {
   const snippet = String(task.text || '').replace(/\s+/g, ' ').trim().slice(0, 60);
   const line = (s) => String(s || '').trim().split('\n')[0].slice(0, 120);
   if (task.status === 'review') {
-    const text = line(task.summary) || '已完成并附验收证据，点击查看并确认提交推送';
+    const text = line(task.summary) || '已完成并附验收证据，点击查看并确认';
     pushTaskToast('review', '需求待验收', text, task.id);
-    systemNotify('Workstation · 需求待验收', text);
+    systemNotify('Workstation · 需求待验收', text, { beep: true, flashLabel: '待验收' });
   } else if (task.status === 'done') {
     pushTaskToast('done', '需求已完成', line(task.summary) || snippet, task.id);
     systemNotify('Workstation · 需求已完成', line(task.summary) || snippet);
   } else if (task.status === 'needs_human') {
     const text = line(task.reason || task.summary) || snippet;
-    pushTaskToast('warn', '需要人工协助', text, task.id);
-    systemNotify('Workstation · 需求受阻，需要人工协助', text);
+    pushTaskToast('warn', '需要人工接入', text, task.id, { persistent: true });
+    systemNotify('Workstation · 需要人工接入', text, { beep: true, flashLabel: '需人工' });
   } else if (task.status === 'failed') {
     const text = line(task.reason) || snippet;
-    pushTaskToast('error', '需求启动失败', text, task.id);
-    systemNotify('Workstation · 需求启动失败', text);
+    pushTaskToast('error', '需求启动失败', text, task.id, { persistent: true });
+    systemNotify('Workstation · 需求启动失败', text, { beep: true, flashLabel: '失败' });
   } else if (task.status === 'interrupted') {
     const text = line(task.reason) || snippet;
     pushTaskToast('warn', '需求已中断', text, task.id);
-    systemNotify('Workstation · 需求已中断', text);
+    systemNotify('Workstation · 需求已中断', text, { flashLabel: '已中断' });
   }
 }
 

@@ -52,7 +52,18 @@
             {{ f.label }}<span class="task-filter-n">{{ f.count }}</span>
           </button>
         </div>
-        <span class="tasks-hint">最多 {{ state.taskMax }} 条并行 · 同目录串行</span>
+        <div class="tasks-tools">
+          <button
+            v-if="needNotifyPerm"
+            type="button"
+            class="notify-btn"
+            title="浏览器需要授权才能弹桌面通知（AI 需要人工接入 / 待验收时提醒你）"
+            @click="requestNotify"
+          >
+            <Icon name="alert" :size="11" />开启桌面通知
+          </button>
+          <span class="tasks-hint">最多 {{ state.taskMax }} 条并行 · 同目录串行</span>
+        </div>
       </div>
 
       <div v-if="visibleTasks.length" class="task-list">
@@ -171,6 +182,7 @@ import {
   dismissTask,
   confirmTask,
   evidenceUrl,
+  requestNotify,
 } from './client.js';
 import { splitRequirements, parseRequirementItem } from './task-input.js';
 
@@ -183,6 +195,13 @@ const submitting = ref(false);
 
 const TARGET_KEY = 'workstation.taskTarget';
 const targetCwd = ref(localStorage.getItem(TARGET_KEY) || '');
+
+// Electron 走主进程系统通知（无需授权）；浏览器需要用户点一下授权桌面通知
+const hasNativeNotify =
+  typeof window !== 'undefined' && window.workstation && typeof window.workstation.notify === 'function';
+const needNotifyPerm = computed(
+  () => !hasNativeNotify && typeof Notification !== 'undefined' && state.notifyPermission === 'default'
+);
 
 function shortDir(p) {
   const parts = String(p || '')
@@ -259,6 +278,8 @@ function onKeydown(ev) {
 
 async function submit() {
   if (!canSubmit.value) return;
+  // 利用「点击派发」这个用户手势顺手申请桌面通知权限（AI 需要人工接入时才能提醒到）
+  if (needNotifyPerm.value) requestNotify();
   const items = parsed.value.map((p) => ({ text: p.text, cwd: p.cwd }));
   submitting.value = true;
   try {

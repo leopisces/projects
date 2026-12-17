@@ -827,8 +827,16 @@ export async function startServer(options = {}) {
     return path.basename(String(cwd || '')) || String(cwd || '');
   }
 
-  function taskSnippet(text, max = 24) {
-    const s = String(text || '').replace(/\s+/g, ' ').trim() || '需求';
+  function taskSnippet(text, max = 30) {
+    let s = String(text || '').replace(/\s+/g, ' ').trim();
+    // 跳过开头像 URL / 路由路径 / 绝对路径的 token（如 /operation-management/operation-manage），
+    // 否则「需求：」后面只剩路径前缀，看不出是哪个需求
+    for (let i = 0; i < 3 && s; i++) {
+      const m = /^(?:\/[A-Za-z0-9_\-./]+|https?:\/\/\S+|[A-Za-z]:\\\S+)\s+/.exec(s);
+      if (!m) break;
+      s = s.slice(m[0].length).trim();
+    }
+    if (!s) s = String(text || '').replace(/\s+/g, ' ').trim() || '需求';
     return s.length > max ? `${s.slice(0, max)}…` : s;
   }
 
