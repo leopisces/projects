@@ -143,6 +143,16 @@
             <span>{{ gitText(t) }}</span>
           </div>
 
+          <div
+            v-if="t.status === 'done' && t.archive"
+            class="task-archive"
+            :class="{ warn: t.archive.status === 'failed' }"
+            :title="archiveTitle(t)"
+          >
+            <Icon :name="t.archive.status === 'failed' ? 'alert' : 'check'" :size="11" />
+            <span>{{ archiveText(t) }}</span>
+          </div>
+
           <div v-if="t.status === 'review' && !needsCommit(t)" class="task-nochange">
             <Icon name="check" :size="11" />本次未修改项目文件，无需提交推送
           </div>
@@ -608,6 +618,20 @@ function gitText(t) {
       ? `（${g.repos.map((r) => `${r.name}：${r.files}`).join('，')}）`
       : '';
   return `${dirty}${where}${commit ? ` · ${commit}` : ''}`;
+}
+
+function archiveText(t) {
+  const a = (t && t.archive) || {};
+  if (a.status === 'running') return '正在归档会话…';
+  if (a.status === 'failed') return `自动归档失败：${a.error || '未知原因'}`;
+  const dir = String(a.dir || '');
+  const name = dir ? dir.replace(/\\/g, '/').split('/').filter(Boolean).slice(-2).join('/') : a.title || '';
+  return name ? `已自动归档：${name}` : '已自动归档';
+}
+
+function archiveTitle(t) {
+  const a = (t && t.archive) || {};
+  return a.error || a.dir || '';
 }
 
 function fmtClock(iso) {

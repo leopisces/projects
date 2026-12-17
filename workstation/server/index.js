@@ -21,6 +21,7 @@ import { createProjectManager, resolveNodeBinDir, gitStatusAsync, gitDiffAsync, 
 import { TaskStore } from './tasks.js';
 import { TaskQueue } from './task-queue.js';
 import { buildTaskPrompt, classifySettledText } from './task-prompt.js';
+import { archiveTaskSession, defaultTaskArchiveScript } from './task-archive.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const ROOT = path.resolve(path.dirname(__filename), '..');
@@ -217,6 +218,12 @@ export async function startServer(options = {}) {
   const piLaunchCommand = options.piLaunchCommand ?? 'pi';
   const titlePollMs = options.titlePollMs ?? 2000;
   const summarize = options.summarizeTitle ?? summarizeTitle;
+  // 任务完成（done）后自动归档会话：调 session-archive 技能脚本，可用 options/env 覆盖（测试注入）
+  const taskArchiver = options.archiveTask ?? archiveTaskSession;
+  const sessionArchiveScript =
+    options.sessionArchiveScript ?? process.env.WORKSTATION_SESSION_ARCHIVE_SCRIPT ?? defaultTaskArchiveScript();
+  const sessionArchiveDest = options.sessionArchiveDest ?? process.env.WORKSTATION_SESSION_ARCHIVE_DEST ?? '';
+  const sessionArchivePython = options.sessionArchivePython ?? process.env.WORKSTATION_SESSION_ARCHIVE_PYTHON ?? 'python';
 
   const store = new SessionStore(path.join(dataDir, 'sessions.json'));
 
@@ -878,11 +885,49 @@ export async function startServer(options = {}) {
     pumpTimer.unref?.();
   }
 
+  /** 任务进入 done 后异步自动归档会话（不阻塞状态流转；结果记到 task.archive） */
+  const taskArchiveJobs = new Map();
+
+  function scheduleTaskArchive(task) {
+    if (!task || task.status !== 'done' || taskArchiveJobs.has(task.id)) return;
+    const session = task.sessionId ? store.get(task.sessionId) : null;
+    const title = taskSnippet(task.text, 24);
+    const pending = taskStore.update(task.id, { archive: { status: 'running', at: new Date().toISOString() } });
+    if (pending) broadcastTask(pending);
+    const job = (async () => {
+      let result;
+      try {
+        result = await taskArchiver({
+          task: { ...task, archive: null },
+          session,
+          homeDir,
+          title,
+          evidenceDir: taskEvidenceDir(task.id),
+          python: sessionArchivePython,
+          scriptPath: sessionArchiveScript,
+          dest: sessionArchiveDest,
+        });
+      } catch (err) {
+        result = { ok: false, error: String((err && err.message) || err) };
+      }
+      const at = new Date().toISOString();
+      const archive =
+        result && result.ok
+          ? { status: 'done', dir: result.dir || null, title: result.title || title, at }
+          : { status: 'failed', error: String((result && result.error) || '归档失败').slice(0, 500), at };
+      const updated = taskStore.update(task.id, { archive });
+      if (updated) broadcastTask(updated);
+      return archive;
+    })().finally(() => taskArchiveJobs.delete(task.id));
+    taskArchiveJobs.set(task.id, job);
+  }
+
   function finishTask(taskId, patch) {
     taskQueue.release(taskId);
     const updated = taskStore.update(taskId, patch);
     if (updated) broadcastTask(updated);
     schedulePump();
+    if (updated && updated.status === 'done') scheduleTaskArchive(updated);
     return updated;
   }
 
@@ -1209,8 +1254,7 @@ export async function startServer(options = {}) {
       task.git = git;
     }
     if (!taskNeedsCommit(task)) {
-      const updated = taskStore.update(task.id, { status: 'done', reason: null, endedAt: new Date().toISOString() });
-      if (updated) broadcastTask(updated);
+      finishTask(task.id, { status: 'done', reason: null, endedAt: new Date().toISOString() });
       return;
     }
     const p = task.sessionId ? ptys.get(task.sessionId) : null;
@@ -1863,6 +1907,18 @@ export async function startServer(options = {}) {
         resolve();
       }
     });
+    if (taskArchiveJobs.size) {
+      // 退出前给正在写盘的自动归档留点时间（最多 5s）
+      let timer = null;
+      await Promise.race([
+        Promise.allSettled([...taskArchiveJobs.values()]),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, 5000);
+          timer.unref?.();
+        }),
+      ]);
+      if (timer) clearTimeout(timer);
+    }
     await new Promise((resolve) => server.close(() => resolve()));
   }
 

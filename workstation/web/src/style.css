@@ -2329,6 +2329,37 @@ button:focus:not(:focus-visible) {
   color: var(--warn);
 }
 
+.task-archive {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--muted);
+  min-width: 0;
+}
+
+.task-archive .ico {
+  color: var(--run);
+  flex: none;
+}
+
+.task-archive span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.task-archive.warn {
+  color: var(--warn);
+}
+
+.task-archive.warn .ico {
+  color: var(--warn);
+}
+
 .task-foot {
   display: flex;
   align-items: center;

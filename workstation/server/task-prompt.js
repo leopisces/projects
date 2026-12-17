@@ -44,7 +44,7 @@ export function buildTaskPrompt(task = {}) {
     '   - 开发 + 验证完成、等待用户验收：status="review"，summary 写清「改了什么（只读任务写「无改动、无需提交推送」）/ 实际执行的验证命令与结果 / 证据文件名」，evidence=["tests.md","xxx.png"]（只列验收证据目录里真实存在的文件名）',
     '   - 受阻需人工：status="needs_human"，summary 写清「阻塞原因 + 需要用户做什么」（可附 evidence）',
     '   - 只有收到用户确认验收通过的消息后：**不要重复跑 build / test 等验证命令**（实现阶段已跑过并经用户验收），直接按项目规范 git add / git commit / git push，完成后调用 workstation_report：status="done"，summary 写清 commit hash / 分支 / 推送结果（提交信息写清改动范围与实现阶段验证结果）；若提交或推送失败，上报 status="needs_human" 并说明原因',
-    '8. 在收到用户确认消息之前，不要上报 status="done"。',
+    '8. 在收到用户确认消息之前，不要上报 status="done"；上报 done 后 Workstation 会自动归档本次会话，无需你再调用 session-archive。',
   ];
   return lines.join('\n') + '\n';
 }

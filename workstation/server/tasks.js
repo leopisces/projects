@@ -38,6 +38,7 @@ function normalizeTask(t) {
     reason: typeof t.reason === 'string' && t.reason ? t.reason : null,
     evidence: cleanEvidence(t.evidence),
     git: t.git && typeof t.git === 'object' ? t.git : null,
+    archive: t.archive && typeof t.archive === 'object' ? t.archive : null,
   };
 }
 
@@ -119,6 +120,7 @@ export class TaskStore {
       reason: null,
       evidence: [],
       git: null,
+      archive: null,
     };
     this.data.tasks.push(task);
     this._save();
@@ -145,6 +147,7 @@ export class TaskStore {
     }
     if (patch.evidence !== undefined) t.evidence = cleanEvidence(patch.evidence);
     if (patch.git !== undefined) t.git = patch.git && typeof patch.git === 'object' ? patch.git : null;
+    if (patch.archive !== undefined) t.archive = patch.archive && typeof patch.archive === 'object' ? patch.archive : null;
     if (patch.project !== undefined && typeof patch.project === 'string') t.project = patch.project;
     if (patch.autoCommit !== undefined) t.autoCommit = patch.autoCommit !== false;
     this._save();
