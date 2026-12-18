@@ -14,7 +14,7 @@
     "build": "vite build --config web/vite.config.js",
     "build:exe": "node scripts/build-exe.mjs",
     "dev:web": "vite --config web/vite.config.js",
-    "test": "node --test test/sessions.test.js test/pty.test.js test/server.test.js test/electron-launch.test.js test/pi-sessions.test.js test/pi-title.test.js test/drop.test.js test/terminal-replies.test.js test/file-links.test.js test/projects.test.js test/git-status.test.js test/project-diff.test.js test/workspace-root.test.js test/project-files.test.js test/tasks.test.js test/task-queue.test.js test/task-prompt.test.js test/task-input.test.js test/task-extension.test.js test/task-server.test.js test/clipboard-util.test.js test/clipboard-paste.test.js test/session-collapse.test.js test/syntax.test.js test/markdown.test.js test/task-archive.test.js test/projects-config-seed.test.js"
+    "test": "node --test test/sessions.test.js test/pty.test.js test/server.test.js test/electron-launch.test.js test/pi-sessions.test.js test/pi-title.test.js test/drop.test.js test/terminal-replies.test.js test/file-links.test.js test/projects.test.js test/git-status.test.js test/project-diff.test.js test/workspace-root.test.js test/project-files.test.js test/tasks.test.js test/task-queue.test.js test/task-settings.test.js test/task-prompt.test.js test/task-input.test.js test/task-extension.test.js test/task-server.test.js test/clipboard-util.test.js test/clipboard-paste.test.js test/session-collapse.test.js test/syntax.test.js test/markdown.test.js test/task-archive.test.js test/projects-config-seed.test.js"
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.10.0",

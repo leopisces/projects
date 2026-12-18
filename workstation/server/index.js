@@ -19,7 +19,16 @@ import {
 import { summarizeTitle, cleanTitle } from './pi-title.js';
 import { createProjectManager, resolveNodeBinDir, gitStatusAsync, gitDiffAsync, gitPrefixAsync } from './projects.js';
 import { TaskStore } from './tasks.js';
-import { TaskQueue } from './task-queue.js';
+import { TaskQueue, DEFAULT_MAX_CONCURRENT } from './task-queue.js';
+import {
+  TaskSettings,
+  DEFAULT_AUTO_RUN_INTERVAL_MS,
+  MAX_MAX_CONCURRENT,
+  MIN_AUTO_RUN_INTERVAL_MS,
+  MAX_AUTO_RUN_INTERVAL_MS,
+  normalizeMaxConcurrent,
+  normalizeAutoRunIntervalMs,
+} from './task-settings.js';
 import { buildTaskPrompt, classifySettledText } from './task-prompt.js';
 import { archiveTaskSession, defaultTaskArchiveScript } from './task-archive.js';
 
@@ -227,10 +236,16 @@ export async function startServer(options = {}) {
 
   const store = new SessionStore(path.join(dataDir, 'sessions.json'));
 
-  // 自动需求任务：同时执行上限默认 9（options.autoTaskMax / env WORKSTATION_AUTO_TASKS_MAX 可覆盖）
-  const autoTaskMaxRaw = options.autoTaskMax ?? process.env.WORKSTATION_AUTO_TASKS_MAX ?? 9;
-  const autoTaskMaxNum = Math.floor(Number(autoTaskMaxRaw));
-  const autoTaskMax = Number.isFinite(autoTaskMaxNum) && autoTaskMaxNum > 0 ? autoTaskMaxNum : 9;
+  // 自动需求任务配置（dataDir/task-settings.json）：并发上限 / 暂存队列自动执行开关 / 扫描间隔，
+  // 可在运行时通过 WS `task_settings_set` 动态改（旧版 options.autoTaskMax / env WORKSTATION_AUTO_TASKS_MAX
+  // 只作为「还没有配置文件时」的初始并发上限）
+  const taskSettings = new TaskSettings(path.join(dataDir, 'task-settings.json'), {
+    maxConcurrent:
+      normalizeMaxConcurrent(options.autoTaskMax ?? process.env.WORKSTATION_AUTO_TASKS_MAX) ??
+      DEFAULT_MAX_CONCURRENT,
+    autoRun: options.taskAutoRun === true,
+    autoRunIntervalMs: options.autoRunIntervalMs ?? DEFAULT_AUTO_RUN_INTERVAL_MS,
+  });
 
   // 工作区根目录（=「新建会话」弹窗里的「工作目录」）：持久化在 dataDir/workspace.json；
   // 项目扫描范围 = 根目录 + 根目录\projects；没配过时用 codesDir / WORKSTATION_CODES_DIR / 默认值
@@ -877,20 +892,44 @@ export async function startServer(options = {}) {
   /* ---------- 自动需求任务（需求调度台） ---------- */
 
   const taskStore = new TaskStore(path.join(dataDir, 'tasks.json'));
-  const taskQueue = new TaskQueue({ maxConcurrent: autoTaskMax });
+  const taskQueue = new TaskQueue({ maxConcurrent: taskSettings.get().maxConcurrent });
   const taskPromptDir = path.join(dataDir, 'auto-tasks');
   const taskExtensionPath =
     options.taskExtensionPath ?? path.join(path.dirname(__filename), 'pi-ext', 'workstation-auto-task.js');
   let boundPort = null;
   let closing = false;
   let pumpTimer = null;
+  let autoRunTimer = null;
+  let autoRunNextAt = null;
+  let autoRunLastAt = null;
 
   function broadcastTask(task) {
     if (task) broadcastAll({ type: 'task', task });
   }
 
+  /** 自动执行状态（随 tasks 消息下发，前端据此显示「自动执行中 / 下次扫描」） */
+  function taskAutoInfo() {
+    const s = taskSettings.get();
+    return {
+      enabled: s.autoRun,
+      intervalMs: s.autoRunIntervalMs,
+      lastScanAt: autoRunLastAt,
+      nextScanAt: s.autoRun ? autoRunNextAt : null,
+    };
+  }
+
+  /** tasks 消息统一载荷：任务列表 + 当前生效的并发上限 + 自动执行状态 */
+  function tasksPayload() {
+    return {
+      type: 'tasks',
+      tasks: taskStore.list(),
+      maxConcurrent: taskQueue.maxConcurrent,
+      autoRun: taskAutoInfo(),
+    };
+  }
+
   function broadcastTasks() {
-    broadcastAll({ type: 'tasks', tasks: taskStore.list(), maxConcurrent: autoTaskMax });
+    broadcastAll(tasksPayload());
   }
 
   function taskBySession(sessionId) {
@@ -1153,6 +1192,87 @@ export async function startServer(options = {}) {
         });
       }
     }
+  }
+
+  /**
+   * 自动执行的一轮扫描：暂存队列（queued）里按入队顺序取最多「空余槽位数」条 → 改成 waiting → 立刻启动。
+   * 当前并行占用已满（activeCount >= maxConcurrent）→ 一条都不出队列（等下一轮扫描）。
+   * 只在 autoRun 开启时生效；返回 { picked, reason }。
+   */
+  function scanQueuedTasks() {
+    if (closing || !boundPort) return { picked: [], reason: 'not-ready' };
+    if (!taskSettings.get().autoRun) return { picked: [], reason: 'off' };
+    autoRunLastAt = new Date().toISOString();
+    const picked = taskQueue.pickQueued(taskStore.list());
+    if (!picked.length) return { picked: [], reason: 'full-or-empty' };
+    for (const t of picked) {
+      const updated = taskStore.update(t.id, { status: 'waiting' });
+      if (updated) broadcastTask(updated);
+    }
+    pumpTasks();
+    return { picked: picked.map((t) => t.id), reason: 'ok' };
+  }
+
+  function stopAutoRunTimer() {
+    if (autoRunTimer) clearTimeout(autoRunTimer);
+    autoRunTimer = null;
+    autoRunNextAt = null;
+  }
+
+  /**
+   * 重排自动执行定时器（链式 setTimeout，保证 nextScanAt 准确）：
+   * - autoRun 关 / 服务关闭 → 清掉定时器
+   * - delayMs 不传 = 按配置间隔等下一轮；传 0 = 立即扫描（刚开启自动执行时）
+   */
+  function scheduleAutoRunTimer(delayMs) {
+    if (autoRunTimer) clearTimeout(autoRunTimer);
+    autoRunTimer = null;
+    const s = taskSettings.get();
+    if (!s.autoRun || closing) {
+      autoRunNextAt = null;
+      return;
+    }
+    const delay = Math.max(0, delayMs === undefined ? s.autoRunIntervalMs : Number(delayMs) || 0);
+    autoRunNextAt = new Date(Date.now() + delay).toISOString();
+    autoRunTimer = setTimeout(() => {
+      autoRunTimer = null;
+      try {
+        scanQueuedTasks();
+      } catch {}
+      scheduleAutoRunTimer();
+      broadcastTasks();
+    }, delay);
+    autoRunTimer.unref?.();
+  }
+
+  /**
+   * 应用新的任务配置（已校验的值）：
+   * - maxConcurrent 变化 → 同步 TaskQueue（执行期唯一生效值）；调高时立刻补位 waiting 任务
+   * - autoRun / autoRunIntervalMs 变化 → 重排定时器（刚开启 = 立即扫描一轮，再按间隔周期扫）；
+   *   关闭 = 清掉定时器（已在 waiting/running 的任务不受影响）
+   * 最后广播 tasks（任务列表 + maxConcurrent + autoRun 状态一起更新所有客户端）
+   */
+  function applyTaskSettings(patch = {}) {
+    const before = taskSettings.get();
+    const next = taskSettings.update(patch);
+    if (next.maxConcurrent !== taskQueue.maxConcurrent) {
+      taskQueue.setMaxConcurrent(next.maxConcurrent);
+    }
+    const autoChanged = next.autoRun !== before.autoRun || next.autoRunIntervalMs !== before.autoRunIntervalMs;
+    if (autoChanged) {
+      if (!next.autoRun) stopAutoRunTimer();
+      else scheduleAutoRunTimer(next.autoRun !== before.autoRun ? 0 : undefined);
+    }
+    if (next.maxConcurrent > before.maxConcurrent) {
+      schedulePump();
+      if (next.autoRun) {
+        try {
+          scanQueuedTasks();
+        } catch {}
+      }
+    }
+    broadcastTasks();
+    return next;
   }
 
   function handleTaskSessionGone(sessionId, reason) {
@@ -1608,7 +1728,38 @@ export async function startServer(options = {}) {
       }
 
       case 'tasks_list': {
-        send(ws, { type: 'tasks', tasks: taskStore.list(), maxConcurrent: autoTaskMax });
+        send(ws, tasksPayload());
+        return;
+      }
+
+      case 'task_settings_set': {
+        // 动态配置：并发上限 / 暂存队列自动执行开关 / 扫描间隔（非法值回 error，不改配置）
+        const patch = {};
+        if (msg.maxConcurrent !== undefined) {
+          const n = normalizeMaxConcurrent(msg.maxConcurrent);
+          if (n === null) {
+            send(ws, { type: 'error', message: `并发上限必须是 1~${MAX_MAX_CONCURRENT} 的整数` });
+            return;
+          }
+          patch.maxConcurrent = n;
+        }
+        if (msg.autoRun !== undefined) patch.autoRun = msg.autoRun === true;
+        if (msg.autoRunIntervalMs !== undefined) {
+          const iv = normalizeAutoRunIntervalMs(msg.autoRunIntervalMs);
+          if (iv === null) {
+            send(ws, {
+              type: 'error',
+              message: `扫描间隔必须在 ${MIN_AUTO_RUN_INTERVAL_MS / 1000} 秒 ~ ${MAX_AUTO_RUN_INTERVAL_MS / 60000} 分钟之间`,
+            });
+            return;
+          }
+          patch.autoRunIntervalMs = iv;
+        }
+        if (!Object.keys(patch).length) {
+          send(ws, tasksPayload());
+          return;
+        }
+        applyTaskSettings(patch);
         return;
       }
 
@@ -1779,7 +1930,7 @@ export async function startServer(options = {}) {
     ws.sessionIds = new Set();
     ws.projectIds = new Set();
     send(ws, { type: 'list', sessions: store.list().map(sessionInfo) });
-    send(ws, { type: 'tasks', tasks: taskStore.list(), maxConcurrent: autoTaskMax });
+    send(ws, tasksPayload());
     ws.on('message', (raw) => {
       let msg;
       try {
@@ -2014,11 +2165,14 @@ export async function startServer(options = {}) {
   const url = `http://${host}:${actualPort}/?token=${token}`;
   boundPort = actualPort;
   schedulePump();
+  // 配置里自动执行是开着的 → 恢复定时扫描（启动时先不立即扫，等一个间隔）
+  if (taskSettings.get().autoRun) scheduleAutoRunTimer();
 
   async function close() {
     closing = true;
     if (pumpTimer) clearTimeout(pumpTimer);
     pumpTimer = null;
+    stopAutoRunTimer();
     taskQueue.clear();
     for (const t of taskStore.list()) {
       if (t.status === 'running') {
@@ -2077,7 +2231,18 @@ export async function startServer(options = {}) {
     await new Promise((resolve) => server.close(() => resolve()));
   }
 
-  return { host, port: actualPort, token, url, store, tasks: taskStore, close };
+  return {
+    host,
+    port: actualPort,
+    token,
+    url,
+    store,
+    tasks: taskStore,
+    taskQueue,
+    taskSettings,
+    scanQueuedTasks,
+    close,
+  };
 }
 
 function openBrowser(url) {

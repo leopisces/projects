@@ -16,7 +16,10 @@ export const state = reactive({
   workspaceRoot: '',
   /* 自动需求任务 */
   tasks: [],
+  /** 当前生效的同时执行上限（服务端动态配置，task_settings_set 可改） */
   taskMax: 9,
+  /** 暂存队列自动执行状态（服务端 tasks 消息下发）：{ enabled, intervalMs, lastScanAt, nextScanAt } */
+  taskAuto: { enabled: false, intervalMs: 300000, lastScanAt: null, nextScanAt: null },
   toasts: [],
   notifyPermission: 'default',
   /* 点侧标「排队中」时自增，需求页监听后把暂存队列区滚进视野（同时展开） */
@@ -186,6 +189,15 @@ function handleMessage(msg) {
     case 'tasks': {
       state.tasks = Array.isArray(msg.tasks) ? msg.tasks : [];
       state.taskMax = Number.isFinite(msg.maxConcurrent) && msg.maxConcurrent > 0 ? msg.maxConcurrent : 9;
+      if (msg.autoRun && typeof msg.autoRun === 'object') {
+        const a = msg.autoRun;
+        state.taskAuto = {
+          enabled: a.enabled === true,
+          intervalMs: Number.isFinite(a.intervalMs) && a.intervalMs > 0 ? a.intervalMs : 300000,
+          lastScanAt: typeof a.lastScanAt === 'string' ? a.lastScanAt : null,
+          nextScanAt: typeof a.nextScanAt === 'string' ? a.nextScanAt : null,
+        };
+      }
       break;
     }
     case 'task': {
@@ -585,6 +597,20 @@ export function submitTasks({ items, autoCommit, queue }) {
 /** 从暂存队列里执行选中的（ids）或全部（all:true） */
 export function runTasks({ ids, all } = {}) {
   send({ type: 'task_run', ids: Array.isArray(ids) ? ids : [], all: all === true });
+}
+
+/** 动态改任务配置：并发上限 / 暂存队列自动执行开关 / 扫描间隔（只传要改的字段） */
+export function setTaskSettings({ maxConcurrent, autoRun, autoRunIntervalMs } = {}) {
+  const msg = { type: 'task_settings_set' };
+  if (maxConcurrent !== undefined) msg.maxConcurrent = maxConcurrent;
+  if (autoRun !== undefined) msg.autoRun = autoRun === true;
+  if (autoRunIntervalMs !== undefined) msg.autoRunIntervalMs = autoRunIntervalMs;
+  if (!send(msg)) showMessage('保存失败：服务未连接，稍后再试');
+}
+
+/** 开关暂存队列「自动执行」（不传 enabled = 切换当前状态） */
+export function toggleTaskAutoRun(enabled) {
+  setTaskSettings({ autoRun: enabled === undefined ? !state.taskAuto.enabled : enabled === true });
 }
 
 /** 跳到需求页并聚焦暂存队列（侧标「排队中」点击） */

@@ -13,7 +13,7 @@
           <h1 class="tasks-title">需求调度</h1>
           <p class="tasks-sub">
             贴一条或多条需求：「派发需求」立刻开 pi 会话去实现（最多并行 {{ state.taskMax }} 条，满了先「等待执行」）；
-            「入队列」只暂存到下面队列，想跑时再勾选执行。完成后交验收证据，你确认后它才提交推送。
+            「入队列」只暂存到下面队列，想跑时再勾选执行，或开启「自动执行」按间隔自动出队。完成后交验收证据，你确认后它才提交推送。
           </p>
         </div>
       </header>
@@ -71,7 +71,19 @@
             <span>暂存队列</span>
             <span class="queue-count">{{ queuedTasks.length }}</span>
           </button>
-          <span v-if="queueOpen && queuedTasks.length" class="queue-dock-tip">暂存不执行 · 选中的才会跑</span>
+          <button
+            type="button"
+            class="queue-auto"
+            :class="{ on: state.taskAuto.enabled }"
+            :disabled="!state.connected"
+            :title="autoRunTitle"
+            @click="toggleAutoRun"
+          >
+            <Icon :name="state.taskAuto.enabled ? 'stop' : 'play'" :size="11" />
+            {{ state.taskAuto.enabled ? '自动执行中' : '自动执行' }}
+          </button>
+          <span v-if="state.taskAuto.enabled" class="queue-auto-meta" :title="autoRunTitle">{{ autoRunMeta }}</span>
+          <span v-else-if="queueOpen && queuedTasks.length" class="queue-dock-tip">暂存不执行 · 选中的才会跑</span>
           <div v-if="queuedTasks.length" class="queue-dock-tools">
             <button
               type="button"
@@ -153,6 +165,47 @@
             </article>
           </template>
         </div>
+        <footer v-if="queueOpen" class="queue-dock-foot">
+          <label
+            class="queue-cfg"
+            title="同时执行的任务数量上限（全局生效：派发 / 手动执行 / 自动执行都受它限制）"
+          >
+            <span class="queue-cfg-label">并发上限</span>
+            <input
+              v-model="maxDraft"
+              class="queue-cfg-num"
+              type="number"
+              min="1"
+              max="99"
+              step="1"
+              :disabled="!state.connected"
+              aria-label="并发上限（条）"
+              @change="commitMaxConcurrent"
+              @keydown.enter.prevent="commitMaxConcurrent"
+            />
+            <span class="queue-cfg-unit">条</span>
+          </label>
+          <label
+            class="queue-cfg"
+            title="自动执行的扫描间隔：每隔这么久检查一次暂存队列，有空槽位就按入队顺序出队执行（槽位满则本轮跳过）"
+          >
+            <span class="queue-cfg-label">扫描间隔</span>
+            <input
+              v-model="intervalDraft"
+              class="queue-cfg-num wide"
+              type="number"
+              min="1"
+              max="1440"
+              step="1"
+              :disabled="!state.connected"
+              aria-label="扫描间隔（分钟）"
+              @change="commitInterval"
+              @keydown.enter.prevent="commitInterval"
+            />
+            <span class="queue-cfg-unit">分钟</span>
+          </label>
+          <span class="queue-cfg-hint">{{ autoRunHint }}</span>
+        </footer>
       </section>
 
       <div class="tasks-toolbar">
@@ -289,7 +342,7 @@
               <button class="btn task-open" title="取回输入框编辑（从队列移除）" @click="editQueued(t)">
                 <Icon name="edit" :size="11" />编辑
               </button>
-              <span class="task-note">已在暂存队列 · 点「执行」才会开始</span>
+              <span class="task-note">{{ queuedNote }}</span>
             </template>
             <template v-else>
               <button
@@ -346,6 +399,9 @@ import {
   runTasks,
   evidenceUrl,
   requestNotify,
+  setTaskSettings,
+  toggleTaskAutoRun,
+  showMessage,
 } from './client.js';
 import { splitRequirements, parseRequirementItem } from './task-input.js';
 import { formatDroppedPaths } from './drop.js';
@@ -381,6 +437,90 @@ const dockFlash = ref(false);
 const queueOpen = ref(localStorage.getItem('workstation.queueOpen') !== '0');
 const selectedIds = ref([]);
 const queueExpanded = ref(new Set());
+
+/* 任务配置（动态）：并发上限（条） / 自动执行扫描间隔（分钟）草稿；提交后以服务端广播为准 */
+const maxDraft = ref(String(state.taskMax));
+const intervalDraft = ref(String(Math.max(1, Math.round(state.taskAuto.intervalMs / 60000))));
+
+watch(
+  () => state.taskMax,
+  (n) => {
+    if (Number(maxDraft.value) !== n) maxDraft.value = String(n);
+  }
+);
+
+watch(
+  () => state.taskAuto.intervalMs,
+  (ms) => {
+    const m = Math.max(1, Math.round(ms / 60000));
+    if (Number(intervalDraft.value) !== m) intervalDraft.value = String(m);
+  }
+);
+
+/** 间隔文案：不足 1 分钟用秒，否则用分钟（可能带 1 位小数） */
+function intervalLabel(ms) {
+  const n = Number(ms);
+  if (!Number.isFinite(n) || n <= 0) return '5 分钟';
+  if (n < 60000) return `${Math.max(1, Math.round(n / 1000))} 秒`;
+  const m = n / 60000;
+  return `${Number.isInteger(m) ? m : m.toFixed(1)} 分钟`;
+}
+
+const autoRunMeta = computed(() => {
+  const a = state.taskAuto;
+  if (!a.enabled) return '';
+  const next = a.nextScanAt ? fmtClock(a.nextScanAt) : '';
+  return `每 ${intervalLabel(a.intervalMs)}扫描${next ? ` · 下次 ${next}` : ''}`;
+});
+
+const autoRunTitle = computed(() => {
+  const interval = intervalLabel(state.taskAuto.intervalMs);
+  if (state.taskAuto.enabled) {
+    return `自动执行中：每 ${interval}扫描一次暂存队列，有空槽位就按入队顺序出队执行（最多 ${state.taskMax} 条并行）；点击关闭`;
+  }
+  return `开启自动执行：每 ${interval}扫描一次暂存队列，有空槽位就把队列里的需求出队执行（一次最多 ${state.taskMax} 条，槽位满则本轮不执行）`;
+});
+
+const autoRunHint = computed(() => {
+  if (state.taskAuto.enabled) return `自动执行中 · 按入队顺序出队，槽位满则跳过本轮（最多并行 ${state.taskMax} 条）`;
+  return '并发上限对派发 / 手动执行 / 自动执行都生效 · 开关自动执行后按间隔扫描出队';
+});
+
+const queuedNote = computed(() => {
+  if (!state.taskAuto.enabled) return '已在暂存队列 · 点「执行」才会开始';
+  const next = state.taskAuto.nextScanAt ? fmtClock(state.taskAuto.nextScanAt) : '';
+  return `已在暂存队列 · 自动执行中${next ? `（下次扫描 ${next}）` : ''}，有空位就自动出队`;
+});
+
+function toggleAutoRun() {
+  if (!state.connected) return;
+  toggleTaskAutoRun();
+}
+
+function commitMaxConcurrent() {
+  const n = Math.floor(Number(maxDraft.value));
+  if (!Number.isFinite(n) || n < 1 || n > 99) {
+    maxDraft.value = String(state.taskMax);
+    showMessage('并发上限需为 1~99 的整数');
+    return;
+  }
+  maxDraft.value = String(n);
+  if (n === state.taskMax) return;
+  setTaskSettings({ maxConcurrent: n });
+}
+
+function commitInterval() {
+  const m = Math.round(Number(intervalDraft.value));
+  if (!Number.isFinite(m) || m < 1 || m > 1440) {
+    intervalDraft.value = String(Math.max(1, Math.round(state.taskAuto.intervalMs / 60000)));
+    showMessage('扫描间隔需为 1~1440 分钟');
+    return;
+  }
+  intervalDraft.value = String(m);
+  const ms = m * 60000;
+  if (ms === state.taskAuto.intervalMs) return;
+  setTaskSettings({ autoRunIntervalMs: ms });
+}
 
 const TARGET_KEY = 'workstation.taskTarget';
 const targetCwd = ref(localStorage.getItem(TARGET_KEY) || '');

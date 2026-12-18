@@ -848,3 +848,254 @@ test('并行上限只管同时跑几个：派发 3 条（上限 2）→ 2 条 ru
   await waitUntil(() => srv.tasks.get(ids[2])?.status === 'running', 15000, 'waiting auto start');
   assert.equal(srv.tasks.list().filter((x) => x.status === 'queued').length, 0, '整个过程不产生暂存项');
 });
+
+test('动态并发配置：task_settings_set 改 maxConcurrent（非法值报错不改）→ 广播所有客户端；调高后 waiting 立刻补位', async (t) => {
+  const distDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task6-dist-'));
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task6-data-'));
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task6-cwd-'));
+  initGitRepo(cwd);
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task6-home-'));
+  const srv = await startServer({
+    port: 0,
+    dataDir,
+    distDir,
+    token: 'tok',
+    homeDir,
+    piLaunchCommand: 'echo FAKE_PI',
+    titlePollMs: 600,
+  });
+  t.after(async () => {
+    await srv.close();
+    for (const d of [distDir, dataDir, cwd, homeDir]) safeRm(d);
+  });
+  const client = makeClient(`ws://127.0.0.1:${srv.port}/ws?token=tok`);
+  t.after(() => client.close());
+  await client.waitOpen();
+
+  const initial = await client.waitFor((m) => m.type === 'tasks', 5000, 'initial tasks');
+  assert.equal(initial.maxConcurrent, 9);
+  assert.equal(initial.autoRun.enabled, false);
+  assert.equal(initial.autoRun.intervalMs, 5 * 60 * 1000);
+  assert.equal(initial.autoRun.nextScanAt, null);
+
+  // 改成 2：广播 tasks 带新上限，TaskQueue 生效值同步，并落盘 task-settings.json
+  client.send({ type: 'task_settings_set', maxConcurrent: 2 });
+  const after2 = await client.waitFor((m) => m.type === 'tasks' && m.maxConcurrent === 2, 5000, 'max -> 2');
+  assert.equal(after2.autoRun.enabled, false);
+  assert.equal(srv.taskQueue.maxConcurrent, 2);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dataDir, 'task-settings.json'), 'utf8')), {
+    maxConcurrent: 2,
+    autoRun: false,
+    autoRunIntervalMs: 5 * 60 * 1000,
+  });
+
+  // 非法值（0 / 超界 / 非法间隔）→ error，配置不变
+  const errCount = (re) => client.inbox.filter((m) => m.type === 'error' && re.test(m.message)).length;
+  client.send({ type: 'task_settings_set', maxConcurrent: 0 });
+  await waitUntil(() => errCount(/并发上限/) === 1, 5000, 'max 0 rejected');
+  client.send({ type: 'task_settings_set', maxConcurrent: 1000 });
+  await waitUntil(() => errCount(/并发上限/) === 2, 5000, 'max 1000 rejected');
+  client.send({ type: 'task_settings_set', autoRunIntervalMs: 500 });
+  await waitUntil(() => errCount(/扫描间隔/) === 1, 5000, 'interval 500 rejected');
+  assert.equal(srv.taskQueue.maxConcurrent, 2);
+  assert.equal(srv.taskSettings.get().autoRunIntervalMs, 5 * 60 * 1000);
+
+  // 派发 3 条（上限 2）→ 2 条 running + 1 条 waiting
+  client.send({
+    type: 'task_submit',
+    reqId: 1,
+    items: [
+      { text: '动态并发甲', cwd },
+      { text: '动态并发乙', cwd },
+      { text: '动态并发丙', cwd },
+    ],
+  });
+  const sub = await client.waitFor((m) => m.type === 'task_submitted' && m.reqId === 1, 5000, 'submitted');
+  assert.equal(sub.tasks.length, 3);
+  const ids = sub.tasks.map((x) => x.id);
+  await waitUntil(() => srv.tasks.list().filter((x) => x.status === 'running').length === 2, 15000, '2 running');
+  assert.equal(srv.tasks.get(ids[2]).status, 'waiting');
+
+  // 调高到 3 → waiting 的那条不用等空位，立刻补位 running
+  client.send({ type: 'task_settings_set', maxConcurrent: 3 });
+  await client.waitFor((m) => m.type === 'tasks' && m.maxConcurrent === 3, 5000, 'max -> 3');
+  await waitUntil(() => srv.tasks.get(ids[2]).status === 'running', 15000, 'waiting auto start after raising limit');
+  assert.equal(srv.tasks.list().filter((x) => x.status === 'running').length, 3);
+
+  // 新连接拿到的初始 tasks 也是新的上限（不是启动时的旧值）
+  const client2 = makeClient(`ws://127.0.0.1:${srv.port}/ws?token=tok`);
+  t.after(() => client2.close());
+  await client2.waitOpen();
+  const init2 = await client2.waitFor((m) => m.type === 'tasks', 5000, 'second client tasks');
+  assert.equal(init2.maxConcurrent, 3);
+});
+
+test('暂存队列自动执行：开启后立即扫描一轮（最多到并发上限）；并发满本轮不执行；空出槽位后下一轮扫描出队；关闭后不再自动出队', async (t) => {
+  const distDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task7-dist-'));
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task7-data-'));
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task7-cwd-'));
+  initGitRepo(cwd);
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task7-home-'));
+  const srv = await startServer({
+    port: 0,
+    dataDir,
+    distDir,
+    token: 'tok',
+    homeDir,
+    piLaunchCommand: 'echo FAKE_PI',
+    titlePollMs: 600,
+    autoTaskMax: 2,
+  });
+  t.after(async () => {
+    await srv.close();
+    for (const d of [distDir, dataDir, cwd, homeDir]) safeRm(d);
+  });
+  const client = makeClient(`ws://127.0.0.1:${srv.port}/ws?token=tok`);
+  t.after(() => client.close());
+  await client.waitOpen();
+  await client.waitFor((m) => m.type === 'tasks', 5000, 'initial tasks');
+
+  // 入队列 3 条：自动执行没开 → 槽位空着也不执行
+  client.send({
+    type: 'task_submit',
+    reqId: 1,
+    queue: true,
+    items: [
+      { text: '自动执行甲', cwd },
+      { text: '自动执行乙', cwd },
+      { text: '自动执行丙', cwd },
+    ],
+  });
+  const sub = await client.waitFor((m) => m.type === 'task_submitted' && m.reqId === 1, 5000, 'queued submitted');
+  assert.equal(sub.tasks.length, 3);
+  const ids = sub.tasks.map((x) => x.id);
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(srv.tasks.list().filter((x) => x.status === 'queued').length, 3);
+  assert.equal(srv.tasks.list().filter((x) => x.status === 'running').length, 0);
+
+  // 开启自动执行（扫描间隔调到 1 秒）：立即扫描一轮 → 按入队顺序出队 2 条（并发上限 2）到 running
+  client.send({ type: 'task_settings_set', autoRun: true, autoRunIntervalMs: 1000 });
+  const on = await client.waitFor(
+    (m) => m.type === 'tasks' && m.autoRun && m.autoRun.enabled === true,
+    5000,
+    'autoRun enabled broadcast'
+  );
+  assert.equal(on.autoRun.intervalMs, 1000);
+  assert.ok(on.autoRun.nextScanAt);
+  await waitUntil(() => srv.tasks.list().filter((x) => x.status === 'running').length === 2, 15000, '2 running by auto scan');
+  assert.equal(srv.tasks.get(ids[0]).status, 'running');
+  assert.equal(srv.tasks.get(ids[1]).status, 'running');
+  assert.equal(srv.tasks.get(ids[2]).status, 'queued');
+
+  // 并发已满（2/2）：再等一轮以上扫描间隔，第 3 条仍在队列里（本轮不执行）
+  await new Promise((r) => setTimeout(r, 1400));
+  assert.equal(srv.tasks.get(ids[2]).status, 'queued');
+  assert.equal(srv.tasks.list().filter((x) => x.status === 'running').length, 2);
+
+  // 释放 1 个槽位（第一条上报待验收）→ 不手动 task_run，下一轮自动扫描把它出队执行
+  const post = await postJson(`http://127.0.0.1:${srv.port}/api/task-event?token=tok`, {
+    taskId: ids[0],
+    event: 'report',
+    status: 'review',
+    summary: '先完成一条',
+  });
+  assert.equal(post.status, 200);
+  await waitUntil(() => srv.tasks.get(ids[2])?.status === 'running', 15000, 'queued picked by next auto scan');
+  assert.equal(srv.tasks.list().filter((x) => x.status === 'queued').length, 0);
+
+  // 先释放剩下的 running，保证有空槽位；再关掉自动执行 → 广播 enabled=false / nextScanAt=null
+  for (const x of srv.tasks.list().filter((y) => y.status === 'running')) {
+    await postJson(`http://127.0.0.1:${srv.port}/api/task-event?token=tok`, {
+      taskId: x.id,
+      event: 'report',
+      status: 'review',
+      summary: '收尾',
+    });
+  }
+  client.send({ type: 'task_settings_set', autoRun: false });
+  await waitUntil(() => srv.taskSettings.get().autoRun === false, 5000, 'autoRun off');
+  await waitUntil(
+    () => {
+      const last = [...client.inbox].reverse().find((m) => m.type === 'tasks');
+      return !!(last && last.autoRun && last.autoRun.enabled === false && last.autoRun.nextScanAt === null);
+    },
+    5000,
+    'autoRun off broadcast'
+  );
+
+  // 关掉后：再入队一条，空槽位再多也不会自动出队
+  client.send({ type: 'task_submit', reqId: 2, queue: true, items: [{ text: '关掉后入队', cwd }] });
+  const sub2 = await client.waitFor((m) => m.type === 'task_submitted' && m.reqId === 2, 5000, 'queued after off');
+  await new Promise((r) => setTimeout(r, 1400));
+  assert.equal(srv.tasks.get(sub2.tasks[0].id).status, 'queued');
+  assert.equal(srv.tasks.list().filter((x) => x.status === 'running').length, 0);
+});
+
+test('任务配置落盘与重启恢复：并发上限 / 自动执行开关 / 扫描间隔重启后生效', async (t) => {
+  const distDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task8-dist-'));
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task8-data-'));
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task8-cwd-'));
+  initGitRepo(cwd);
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task8-home-'));
+  const opts = {
+    port: 0,
+    dataDir,
+    distDir,
+    token: 'tok',
+    homeDir,
+    piLaunchCommand: 'echo FAKE_PI',
+    titlePollMs: 600,
+  };
+  const srv = await startServer(opts);
+  let srv2 = null;
+  t.after(async () => {
+    try {
+      if (srv2) await srv2.close();
+    } catch {}
+    for (const d of [distDir, dataDir, cwd, homeDir]) safeRm(d);
+  });
+  const client = makeClient(`ws://127.0.0.1:${srv.port}/ws?token=tok`);
+  t.after(() => client.close());
+  await client.waitOpen();
+  const initial = await client.waitFor((m) => m.type === 'tasks', 5000, 'initial tasks');
+  assert.equal(initial.maxConcurrent, 9);
+
+  // 改配置：并发 3 / 自动执行开 / 扫描间隔 10 分钟
+  client.send({ type: 'task_settings_set', maxConcurrent: 3, autoRun: true, autoRunIntervalMs: 600000 });
+  await waitUntil(
+    () => srv.taskSettings.get().autoRun === true && srv.taskSettings.get().maxConcurrent === 3,
+    5000,
+    'settings applied'
+  );
+  let last = null;
+  await waitUntil(
+    () => {
+      last = [...client.inbox].reverse().find((x) => x.type === 'tasks' && x.autoRun && x.autoRun.enabled === true);
+      return !!last;
+    },
+    5000,
+    'tasks broadcast with autoRun on'
+  );
+  assert.equal(last.maxConcurrent, 3);
+  assert.equal(last.autoRun.enabled, true);
+  assert.equal(last.autoRun.intervalMs, 600000);
+  assert.ok(last.autoRun.nextScanAt);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dataDir, 'task-settings.json'), 'utf8')), {
+    maxConcurrent: 3,
+    autoRun: true,
+    autoRunIntervalMs: 600000,
+  });
+
+  // 重启（同一 dataDir，options 里没传 autoTaskMax）：按落盘的配置生效，自动执行定时器也恢复
+  await srv.close();
+  srv2 = await startServer(opts);
+  const client2 = makeClient(`ws://127.0.0.1:${srv2.port}/ws?token=tok`);
+  t.after(() => client2.close());
+  await client2.waitOpen();
+  const initial2 = await client2.waitFor((m) => m.type === 'tasks', 5000, 'restarted initial tasks');
+  assert.equal(initial2.maxConcurrent, 3);
+  assert.equal(srv2.taskQueue.maxConcurrent, 3);
+  assert.equal(initial2.autoRun.enabled, true);
+  assert.equal(initial2.autoRun.intervalMs, 600000);
+  assert.ok(initial2.autoRun.nextScanAt, '重启后自动执行定时器应恢复（有下次扫描时间）');
+});

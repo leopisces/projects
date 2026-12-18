@@ -100,3 +100,81 @@ test('TaskQueue：只挑 waiting（等槽位），queued（入队列暂存池）
   assert.deepEqual(q.pick(tasks), []);
   assert.equal(tasks.find((t) => t.id === 'pool1').status, 'queued');
 });
+
+test('TaskQueue：setMaxConcurrent 动态改并发上限（非法值忽略），调高后立即能多挑', () => {
+  const q = new TaskQueue({ maxConcurrent: 2 });
+  const tasks = [
+    queued('a', 'C:\\a'),
+    queued('b', 'C:\\b'),
+    queued('c', 'C:\\c'),
+    queued('d', 'C:\\d'),
+  ];
+  const markRunning = (...ids) => {
+    for (const id of ids) tasks.find((t) => t.id === id).status = 'running';
+  };
+  const first = q.pick(tasks);
+  assert.deepEqual(first.map((t) => t.id), ['a', 'b']);
+  markRunning('a', 'b');
+  assert.equal(q.activeCount, 2);
+
+  // 0 / 负数 / 非数字 → 不生效，保持原值
+  assert.equal(q.setMaxConcurrent(0), false);
+  assert.equal(q.setMaxConcurrent(-3), false);
+  assert.equal(q.setMaxConcurrent('abc'), false);
+  assert.equal(q.setMaxConcurrent(undefined), false);
+  assert.equal(q.maxConcurrent, 2);
+
+  // 调高到 3 → 空出 1 个槽位，c 立刻能被挑走（已占位的 a/b 不重复挑）
+  assert.equal(q.setMaxConcurrent(3), true);
+  assert.equal(q.maxConcurrent, 3);
+  const second = q.pick(tasks);
+  assert.deepEqual(second.map((t) => t.id), ['c']);
+  markRunning('c');
+  assert.equal(q.activeCount, 3);
+
+  // 调低到 1 → 已在跑的不被打断，但不再接新任务（active=3 >= 1）
+  assert.equal(q.setMaxConcurrent(1), true);
+  assert.equal(q.maxConcurrent, 1);
+  assert.deepEqual(q.pick(tasks), []);
+  // 全部释放后按新上限补位：一次只起 1 条（d）
+  q.release('a');
+  q.release('b');
+  q.release('c');
+  const third = q.pick(tasks);
+  assert.deepEqual(third.map((t) => t.id), ['d']);
+  assert.equal(q.activeCount, 1);
+});
+
+test('TaskQueue：pickQueued 只在有空槽位时按入队顺序从 queued 取；槽位满一条都不出队列', () => {
+  const q = new TaskQueue({ maxConcurrent: 2 });
+  const tasks = [
+    { id: 'w1', status: 'waiting', createdAt: '2026-12-18T01:00:00.000Z' },
+    { id: 'q2', status: 'queued', createdAt: '2026-12-18T01:02:00.000Z' },
+    { id: 'q1', status: 'queued', createdAt: '2026-12-18T01:01:00.000Z' },
+    { id: 'q3', status: 'queued', createdAt: '2026-12-18T01:03:00.000Z' },
+    { id: 'q4', status: 'queued', createdAt: '2026-12-18T01:04:00.000Z' },
+  ];
+
+  // 空槽位 2 个：按入队时间（createdAt）取最早的 2 条 queued；waiting 不归它管
+  assert.deepEqual(q.pickQueued(tasks).map((t) => t.id), ['q1', 'q2']);
+  // 只挑不改状态、不占槽位（调用方改成 waiting 后由 pick/pumpTasks 真正启动）
+  assert.equal(q.activeCount, 0);
+  assert.equal(tasks.find((t) => t.id === 'q1').status, 'queued');
+  assert.equal(tasks.find((t) => t.id === 'w1').status, 'waiting');
+
+  // 已占满 2 个槽位（相当于并发上限已满）→ 一条都不出队列
+  q.pick([
+    { id: 'a', status: 'waiting' },
+    { id: 'b', status: 'waiting' },
+  ]);
+  assert.equal(q.activeCount, 2);
+  assert.deepEqual(q.pickQueued(tasks), []);
+
+  // 释放 1 个槽位 → 只补 1 条（最早的 q1）
+  q.release('a');
+  assert.deepEqual(q.pickQueued(tasks).map((t) => t.id), ['q1']);
+
+  // 上限临时调高到 4（现有占用 1 → 空槽 3）→ 按入队顺序取最多 3 条
+  q.setMaxConcurrent(4);
+  assert.deepEqual(q.pickQueued(tasks).map((t) => t.id), ['q1', 'q2', 'q3']);
+});

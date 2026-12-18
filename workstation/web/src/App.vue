@@ -140,7 +140,6 @@
           @click="focusTaskQueue"
         >
           <span class="task-side-dot idle"></span><span>排队中</span><b>{{ taskQueuedCount }}</b>
-          <Icon name="inbox" :size="12" class="task-side-go" />
         </button>
         <div class="task-side-row">
           <span class="task-side-dot done"></span><span>已完成</span><b>{{ taskDoneCount }}</b>
