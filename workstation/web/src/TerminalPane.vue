@@ -9,6 +9,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { registerPane, unregisterPane, attach, sendInput, sendResize, state } from './client.js';
 import { stripTerminalColorReplies } from './terminal-replies.js';
+import { cellOfPoint, wheelInputs } from './terminal-wheel.js';
 import { createFileLinkProvider } from './file-links.js';
 import { XTERM_THEME, XTERM_FONT_FAMILY } from './xterm-theme.js';
 
@@ -102,18 +103,18 @@ function openFilePath(rawPath) {
 }
 
 /* ---------- 滚轮 ----------
- * pi 在 Workstation 里跑 fullscreen（见 server/pty.js piCommandLine）：它自己维护一屏记录，滚轮本靠鼠标事件；
- * 但 ConPTY 会把 SGR 鼠标序列吃掉、输出侧又把 `?1049h`/鼠标模式浇掉（xterm 停在普通屏、baseY=0、mouseMode=none）。
- * 所以对 pi 会话且无滚动历史时，把滚轮转成 F9/F10 按键：
- * pi keybindings.json 已配 `tui.altScreen.lineUp:[f9]` / `lineDown:[f10]`（\x1b[20~ / \x1b[21~，ConPTY 能送到）。
- * 每格滚轮（100px）发 3 下 → 滚动 3 行。非 pi 会话 / 已有 scrollback 的场景保持 xterm 原生滚轮。
- * 备用屏 + 鼠标上报的通用兑底仍保留：转 PageUp/PageDown。 */
-const WHEEL_STEP_PX = 100;
-const PI_WHEEL_LINES = 3;
-const KEY_F9 = '\x1b[20~';
-const KEY_F10 = '\x1b[21~';
-let wheelAcc = 0;
-let wheelLast = 0;
+ * pi 在 Workstation 里跑 fullscreen（见 server/pty.js piCommandLine）——它写 `?1049h` 让 xterm 进备用屏，
+ * 滚动是它自己在备用屏视口里做的（xterm 备用屏没有滚动历史、baseY 永远是 0）。
+ * 但 ConPTY 会把 pi 输出的鼠标上报开关（`?1000h/?1002h/?1003h/?1006h`）吃掉 → xterm 的
+ * mouseTrackingMode 是 none，不会把滚轮当鼠标事件报给 pi；结果 xterm 默认把备用屏里的滚轮
+ * 转成上/下方向键（`\x1b[A` / `\x1b[B`）发给 pi，pi 的视口根本不滚，反而会拿这些方向键做别的事。
+ * 所以对 pi 会话（且 xterm 没开鼠标上报）：拦 wheel，改发 pi 自己能解析的 SGR 1006 滚轮序列
+ * （见 terminal-wheel.js）：`\x1b[<64;col;rowM` 上滚 / `\x1b[<65;col;rowM` 下滚，每格（100px）3 行。
+ * **不再依赖 pi 的 keybindings.json**（旧方案发 F9/F10，pi 默认键位里 lineUp/lineDown 是空的，
+ * 用户配置一被改回去滚轮就整条失效）；也不再假设“ConPTY 把 ?1049h 浇掉了所以 xterm 在普通屏”。
+ * 非 pi 会话 / pi 在普通屏且有 scrollback（baseY>0，如 regular TUI 模式）保持 xterm 原生滚轮；
+ * 其它「备用屏 + 鼠标上报」场景仍兜底转 PageUp/PageDown。 */
+const wheelState = { acc: 0, lastAt: 0 };
 
 function isPiSession() {
   const s = state.sessions.find((x) => x.id === props.sessionId);
@@ -125,23 +126,36 @@ function onWheel(ev) {
   const buf = term.buffer.active;
   const alt = buf.type === 'alternate';
   const mouseOn = term.modes.mouseTrackingMode !== 'none';
-  const piScreen = !alt && !mouseOn && isPiSession() && buf.baseY === 0;
-  if (!piScreen && !(alt && mouseOn)) return;
+  const piSession = isPiSession();
+  // pi 会话且 xterm 没开鼠标上报：滚轮归我们管（发 SGR 滚轮序列）。
+  // 备用屏（pi fullscreen）或普通屏但无滚动历史（baseY===0）都算；普通屏且有 scrollback（baseY>0，
+  // 如 pi 的 regular TUI 模式）交给 xterm 原生滚轮。
+  const piScreen = piSession && !mouseOn && (alt || buf.baseY === 0);
+  // 其它「备用屏 + 鼠标上报」的 TUI 兜底转 PageUp/PageDown；
+  // pi 如果真开了鼠标上报，xterm 自己就会把滚轮当鼠标事件报给它，不要拦。
+  const pageFallback = alt && mouseOn && !piSession;
+  if (!piScreen && !pageFallback) return;
   ev.preventDefault();
   ev.stopPropagation();
-  const unit = ev.deltaMode === 1 ? 40 : ev.deltaMode === 2 ? 800 : 1;
-  const dy = ev.deltaY * unit;
-  if (!dy) return;
-  const now = performance.now();
-  if (now - wheelLast > 250) wheelAcc = 0;
-  wheelLast = now;
-  wheelAcc += dy;
-  while (Math.abs(wheelAcc) >= WHEEL_STEP_PX) {
-    const up = wheelAcc < 0;
-    if (piScreen) sendInput(props.sessionId, (up ? KEY_F9 : KEY_F10).repeat(PI_WHEEL_LINES));
-    else sendInput(props.sessionId, up ? '\x1b[5~' : '\x1b[6~');
-    wheelAcc -= Math.sign(wheelAcc) * WHEEL_STEP_PX;
-  }
+  if (!ev.deltaY) return;
+  const el = term.element || host.value;
+  const rect = el ? el.getBoundingClientRect() : null;
+  const { col, row } = cellOfPoint(rect, ev.clientX, ev.clientY, term.cols, term.rows);
+  const res = wheelInputs({
+    acc: wheelState.acc,
+    lastAt: wheelState.lastAt,
+    now: performance.now(),
+    deltaY: ev.deltaY,
+    deltaMode: ev.deltaMode,
+    piScreen,
+    cols: term.cols,
+    rows: term.rows,
+    col,
+    row,
+  });
+  wheelState.acc = res.acc;
+  wheelState.lastAt = res.lastAt;
+  for (const input of res.inputs) sendInput(props.sessionId, input);
 }
 
 onMounted(() => {

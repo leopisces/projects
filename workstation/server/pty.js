@@ -16,8 +16,9 @@ const DEFAULT_ROWS = 30;
  * - 不要用 `--tui-mode regular`：regular 模式把整篇会话放在一个文档里，长会话时只要靠前的行一变（高亮/控件/
  *   其它异步更新）pi 就 fullRender(true)（`ESC[2J ESC[H ESC[3J` 清屏+清滚动历史+整篇重印），看起就像
  *   内容突然跳回最前面然后疯狂往下翻页、反复来来回回；fullscreen（默认）只重绘可见屏，没这个问题。
- *   滚轮逐行滚靠 pi keybindings.json 里的 `tui.altScreen.lineUp: ["f9"]` / `lineDown: ["f10"]`
- *   （TerminalPane onWheel 发 F9/F10 键；ConPTY 会把鼠标序列/OSC 回复吃掉，但普通按键序列能送到）。
+ *   滚轮逐行滚由 TerminalPane onWheel 发 pi 原生 SGR 滚轮序列（`ESC[<64;col;rowM` / `ESC[<65;…M`，见
+ *   web/src/terminal-wheel.js）——ConPTY 会浇掉鼠标模式开关，但输入侧实测能原样送到 pi；**不再依赖**
+ *   `~/.pi/agent/keybindings.json` 里的 F9/F10 键位（pi 默认 lineUp/lineDown 是空的，用户配置一重置滚轮就失效）。
  */
 export function piCommandLine(piCommand = 'pi', piSessionId = null, extraArgs = []) {
   const parts = [piCommand];
