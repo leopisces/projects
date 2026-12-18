@@ -473,3 +473,184 @@ test('createProjectManager：override 的 env 会传给子进程（如 SIS_START
   await waitFor(() => mgr.getLogs('dummy').includes('SISMIN='), 8000, 'env log');
   assert.ok(mgr.getLogs('dummy').includes('SISMIN=1'), mgr.getLogs('dummy'));
 });
+
+test('discoverProjects：归一化项目配置文件档位 profiles（数组 / 对象映射）与 defaultProfile', (t) => {
+  const base = mkTmp('ws-profiles-');
+  t.after(() => safeRm(base));
+  write(path.join(base, 'eepro', 'run.py'), 'print(1)\n');
+  write(path.join(base, 'svc', 'dev.py'), 'print(2)\n');
+
+  const list = discoverProjects({
+    baseDir: base,
+    roots: [base],
+    config: {
+      overrides: {
+        eepro: {
+          command: 'python run.py --env dev',
+          port: 4568,
+          defaultProfile: 'dev',
+          profiles: [
+            {
+              key: 'dev',
+              label: '测试配置',
+              shortLabel: '测试',
+              description: 'config.dev.json · 测试连接',
+              command: 'python run.py --env dev',
+              port: 4568,
+            },
+            {
+              key: 'prod',
+              label: '正式配置',
+              shortLabel: '正式',
+              description: 'config.prod.json · 正式连接',
+              command: 'python run.py --env prod',
+              port: 8000,
+              env: { APP_ENV: 'prod' },
+              tone: 'warn',
+            },
+          ],
+        },
+        svc: {
+          // 对象映射写法 + default:true 选默认档
+          defaultProfile: 'not-exist',
+          profiles: {
+            local: { label: '本地', command: 'python dev.py --local', port: 1111 },
+            prod: { label: '正式', command: 'python dev.py --prod', port: 2222, default: true },
+          },
+        },
+      },
+    },
+  });
+  const byId = Object.fromEntries(list.map((p) => [p.id, p]));
+
+  assert.equal(byId.eepro.defaultProfile, 'dev');
+  assert.equal(byId.eepro.profiles.length, 2);
+  assert.equal(byId.eepro.profiles[1].key, 'prod');
+  assert.equal(byId.eepro.profiles[1].label, '正式配置');
+  assert.equal(byId.eepro.profiles[1].port, 8000);
+  assert.equal(byId.eepro.profiles[1].tone, 'warn');
+
+  // defaultProfile 指向不存在的 key 时退回 default:true 的档位（再否则第一个）
+  assert.equal(byId.svc.defaultProfile, 'prod');
+  assert.equal(byId.svc.profiles[0].key, 'local');
+  assert.equal(byId.svc.profiles[0].port, 1111);
+  assert.equal(byId.svc.profiles[1].command, 'python dev.py --prod');
+});
+
+test('createProjectManager：配置文件档位切换（命令/端口/env）、持久化、运行中禁止切换', async (t) => {
+  const base = mkTmp('ws-profile-run-');
+  t.after(() => safeRm(base));
+  const dataDir = mkTmp('ws-profile-data-');
+  t.after(() => safeRm(dataDir));
+  const dir = path.join(base, 'svc');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, 'prof.js'),
+    `const http = require('node:http');
+const tag = process.argv[2] || '';
+const port = process.argv[3] ? Number(process.argv[3]) : null;
+console.log('ARG=' + tag + ' ENV=' + process.env.APP_PROFILE);
+if (port) {
+  const srv = http.createServer((req, res) => res.end('ok'));
+  srv.listen(port, '127.0.0.1');
+}
+setInterval(() => {}, 1000);
+`
+  );
+  const tmpSrv = net.createServer();
+  await new Promise((res) => tmpSrv.listen(0, '127.0.0.1', res));
+  const freePort = tmpSrv.address().port;
+  await new Promise((res) => tmpSrv.close(res));
+
+  const profileFile = path.join(dataDir, 'project-profiles.json');
+  const config = {
+    overrides: {
+      svc: {
+        command: 'node prof.js dev',
+        defaultProfile: 'dev',
+        profiles: [
+          {
+            key: 'dev',
+            label: '测试配置',
+            shortLabel: '测试',
+            description: 'dev config',
+            command: 'node prof.js dev',
+            port: 4568,
+            env: { APP_PROFILE: 'dev' },
+          },
+          {
+            key: 'prod',
+            label: '正式配置',
+            shortLabel: '正式',
+            description: 'prod config',
+            command: `node prof.js prod ${freePort}`,
+            port: freePort,
+            env: { APP_PROFILE: 'prod' },
+            tone: 'warn',
+          },
+        ],
+      },
+    },
+    extra: [],
+  };
+
+  const mgr = createProjectManager({ baseDir: base, roots: [base], config, profileFile });
+  t.after(() => mgr.stopAll());
+  let p = mgr.list()[0];
+  assert.equal(p.profile, 'dev');
+  assert.equal(p.command, 'node prof.js dev');
+  assert.equal(p.port, 4568);
+  assert.equal(p.env.APP_PROFILE, 'dev');
+  assert.equal(p.profiles.length, 2);
+  assert.equal(p.profiles[1].tone, 'warn');
+  assert.equal(p.profiles[0].default, true);
+
+  // 切到 prod：命令 / 端口 / env 同步变化
+  mgr.setProfile('svc', 'prod');
+  p = mgr.list()[0];
+  assert.equal(p.profile, 'prod');
+  assert.equal(p.command, `node prof.js prod ${freePort}`);
+  assert.equal(p.port, freePort);
+  assert.equal(p.env.APP_PROFILE, 'prod');
+  assert.equal(JSON.parse(fs.readFileSync(profileFile, 'utf8')).svc, 'prod');
+
+  // 选择持久化：重建 manager（模拟重启）仍是 prod
+  const mgrReload = createProjectManager({ baseDir: base, roots: [base], config, profileFile });
+  assert.equal(mgrReload.list()[0].profile, 'prod');
+  assert.equal(mgrReload.list()[0].port, freePort);
+
+  // 未知档位报错
+  assert.throws(() => mgr.setProfile('svc', 'nope'), /未知配置文件：nope/);
+  assert.throws(() => mgr.setProfile('no-such', 'prod'), /项目不存在/);
+
+  // 启动走选中的 prod 档
+  await mgr.start('svc');
+  await waitFor(() => mgr.getLogs('svc').includes('ARG=prod ENV=prod'), 8000, 'prod log');
+  await waitFor(() => mgr.list()[0].portReady && mgr.list()[0].state === 'running', 8000, 'prod port ready');
+
+  // 运行中禁止切换
+  assert.throws(() => mgr.setProfile('svc', 'dev'), /运行中/);
+  await mgr.stop('svc');
+  await waitFor(() => mgr.list()[0].state === 'stopped', 6000, 'stopped');
+
+  // 停止后可切回 dev，端口回到 4568（不残留上次运行的端口）
+  mgr.setProfile('svc', 'dev');
+  p = mgr.list()[0];
+  assert.equal(p.profile, 'dev');
+  assert.equal(p.command, 'node prof.js dev');
+  assert.equal(p.port, 4568);
+
+  // reloadRoots 后选择保留
+  mgr.setProfile('svc', 'prod');
+  mgr.reloadRoots({ baseDir: base, roots: [base] });
+  assert.equal(mgr.list()[0].profile, 'prod');
+  assert.equal(mgr.list()[0].command, `node prof.js prod ${freePort}`);
+
+  // 没有任何 profiles 的项目切档报错
+  const mgrPlain = createProjectManager({
+    baseDir: base,
+    roots: [base],
+    config: { extra: [{ dir: 'svc', command: 'node prof.js' }] },
+  });
+  assert.throws(() => mgrPlain.setProfile('svc', 'prod'), /没有可切换的配置文件/);
+});

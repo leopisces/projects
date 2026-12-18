@@ -589,3 +589,111 @@ test('WS: pi 会话里 /name 命名优先；用户手动重命名后不再自动
   assert.equal(srv.store.get(sid2).name, '手动名字');
   assert.deepEqual(summarizeCalls, []);
 });
+
+test('WS: 项目配置文件切换（project_set_profile 广播新命令 / 落盘 / 运行中拒绝）', async (t) => {
+  const distDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-dist-'));
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-data-'));
+  const codesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-codes-'));
+  const dummyDir = path.join(codesDir, 'dummy');
+  fs.mkdirSync(dummyDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dummyDir, 'server.js'),
+    `const http = require('node:http');
+console.log('ARG=' + (process.argv[2] || ''));
+const srv = http.createServer((req, res) => res.end('ok'));
+srv.listen(0, '127.0.0.1', () => console.log('listening on http://localhost:' + srv.address().port));
+setInterval(() => {}, 1000);
+`
+  );
+
+  const srv = await startServer({
+    port: 0,
+    dataDir,
+    distDir,
+    token: 'tok',
+    codesDir,
+    projectRoots: [codesDir],
+    projectsConfig: {
+      extra: [
+        {
+          dir: 'dummy',
+          kind: 'backend',
+          command: 'node server.js dev',
+          defaultProfile: 'dev',
+          profiles: [
+            { key: 'dev', label: '测试配置', shortLabel: '测试', description: 'dev config', command: 'node server.js dev', port: 4568 },
+            { key: 'prod', label: '正式配置', shortLabel: '正式', description: 'prod config', command: 'node server.js prod', tone: 'warn' },
+          ],
+        },
+      ],
+    },
+  });
+  t.after(async () => {
+    await srv.close();
+    for (const d of [distDir, dataDir, codesDir]) safeRm(d);
+  });
+
+  const client = makeClient(`ws://127.0.0.1:${srv.port}/ws?token=tok`);
+  t.after(() => client.close());
+  await client.waitOpen();
+
+  client.send({ type: 'projects_list' });
+  const pl = await client.waitFor((m) => m.type === 'projects' && m.projects.length === 1, 5000, 'projects list');
+  assert.equal(pl.projects[0].profile, 'dev');
+  assert.equal(pl.projects[0].command, 'node server.js dev');
+  assert.equal(pl.projects[0].profiles.length, 2);
+  assert.equal(pl.projects[0].profiles[1].tone, 'warn');
+
+  // 订阅项目日志（启动输出只在订阅后推送）
+  client.send({ type: 'project_logs', id: 'dummy' });
+  await client.waitFor((m) => m.type === 'project_output' && m.id === 'dummy' && m.reset === true, 5000, 'logs replay');
+
+  // 切换到正式配置 → 广播新命令 + 落盘 project-profiles.json
+  client.send({ type: 'project_set_profile', id: 'dummy', profile: 'prod' });
+  const prodMsg = await client.waitFor(
+    (m) => m.type === 'projects' && m.projects[0] && m.projects[0].profile === 'prod',
+    5000,
+    'profile prod'
+  );
+  assert.equal(prodMsg.projects[0].command, 'node server.js prod');
+  const saved = JSON.parse(fs.readFileSync(path.join(dataDir, 'project-profiles.json'), 'utf8'));
+  assert.equal(saved.dummy, 'prod');
+
+  // 用选中的 prod 档启动 → 输出 ARG=prod
+  client.send({ type: 'project_start', id: 'dummy' });
+  await client.waitFor(
+    (m) => m.type === 'project_output' && m.id === 'dummy' && String(m.data).includes('ARG=prod'),
+    10000,
+    'prod log'
+  );
+  await client.waitFor(
+    (m) => m.type === 'projects' && m.projects[0] && m.projects[0].state === 'running',
+    8000,
+    'running'
+  );
+
+  // 运行中切换 → 报错拒绝
+  client.send({ type: 'project_set_profile', id: 'dummy', profile: 'dev' });
+  const runErr = await client.waitFor((m) => m.type === 'error' && /运行中/.test(m.message), 5000, 'running reject');
+  assert.match(runErr.message, /先停止再切换配置文件/);
+
+  // 未知档位 → 报错
+  client.send({ type: 'project_set_profile', id: 'dummy', profile: 'nope' });
+  const badErr = await client.waitFor((m) => m.type === 'error' && /未知配置文件/.test(m.message), 5000, 'unknown profile');
+  assert.match(badErr.message, /未知配置文件：nope/);
+
+  // 停止后可以切回 dev
+  client.send({ type: 'project_stop', id: 'dummy' });
+  await client.waitFor(
+    (m) => m.type === 'projects' && m.projects[0] && m.projects[0].state === 'stopped',
+    8000,
+    'stopped'
+  );
+  client.send({ type: 'project_set_profile', id: 'dummy', profile: 'dev' });
+  const backMsg = await client.waitFor(
+    (m) => m.type === 'projects' && m.projects[0] && m.projects[0].profile === 'dev',
+    5000,
+    'profile dev'
+  );
+  assert.equal(backMsg.projects[0].command, 'node server.js dev');
+});

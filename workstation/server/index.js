@@ -260,6 +260,7 @@ export async function startServer(options = {}) {
       options.projectsConfigFile ??
       process.env.WORKSTATION_PROJECTS_CONFIG ??
       path.join(ROOT, 'projects.config.json'),
+    profileFile: path.join(dataDir, 'project-profiles.json'),
     selfDir: options.selfDir ?? process.env.WORKSTATION_SELF_DIR ?? ROOT,
   });
   /** @type {Map<string, Set<WebSocket>>} */
@@ -1645,6 +1646,16 @@ export async function startServer(options = {}) {
           send(ws, { type: 'error', message: String((err && err.message) || err) });
           send(ws, { type: 'projects', projects: projectManager.list(), workspaceRoot });
         });
+        return;
+      }
+
+      case 'project_set_profile': {
+        try {
+          projectManager.setProfile(msg.id, msg.profile);
+        } catch (err) {
+          send(ws, { type: 'error', message: String((err && err.message) || err) });
+          send(ws, { type: 'projects', projects: projectManager.list(), workspaceRoot });
+        }
         return;
       }
 

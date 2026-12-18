@@ -6,6 +6,7 @@ const { fileURLToPath } = require('node:url');
 const { app, BrowserWindow, dialog, ipcMain, shell, Notification, clipboard } = require('electron');
 const { spawnServer, killServer } = require('./launch.cjs');
 const { readClipboardFilePaths, readClipboardPaste, saveImageBytes } = require('./clipboard-util.cjs');
+const { mergeSeedConfig } = require('./projects-config-seed.cjs');
 
 const SMOKE = process.argv.includes('--smoke');
 const smokeOutArg = process.argv.find((a) => a.startsWith('--smoke-out='));
@@ -75,41 +76,10 @@ function startBackend() {
         cur = JSON.parse(fs.readFileSync(configFile, 'utf8'));
       } catch {}
 
-      let changed = false;
-      if (!cur || typeof cur !== 'object') {
-        cur = { ...seed };
-        changed = true;
-      } else {
-        const empty =
-          (!cur.exclude || !cur.exclude.length) &&
-          (!cur.overrides || !Object.keys(cur.overrides).length) &&
-          (!cur.extra || !cur.extra.length);
-        if (empty) {
-          cur = { ...seed };
-          changed = true;
-        } else {
-          let patched = false;
-          // 旧版本生成的配置没有 defaultNodeVersion → 补上默认 Node 版本（其余用户改动保留）
-          if (!('defaultNodeVersion' in cur) && seed.defaultNodeVersion) {
-            cur = { defaultNodeVersion: seed.defaultNodeVersion, ...cur };
-            patched = true;
-          }
-          // 随包默认的 overrides：用户没改过该项目的就补进来（已有的 key 不动）
-          if (seed.overrides && typeof seed.overrides === 'object') {
-            if (!cur.overrides || typeof cur.overrides !== 'object') cur.overrides = {};
-            for (const [key, val] of Object.entries(seed.overrides)) {
-              if (!(key in cur.overrides)) {
-                cur.overrides[key] = val;
-                patched = true;
-              }
-            }
-          }
-          if (patched) changed = true;
-        }
-      }
-      if (changed) {
+      const merged = mergeSeedConfig(cur, seed);
+      if (merged.changed) {
         fs.mkdirSync(userData, { recursive: true });
-        fs.writeFileSync(configFile, JSON.stringify(cur, null, 2), 'utf8');
+        fs.writeFileSync(configFile, JSON.stringify(merged.config, null, 2), 'utf8');
       }
     } catch {}
     return spawnServer({

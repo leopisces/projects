@@ -678,6 +678,11 @@ export function restartProject(id) {
   send({ type: 'project_restart', id });
 }
 
+/** 切换项目配置文件档位（测试配置 / 正式配置…）；运行中由服务端拒绝 */
+export function setProjectProfile(id, profile) {
+  send({ type: 'project_set_profile', id, profile });
+}
+
 export function openProjectUrl(project) {
   if (!project || !project.port) return;
   window.open(`http://localhost:${project.port}`, '_blank');

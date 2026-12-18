@@ -57,7 +57,27 @@
     },
     "fortoosis-ee-pro": {
       "port": 4568,
-      "command": "python run.py --env dev"
+      "command": "python run.py --env dev",
+      "defaultProfile": "dev",
+      "profiles": [
+        {
+          "key": "dev",
+          "label": "测试配置",
+          "shortLabel": "测试",
+          "description": "config.dev.json · 测试连接配置（--env dev）",
+          "command": "python run.py --env dev",
+          "port": 4568
+        },
+        {
+          "key": "prod",
+          "label": "正式配置",
+          "shortLabel": "正式",
+          "description": "config.prod.json · 正式连接配置（--env prod）",
+          "command": "python run.py --env prod",
+          "port": 8000,
+          "tone": "warn"
+        }
+      ]
     },
     "haituo-saas-new": {
       "port": 3627,

@@ -490,6 +490,91 @@ function planOf(desc) {
   return Array.isArray(desc.commands) && desc.commands.length ? desc.commands : [];
 }
 
+/**
+ * 归一化项目「配置文件档位」（overrides.<id>.profiles）：
+ * 支持数组写法 [{ key, label, command, port, env, ... }] 或对象映射 { dev: {...}, prod: {...} }。
+ */
+function normalizeProfiles(raw) {
+  const entries = Array.isArray(raw)
+    ? raw.map((p) => [undefined, p])
+    : raw && typeof raw === 'object'
+      ? Object.entries(raw)
+      : [];
+  const out = [];
+  const seen = new Set();
+  entries.forEach(([mapKey, s], i) => {
+    if (!s || typeof s !== 'object') return;
+    const key = String(
+      (typeof s.key === 'string' && s.key.trim()) ||
+        (mapKey != null ? String(mapKey).trim() : '') ||
+        `profile${i + 1}`
+    );
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    const prof = {
+      key,
+      label: typeof s.label === 'string' && s.label.trim() ? s.label.trim() : key,
+      shortLabel: typeof s.shortLabel === 'string' && s.shortLabel.trim() ? s.shortLabel.trim() : '',
+      description: typeof s.description === 'string' ? s.description : '',
+      tone: typeof s.tone === 'string' ? s.tone : '',
+      default: !!s.default,
+    };
+    if ('commands' in s) {
+      const cmds = normalizeCommands(s.commands);
+      if (cmds.length) prof.commands = cmds;
+    }
+    if ('command' in s) prof.command = s.command == null || s.command === '' ? null : String(s.command);
+    if ('port' in s) {
+      const n = Number(s.port);
+      prof.port = s.port != null && s.port !== '' && Number.isFinite(n) && n > 0 ? n : null;
+    }
+    if (s.env && typeof s.env === 'object') prof.env = s.env;
+    if (typeof s.nodeVersion === 'string' && s.nodeVersion) prof.nodeVersion = s.nodeVersion;
+    if ('stopCommand' in s) prof.stopCommand = s.stopCommand || null;
+    out.push(prof);
+  });
+  return out;
+}
+
+function attachProfiles(item, src) {
+  if (!src || !('profiles' in src)) return;
+  const profiles = normalizeProfiles(src.profiles);
+  if (!profiles.length) return;
+  item.profiles = profiles;
+  const wanted = typeof src.defaultProfile === 'string' ? src.defaultProfile : '';
+  item.defaultProfile = profiles.some((p) => p.key === wanted)
+    ? wanted
+    : profiles.find((p) => p.default)?.key || profiles[0].key;
+}
+
+/** 把某个配置文件档位的字段叠加到项目描述上（不修改原对象） */
+function applyProfile(desc, key) {
+  const profiles = Array.isArray(desc.profiles) ? desc.profiles : [];
+  if (!profiles.length) return { ...desc, profile: null };
+  const prof =
+    profiles.find((p) => p.key === key) ||
+    profiles.find((p) => p.key === desc.defaultProfile) ||
+    profiles[0];
+  const out = { ...desc, profile: prof.key };
+  if (Object.prototype.hasOwnProperty.call(prof, 'commands')) {
+    if (prof.commands && prof.commands.length) {
+      out.commands = prof.commands;
+      out.command = prof.commands.map((s) => s.name).join(' + ');
+    } else {
+      delete out.commands;
+      delete out.command;
+    }
+  } else if (Object.prototype.hasOwnProperty.call(prof, 'command')) {
+    out.command = prof.command;
+    delete out.commands;
+  }
+  if (Object.prototype.hasOwnProperty.call(prof, 'port')) out.port = prof.port;
+  if (prof.env) out.env = { ...(desc.env || {}), ...prof.env };
+  if (prof.nodeVersion) out.nodeVersion = prof.nodeVersion;
+  if (Object.prototype.hasOwnProperty.call(prof, 'stopCommand')) out.stopCommand = prof.stopCommand;
+  return out;
+}
+
 function detectProject(dir) {
   const det = detectNodeProject(dir) || detectDotnetProject(dir) || detectMiscProject(dir);
   if (det) {
@@ -598,6 +683,7 @@ export function discoverProjects(options = {}) {
       if (item.commands.length) item.command = item.commands.map((s) => s.name).join(' + ');
     }
     if (ov.env && typeof ov.env === 'object') item.env = ov.env;
+    attachProfiles(item, ov);
     item.source = 'override';
   }
 
@@ -622,6 +708,8 @@ export function discoverProjects(options = {}) {
       ...(Array.isArray(ex.commands) && ex.commands.length ? { commands: normalizeCommands(ex.commands) } : {}),
       ...(ex.env && typeof ex.env === 'object' ? { env: ex.env } : {}),
     });
+    const added = map.get(rel);
+    if (added && ex.profiles) attachProfiles(added, ex);
   }
 
   return [...map.values()].sort((a, b) => a.rel.localeCompare(b.rel));
@@ -636,12 +724,50 @@ export function createProjectManager(options = {}) {
   const configFile = options.configFile;
   const config = options.config ?? loadProjectsConfig(configFile);
   const defaultNodeVersion = options.defaultNodeVersion ?? config.defaultNodeVersion ?? null;
-  let descriptors = discoverProjects({
+  const profileFile = options.profileFile ? path.resolve(options.profileFile) : null;
+  /** 项目 id -> 选中的配置文件 key（持久化在 dataDir/project-profiles.json） */
+  const profileSelections = new Map();
+
+  function loadProfileSelections() {
+    if (!profileFile) return;
+    try {
+      const j = JSON.parse(fs.readFileSync(profileFile, 'utf8'));
+      if (!j || typeof j !== 'object' || Array.isArray(j)) return;
+      for (const [id, key] of Object.entries(j)) {
+        if (typeof key === 'string' && key) profileSelections.set(id, key);
+      }
+    } catch {}
+  }
+
+  function saveProfileSelections() {
+    if (!profileFile) return;
+    try {
+      fs.mkdirSync(path.dirname(profileFile), { recursive: true });
+      const obj = {};
+      for (const [id, key] of [...profileSelections.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+        obj[id] = key;
+      }
+      fs.writeFileSync(profileFile, JSON.stringify(obj, null, 2) + '\n', 'utf8');
+    } catch {}
+  }
+
+  loadProfileSelections();
+
+  function resolveDescriptor(desc) {
+    if (!desc.profiles || !desc.profiles.length) return { ...desc, profile: null };
+    const keys = desc.profiles.map((p) => p.key);
+    const saved = profileSelections.get(desc.id);
+    const key = saved && keys.includes(saved) ? saved : desc.defaultProfile || keys[0];
+    return applyProfile(desc, key);
+  }
+
+  let baseDescriptors = discoverProjects({
     baseDir,
     roots: options.roots,
     config,
     selfDir: options.selfDir,
   });
+  let descriptors = baseDescriptors.map(resolveDescriptor);
   let byId = new Map(descriptors.map((d) => [d.id, d]));
   const runtimes = new Map();
   const listeners = new Set();
@@ -682,8 +808,20 @@ export function createProjectManager(options = {}) {
 
   function info(desc) {
     const r = runtimes.get(desc.id);
+    const profiles = (desc.profiles || []).map((p) => ({
+      key: p.key,
+      label: p.label,
+      shortLabel: p.shortLabel || p.label,
+      description: p.description,
+      tone: p.tone,
+      port: p.port ?? null,
+      default: p.key === desc.defaultProfile,
+    }));
     return {
       ...desc,
+      profiles,
+      profile: desc.profile ?? null,
+      defaultProfile: desc.defaultProfile ?? null,
       state: r ? r.state : 'stopped',
       pid: r ? r.pid : null,
       port: r && r.port != null ? r.port : desc.port,
@@ -1233,12 +1371,13 @@ export function createProjectManager(options = {}) {
   function reloadRoots(next = {}) {
     const nextBase = path.resolve(next.baseDir ?? baseDir ?? '.');
     const nextRoots = next.roots ?? [nextBase, path.join(nextBase, 'projects')];
-    const nextDescriptors = discoverProjects({
+    baseDescriptors = discoverProjects({
       baseDir: nextBase,
       roots: nextRoots,
       config,
       selfDir: options.selfDir,
     });
+    const nextDescriptors = baseDescriptors.map(resolveDescriptor);
     const nextIds = new Set(nextDescriptors.map((d) => d.id));
     for (const [id, r] of runtimes) {
       if (nextIds.has(id)) continue;
@@ -1253,11 +1392,37 @@ export function createProjectManager(options = {}) {
     return descriptors;
   }
 
+  /** 切换项目选用的配置文件档位（只改选择并持久化；运行中禁止切换） */
+  function setProfile(id, key) {
+    const base = baseDescriptors.find((d) => d.id === id);
+    if (!base) throw new Error(`项目不存在：${id}`);
+    const profiles = Array.isArray(base.profiles) ? base.profiles : [];
+    if (!profiles.length) throw new Error('该项目没有可切换的配置文件');
+    const next = String(key ?? '').trim();
+    if (!profiles.some((p) => p.key === next)) throw new Error(`未知配置文件：${next}`);
+    const r = runtimes.get(id);
+    if (r && (hasLiveChild(r) || r.state === 'running')) {
+      throw new Error('项目运行中，请先停止再切换配置文件');
+    }
+    if (r && !hasLiveChild(r)) {
+      // 清掉上次运行遗留的端口，让 list() 显示新档位的端口
+      r.port = null;
+      r.portReady = true;
+    }
+    profileSelections.set(id, next);
+    saveProfileSelections();
+    descriptors = baseDescriptors.map(resolveDescriptor);
+    byId = new Map(descriptors.map((d) => [d.id, d]));
+    emit({ type: 'state' });
+    return info(byId.get(id));
+  }
+
   return {
     list,
     start,
     stop,
     restart,
+    setProfile,
     getLogs,
     stopAll,
     reloadRoots,

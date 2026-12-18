@@ -91,6 +91,13 @@
           <div class="session-meta">
             <div class="session-name" :title="p.name">
               <span class="name-text">{{ p.name }}</span>
+              <span
+                v-if="profileLabel(p)"
+                class="profile-pill"
+                :class="{ warn: profileIsWarn(p) }"
+                :title="profileTitle(p)"
+                >{{ profileLabel(p) }}</span
+              >
               <span v-if="changeCount(p) > 0" class="change-mark" :title="changeTitle(p)"><i class="change-dot"></i>{{ changeCount(p) }}</span>
             </div>
             <div class="project-sub" :title="p.command || p.rel">
@@ -190,6 +197,30 @@
           <div class="topbar-cwd" :title="activeProject.command || activeProject.dir">
             <template v-if="activeProject.nodeVersion">node {{ activeProject.nodeVersion }} · </template>{{ canRun(activeProject) ? projectSummary(activeProject) : '未识别启动命令：在 projects.config.json 的 overrides 里配 command / commands / port' }}
             <template v-if="activeProject.port"> · 端口 {{ activeProject.port }}</template>
+          </div>
+          <div v-if="projectProfiles(activeProject).length" class="profile-bar">
+            <span class="profile-bar-label">配置文件</span>
+            <div class="profile-seg" role="radiogroup" aria-label="配置文件版本">
+              <button
+                v-for="pf in projectProfiles(activeProject)"
+                :key="pf.key"
+                type="button"
+                role="radio"
+                class="profile-seg-btn"
+                :class="{
+                  active: pf.key === activeProject.profile,
+                  warn: pf.key === activeProject.profile && profileIsWarnKey(activeProject, pf.key),
+                }"
+                :aria-checked="pf.key === activeProject.profile"
+                :disabled="activeProject.state === 'running'"
+                :title="[pf.label, pf.description].filter(Boolean).join(' · ')"
+                @click="chooseProfile(activeProject, pf.key)"
+              >
+                {{ pf.label }}
+              </button>
+            </div>
+            <span v-if="activeProfile(activeProject)" class="profile-desc">{{ activeProfile(activeProject).description }}</span>
+            <span v-if="activeProject.state === 'running'" class="profile-lock">运行中，先停止再切换</span>
           </div>
         </div>
         <div class="topbar-actions">
@@ -364,6 +395,7 @@ import {
   refreshProjectChanges,
   dismissToast,
   openTaskSession,
+  setProjectProfile,
 } from './client.js';
 import { formatDroppedPaths } from './drop.js';
 import { parseDayCollapse, migrateLegacyCollapsed, isDayCollapsed, toggleDayCollapsed } from './session-collapse.js';
@@ -502,6 +534,47 @@ function projectSummary(p) {
       .join(' + ');
   }
   return (p && p.command) || '';
+}
+
+/* ---------- 项目配置文件档位（测试配置 / 正式配置…） ---------- */
+function projectProfiles(p) {
+  return p && Array.isArray(p.profiles) ? p.profiles : [];
+}
+
+function activeProfile(p) {
+  return projectProfiles(p).find((pf) => pf.key === p.profile) || null;
+}
+
+function profileLabel(p) {
+  const pf = activeProfile(p);
+  if (!pf) return '';
+  return pf.shortLabel || pf.label || pf.key;
+}
+
+function profileTitle(p) {
+  const pf = activeProfile(p);
+  if (!pf) return '';
+  return [pf.label || pf.key, pf.description].filter(Boolean).join(' · ');
+}
+
+function profileIsWarnKey(p, key) {
+  const pf = projectProfiles(p).find((x) => x.key === key) || null;
+  return !!(pf && (pf.tone === 'warn' || pf.tone === 'danger'));
+}
+
+function profileIsWarn(p) {
+  const pf = activeProfile(p);
+  if (!pf) return false;
+  return pf.tone === 'warn' || pf.tone === 'danger';
+}
+
+function chooseProfile(p, key) {
+  if (!p || p.profile === key) return;
+  if (p.state === 'running') {
+    showMessage('项目运行中，请先停止再切换配置文件');
+    return;
+  }
+  setProjectProfile(p.id, key);
 }
 
 function statusDotClass(p) {
