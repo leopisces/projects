@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
-import { SessionStore } from './sessions.js';
+import { SessionStore, SESSION_PAGE_SIZE } from './sessions.js';
 import { PtySession, defaultShell, piCommandLine } from './pty.js';
 import {
   sessionsDirForCwd,
@@ -18,7 +18,7 @@ import {
 } from './pi-sessions.js';
 import { summarizeTitle, cleanTitle } from './pi-title.js';
 import { createProjectManager, resolveNodeBinDir, gitStatusAsync, gitDiffAsync, gitPrefixAsync } from './projects.js';
-import { TaskStore } from './tasks.js';
+import { TaskStore, TASK_PAGE_SIZE } from './tasks.js';
 import { TaskQueue, DEFAULT_MAX_CONCURRENT } from './task-queue.js';
 import {
   TaskSettings,
@@ -904,7 +904,9 @@ export async function startServer(options = {}) {
   let autoRunLastAt = null;
 
   function broadcastTask(task) {
-    if (task) broadcastAll({ type: 'task', task });
+    // 顺带带上最新的分档计数：客户端只加载了首屏（未加载的历史任务不在 state.tasks 里），
+    // 筛选条 / 侧栏徐标里的数字以服务端计数为准
+    if (task) broadcastAll({ type: 'task', task, counts: taskStore.counts() });
   }
 
   /** 自动执行状态（随 tasks 消息下发，前端据此显示「自动执行中 / 下次扫描」） */
@@ -918,18 +920,38 @@ export async function startServer(options = {}) {
     };
   }
 
-  /** tasks 消息统一载荷：任务列表 + 当前生效的并发上限 + 自动执行状态 */
-  function tasksPayload() {
+  /**
+   * tasks 消息载荷（分页）：默认只给首屏一页，客户端滑到底 / 点「加载更多」再带 offset 来取下一页。
+   * 同时带上总条数、各档计数、并发上限、自动执行状态。
+   */
+  function tasksPayload(opts = {}) {
+    const page = taskStore.page(opts);
     return {
       type: 'tasks',
-      tasks: taskStore.list(),
+      tasks: page.tasks,
+      offset: page.offset,
+      limit: page.limit,
+      total: page.total,
+      counts: page.counts,
       maxConcurrent: taskQueue.maxConcurrent,
       autoRun: taskAutoInfo(),
     };
   }
 
-  function broadcastTasks() {
-    broadcastAll(tasksPayload());
+  /** tasks_meta：只带计数 / 配置，不带任务列表（广播用；不把全部历史任务反复发给所有窗口） */
+  function tasksMetaPayload() {
+    const counts = taskStore.counts();
+    return {
+      type: 'tasks_meta',
+      total: counts.all,
+      counts,
+      maxConcurrent: taskQueue.maxConcurrent,
+      autoRun: taskAutoInfo(),
+    };
+  }
+
+  function broadcastTaskMeta() {
+    broadcastAll(tasksMetaPayload());
   }
 
   function taskBySession(sessionId) {
@@ -1240,7 +1262,7 @@ export async function startServer(options = {}) {
         scanQueuedTasks();
       } catch {}
       scheduleAutoRunTimer();
-      broadcastTasks();
+      broadcastTaskMeta();
     }, delay);
     autoRunTimer.unref?.();
   }
@@ -1271,7 +1293,7 @@ export async function startServer(options = {}) {
         } catch {}
       }
     }
-    broadcastTasks();
+    broadcastTaskMeta();
     return next;
   }
 
@@ -1523,7 +1545,25 @@ export async function startServer(options = {}) {
 
     switch (msg.type) {
       case 'list': {
-        send(ws, { type: 'list', sessions: store.list().map(sessionInfo) });
+        // 历史会话按需加载：默认只回最近一页，滚到底 / 点「加载更早的会话」再带 offset 取下一页
+        const page = store.page({
+          offset: clampInt(msg.offset, 0, 1e6, 0),
+          limit: clampInt(msg.limit, 1, 200, SESSION_PAGE_SIZE),
+        });
+        send(ws, {
+          type: 'list',
+          sessions: page.sessions.map(sessionInfo),
+          offset: page.offset,
+          limit: page.limit,
+          total: page.total,
+        });
+        return;
+      }
+
+      case 'session_get': {
+        // 按需取单个会话（历史会话没加载进侧栏时，点「打开会话」才取这一个）
+        const session = msg.id ? store.get(msg.id) : null;
+        send(ws, { type: 'session', reqId: msg.reqId, session: session ? sessionInfo(session) : null });
         return;
       }
 
@@ -1728,7 +1768,20 @@ export async function startServer(options = {}) {
       }
 
       case 'tasks_list': {
-        send(ws, tasksPayload());
+        // 历史任务按需加载：不带 offset 回首屏一页，带 offset 取下一页（limit 最大 100）
+        send(
+          ws,
+          tasksPayload({
+            offset: clampInt(msg.offset, 0, 1e6, 0),
+            limit: clampInt(msg.limit, 1, 100, TASK_PAGE_SIZE),
+          })
+        );
+        return;
+      }
+
+      case 'tasks_meta': {
+        // 只要计数 / 配置（切回需求页时不重置已加载的分页窗口）
+        send(ws, tasksMetaPayload());
         return;
       }
 
@@ -1756,7 +1809,7 @@ export async function startServer(options = {}) {
           patch.autoRunIntervalMs = iv;
         }
         if (!Object.keys(patch).length) {
-          send(ws, tasksPayload());
+          send(ws, tasksMetaPayload());
           return;
         }
         applyTaskSettings(patch);
@@ -1799,7 +1852,8 @@ export async function startServer(options = {}) {
           })
         );
         send(ws, { type: 'task_submitted', reqId: msg.reqId, tasks: created });
-        broadcastTasks();
+        // 其它窗口也只看自己已加载的分页 + 计数（不再把全部历史任务重新广播一遍）
+        broadcastTaskMeta();
         if (!park) schedulePump();
         return;
       }
@@ -1819,7 +1873,7 @@ export async function startServer(options = {}) {
           const updated = taskStore.update(t.id, { status: 'waiting' });
           if (updated) broadcastTask(updated);
         }
-        broadcastTasks();
+        broadcastTaskMeta();
         schedulePump();
         return;
       }
@@ -1840,7 +1894,7 @@ export async function startServer(options = {}) {
           return;
         }
         taskStore.remove(task.id);
-        broadcastAll({ type: 'task_removed', id: task.id });
+        broadcastAll({ type: 'task_removed', id: task.id, counts: taskStore.counts() });
         return;
       }
 
@@ -1929,7 +1983,15 @@ export async function startServer(options = {}) {
   wss.on('connection', (ws) => {
     ws.sessionIds = new Set();
     ws.projectIds = new Set();
-    send(ws, { type: 'list', sessions: store.list().map(sessionInfo) });
+    // 首屏：最近一页会话 + 首屏一页任务（历史按需加载）
+    const sessionsPage = store.page();
+    send(ws, {
+      type: 'list',
+      sessions: sessionsPage.sessions.map(sessionInfo),
+      offset: sessionsPage.offset,
+      limit: sessionsPage.limit,
+      total: sessionsPage.total,
+    });
     send(ws, tasksPayload());
     ws.on('message', (raw) => {
       let msg;

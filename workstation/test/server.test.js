@@ -697,3 +697,61 @@ setInterval(() => {}, 1000);
   );
   assert.equal(backMsg.projects[0].command, 'node server.js dev');
 });
+
+
+test('WS: 历史会话按需分页（首屏一页 + list 带 offset 取更早）+ session_get 按需取单个会话', async (t) => {
+  const distDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-lazy-dist-'));
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-lazy-data-'));
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-lazy-home-'));
+  const sessions = [];
+  for (let i = 0; i < 35; i++) {
+    const day = String(i + 1).padStart(2, '0');
+    sessions.push({
+      id: `s-${i}`,
+      name: `历史会话 ${i}`,
+      cwd: 'D:\Codes',
+      createdAt: `2026-01-${day}T00:00:00.000Z`,
+      lastActiveAt: `2026-01-${day}T00:00:00.000Z`,
+    });
+  }
+  fs.writeFileSync(path.join(dataDir, 'sessions.json'), JSON.stringify({ version: 1, sessions }));
+  const srv = await startServer({ port: 0, dataDir, distDir, token: 'tok', homeDir });
+  t.after(async () => {
+    await srv.close();
+    safeRm(distDir, { recursive: true, force: true });
+    safeRm(dataDir, { recursive: true, force: true });
+    safeRm(homeDir, { recursive: true, force: true });
+  });
+  const client = makeClient(`ws://127.0.0.1:${srv.port}/ws?token=tok`);
+  t.after(() => client.close());
+  await client.waitOpen();
+
+  // 首屏：只给最近一页（30 条），按创建时间倒序；带总条数
+  const first = await client.waitFor((m) => m.type === 'list', 5000, 'initial list');
+  assert.equal(first.sessions.length, 30);
+  assert.equal(first.total, 35);
+  assert.equal(first.offset, 0);
+  assert.equal(first.sessions[0].id, 's-34');
+  assert.equal(first.sessions[29].id, 's-5');
+
+  // 「加载更早的会话」：带 offset 取下一页
+  client.send({ type: 'list', offset: 30, limit: 30 });
+  const rest = await client.waitFor((m) => m.type === 'list' && m.offset === 30, 5000, 'older sessions');
+  assert.equal(rest.sessions.length, 5);
+  assert.equal(rest.total, 35);
+  assert.deepEqual(rest.sessions.map((s) => s.id).sort(), ['s-0', 's-1', 's-2', 's-3', 's-4']);
+
+  // session_get：没加载进侧栏的历史会话，点「打开会话」时才按需要这一个
+  client.send({ type: 'session_get', reqId: 7, id: 's-0' });
+  const got = await client.waitFor((m) => m.type === 'session' && m.reqId === 7, 5000, 'session_get hit');
+  assert.equal(got.session.id, 's-0');
+  assert.equal(got.session.name, '历史会话 0');
+
+  // 不存在 → session: null（客户端据此提示「会话已删除」）
+  client.send({ type: 'session_get', reqId: 8, id: 'no-such-session' });
+  const miss = await client.waitFor((m) => m.type === 'session' && m.reqId === 8, 5000, 'session_get miss');
+  assert.equal(miss.session, null);
+
+  // 没触发任何全量 list 广播
+  assert.equal(client.inbox.filter((m) => m.type === 'list').length, 2);
+});

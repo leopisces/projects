@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { TaskStore } from '../server/tasks.js';
+import { TaskStore, TASK_PAGE_SIZE, sortTasks, taskCounts } from '../server/tasks.js';
 
 function tmpDir(t, prefix = 'ws-tasks-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -97,4 +97,68 @@ test('TaskStore：损坏的 tasks.json 改名留存且不阻塞启动', (t) => {
   assert.deepEqual(store.list(), []);
   const names = fs.readdirSync(dir);
   assert.ok(names.some((n) => n.startsWith('tasks.json.corrupt-')));
+});
+
+
+test('TaskStore：按需分页 page()（规范顺序：状态优先级 → 创建时间倒序）+ counts() 分档计数', (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'tasks.json');
+  const store = new TaskStore(file);
+  const mk = (text, status, createdAt) => {
+    const task = store.create({ text, cwd: dir, status: 'queued' });
+    store.update(task.id, { status });
+    // create/update 都会写 nowIso()，直接改内存里的 createdAt 保证顺序可预期
+    const raw = store.data.tasks.find((x) => x.id === task.id);
+    raw.createdAt = createdAt;
+    return task.id;
+  };
+  const doneOld = mk('已完成-旧', 'done', '2026-01-01T00:00:00.000Z');
+  const doneNew = mk('已完成-新', 'done', '2026-01-03T00:00:00.000Z');
+  const review = mk('待验收', 'review', '2026-01-02T00:00:00.000Z');
+  const needHuman = mk('需人工', 'needs_human', '2026-01-04T00:00:00.000Z');
+  const running = mk('进行中', 'running', '2026-01-05T00:00:00.000Z');
+  const waiting = mk('等槽位', 'waiting', '2026-01-06T00:00:00.000Z');
+  const queued = mk('暂存', 'queued', '2026-01-07T00:00:00.000Z');
+
+  // 规范顺序：review → attention → running/waiting → queued → done
+  const order = sortTasks(store.list()).map((x) => x.id);
+  assert.deepEqual(order, [review, needHuman, running, waiting, queued, doneNew, doneOld]);
+
+  // 分档计数
+  assert.deepEqual(taskCounts(store.list()), {
+    all: 7,
+    active: 2, // running + waiting
+    queued: 1,
+    review: 1,
+    attention: 1,
+    done: 2,
+  });
+  assert.deepEqual(store.counts(), taskCounts(store.list()));
+
+  // 分页：默认页大小 20
+  const page0 = store.page();
+  assert.equal(TASK_PAGE_SIZE, 20);
+  assert.equal(page0.tasks.length, 7);
+  assert.equal(page0.offset, 0);
+  assert.equal(page0.total, 7);
+  assert.deepEqual(page0.tasks.map((x) => x.id), order);
+  assert.equal(page0.counts.all, 7);
+
+  // 小页切片：offset/limit 生效，total 始终是总数
+  const p1 = store.page({ offset: 2, limit: 3 });
+  assert.deepEqual(p1.tasks.map((x) => x.id), [running, waiting, queued]);
+  assert.equal(p1.offset, 2);
+  assert.equal(p1.limit, 3);
+  assert.equal(p1.total, 7);
+
+  // 取到末尾之后 → 空页（offset 夹到 total）
+  const tail = store.page({ offset: 5, limit: 10 });
+  assert.deepEqual(tail.tasks.map((x) => x.id), [doneNew, doneOld]);
+  const past = store.page({ offset: 99, limit: 10 });
+  assert.equal(past.tasks.length, 0);
+  assert.equal(past.offset, 7);
+
+  // 非法 limit（0 / 负数 / 超界）回退 / 夹紧
+  assert.equal(store.page({ limit: 0 }).limit, TASK_PAGE_SIZE);
+  assert.equal(store.page({ limit: 9999 }).limit, 200);
 });

@@ -574,6 +574,35 @@ button:focus:not(:focus-visible) {
   font-size: 12px;
 }
 
+/* 历史会话按需加载：「加载更早的会话」按钮（在日期分组下面） */
+.session-more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: calc(100% - 4px);
+  margin: 8px 2px 4px;
+  padding: 7px 8px;
+  border: 1px dashed #2e3037;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s, background 0.15s;
+}
+
+.session-more:hover:not(:disabled) {
+  color: #d8dae0;
+  border-color: #3c3f48;
+  background: var(--bg-hover);
+}
+
+.session-more:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
 /* ---------- 项目列表 ---------- */
 .project-list {
   padding: 0 8px 10px;
@@ -3289,6 +3318,33 @@ button:focus:not(:focus-visible) {
   color: var(--dim);
   max-width: 420px;
   line-height: 1.65;
+}
+
+/* 历史需求懒加载：「加载更多」哨兵 + 按钮（滑到底或点击再取下一页） */
+.task-more {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 14px 0 4px;
+}
+
+.task-more-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  font-size: 12px;
+  color: #cfd4dc;
+}
+
+.task-more-btn .ico {
+  color: var(--dim);
+}
+
+.task-more-hint {
+  font-size: 11px;
+  color: var(--dim);
 }
 
 /* 右下角任务提醒 */

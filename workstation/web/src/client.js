@@ -5,6 +5,13 @@ export const state = reactive({
   connected: false,
   message: '',
   sessions: [],
+  /** 会话总条数（历史会话按需加载：先只拉最近一页，点「加载更早的会话」再拉下一页） */
+  sessionTotal: 0,
+  /** 已从服务端取回的会话条数（下一页的 offset） */
+  sessionCursor: 0,
+  sessionFetching: false,
+  /** 已知被删除的会话 id（历史会话未加载时先不显示；点「打开会话」取不到也会记进来） */
+  sessionsDeleted: new Set(),
   activeId: null,
   openIds: [],
   piDirs: [],
@@ -14,11 +21,18 @@ export const state = reactive({
   activeProjectId: null,
   projectChanges: {},
   workspaceRoot: '',
-  /* 自动需求任务 */
+  /* 自动需求任务（历史任务按需分页：state.tasks 只放已加载的那几页） */
   tasks: [],
+  /** 服务端分档计数：{ all, active, queued, review, attention, done }（未加载的历史也计入） */
+  taskCounts: { all: 0, active: 0, queued: 0, review: 0, attention: 0, done: 0 },
+  /** 任务总条数（= 服务端 counts.all） */
+  taskTotal: 0,
+  /** 已按规范顺序从服务端取回的任务条数（下一页的 offset） */
+  taskCursor: 0,
+  taskFetching: false,
   /** 当前生效的同时执行上限（服务端动态配置，task_settings_set 可改） */
   taskMax: 9,
-  /** 暂存队列自动执行状态（服务端 tasks 消息下发）：{ enabled, intervalMs, lastScanAt, nextScanAt } */
+  /** 暂存队列自动执行状态（服务端 tasks / tasks_meta 消息下发）：{ enabled, intervalMs, lastScanAt, nextScanAt } */
   taskAuto: { enabled: false, intervalMs: 300000, lastScanAt: null, nextScanAt: null },
   toasts: [],
   notifyPermission: 'default',
@@ -37,6 +51,7 @@ let reqSeq = 0;
 const pending = new Map();
 const pendingTasks = new Map();
 const pendingWorkspace = new Map();
+const pendingSessions = new Map();
 let messageTimer = null;
 
 export function showMessage(text) {
@@ -107,6 +122,10 @@ function connect() {
     pendingTasks.clear();
     for (const [, resolve] of pendingWorkspace) resolve(null);
     pendingWorkspace.clear();
+    for (const [, resolve] of pendingSessions) resolve(null);
+    pendingSessions.clear();
+    state.sessionFetching = false;
+    state.taskFetching = false;
     reconnectAttempts += 1;
     if (reconnectAttempts === 4) {
       showMessage('连接已断开：token 可能已失效，请用启动终端里打印的新链接重新打开');
@@ -130,17 +149,63 @@ function upsert(session) {
   else state.sessions.push(session);
 }
 
+function normalizeTaskCounts(c) {
+  const src = c && typeof c === 'object' ? c : {};
+  const n = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 0);
+  return {
+    all: n(src.all),
+    active: n(src.active),
+    queued: n(src.queued),
+    review: n(src.review),
+    attention: n(src.attention),
+    done: n(src.done),
+  };
+}
+
+function applyTaskAuto(a) {
+  if (!a || typeof a !== 'object') return;
+  state.taskAuto = {
+    enabled: a.enabled === true,
+    intervalMs: Number.isFinite(a.intervalMs) && a.intervalMs > 0 ? a.intervalMs : 300000,
+    lastScanAt: typeof a.lastScanAt === 'string' ? a.lastScanAt : null,
+    nextScanAt: typeof a.nextScanAt === 'string' ? a.nextScanAt : null,
+  };
+}
+
 function handleMessage(msg) {
   switch (msg.type) {
     case 'list': {
-      state.sessions = msg.sessions;
-      const ids = new Set(msg.sessions.map((s) => s.id));
-      state.openIds = state.openIds.filter((id) => ids.has(id));
-      if (state.activeId && !ids.has(state.activeId)) state.activeId = null;
+      // 历史会话按需加载：offset=0 是首屏 / 重连（换成最近一页），带 offset 是「加载更早的会话」
+      const page = Array.isArray(msg.sessions) ? msg.sessions : [];
+      const offset = Number.isFinite(msg.offset) ? msg.offset : 0;
+      if (offset === 0) {
+        // 已经打开的会话（可能是之前按需取过的历史会话）不能被首屏换走，否则终端会凭空关掉
+        const keep = state.sessions.filter(
+          (s) => (state.openIds.includes(s.id) || s.id === state.activeId) && !page.some((x) => x.id === s.id)
+        );
+        state.sessions = keep.length ? [...page, ...keep] : page;
+        state.sessionCursor = page.length;
+        for (const s of page) state.sessionsDeleted.delete(s.id);
+        const ids = new Set(state.sessions.map((s) => s.id));
+        state.openIds = state.openIds.filter((id) => ids.has(id));
+        if (state.activeId && !ids.has(state.activeId)) state.activeId = null;
+      } else {
+        for (const s of page) upsert(s);
+        state.sessionCursor = Math.max(state.sessionCursor, offset + page.length);
+      }
+      state.sessionTotal = Number.isFinite(msg.total) ? msg.total : state.sessions.length;
+      if (state.sessionCursor > state.sessionTotal) state.sessionCursor = state.sessionTotal;
+      state.sessionFetching = false;
       break;
     }
     case 'created': {
+      const isNew = !!msg.session && !state.sessions.some((s) => s.id === msg.session.id);
       upsert(msg.session);
+      if (msg.session) state.sessionsDeleted.delete(msg.session.id);
+      if (isNew) {
+        state.sessionTotal += 1;
+        state.sessionCursor += 1;
+      }
       if (msg.reqId && pending.has(msg.reqId)) {
         pending.get(msg.reqId)(msg.session);
         pending.delete(msg.reqId);
@@ -148,7 +213,14 @@ function handleMessage(msg) {
       break;
     }
     case 'session': {
-      upsert(msg.session);
+      if (msg.reqId && pendingSessions.has(msg.reqId)) {
+        pendingSessions.get(msg.reqId)(msg.session || null);
+        pendingSessions.delete(msg.reqId);
+      }
+      if (msg.session) {
+        state.sessionsDeleted.delete(msg.session.id);
+        upsert(msg.session);
+      }
       break;
     }
     case 'deleted': {
@@ -187,29 +259,54 @@ function handleMessage(msg) {
       break;
     }
     case 'tasks': {
-      state.tasks = Array.isArray(msg.tasks) ? msg.tasks : [];
-      state.taskMax = Number.isFinite(msg.maxConcurrent) && msg.maxConcurrent > 0 ? msg.maxConcurrent : 9;
-      if (msg.autoRun && typeof msg.autoRun === 'object') {
-        const a = msg.autoRun;
-        state.taskAuto = {
-          enabled: a.enabled === true,
-          intervalMs: Number.isFinite(a.intervalMs) && a.intervalMs > 0 ? a.intervalMs : 300000,
-          lastScanAt: typeof a.lastScanAt === 'string' ? a.lastScanAt : null,
-          nextScanAt: typeof a.nextScanAt === 'string' ? a.nextScanAt : null,
-        };
+      // 历史任务按需分页：offset=0 是首屏 / 重连（换成第一页），带 offset 是「加载更多」（按 id 合并）
+      const page = Array.isArray(msg.tasks) ? msg.tasks : [];
+      const offset = Number.isFinite(msg.offset) ? msg.offset : 0;
+      if (offset === 0) {
+        state.tasks = page;
+        state.taskCursor = page.length;
+      } else {
+        for (const t of page) upsertTask(t);
+        state.taskCursor = Math.max(state.taskCursor, offset + page.length);
       }
+      if (msg.counts) state.taskCounts = normalizeTaskCounts(msg.counts);
+      state.taskTotal = Number.isFinite(msg.total) ? msg.total : state.taskCounts.all;
+      if (state.taskCursor > state.taskTotal) state.taskCursor = state.taskTotal;
+      state.taskMax = Number.isFinite(msg.maxConcurrent) && msg.maxConcurrent > 0 ? msg.maxConcurrent : 9;
+      applyTaskAuto(msg.autoRun);
+      state.taskFetching = false;
+      break;
+    }
+    case 'tasks_meta': {
+      if (msg.counts) state.taskCounts = normalizeTaskCounts(msg.counts);
+      state.taskTotal = Number.isFinite(msg.total) ? msg.total : state.taskCounts.all;
+      if (state.taskCursor > state.taskTotal) state.taskCursor = state.taskTotal;
+      if (Number.isFinite(msg.maxConcurrent) && msg.maxConcurrent > 0) state.taskMax = msg.maxConcurrent;
+      applyTaskAuto(msg.autoRun);
       break;
     }
     case 'task': {
       if (!msg.task || !msg.task.id) break;
       const prev = state.tasks.find((t) => t.id === msg.task.id);
       upsertTask(msg.task);
-      if (prev) notifyTaskChange(prev, msg.task);
+      if (msg.counts) {
+        state.taskCounts = normalizeTaskCounts(msg.counts);
+        state.taskTotal = state.taskCounts.all;
+      }
+      notifyTaskChange(prev, msg.task);
       break;
     }
     case 'task_removed': {
       const idx = state.tasks.findIndex((t) => t.id === msg.id);
-      if (idx >= 0) state.tasks.splice(idx, 1);
+      if (idx >= 0) {
+        state.tasks.splice(idx, 1);
+        state.taskCursor = Math.max(0, state.taskCursor - 1);
+      }
+      if (msg.counts) {
+        state.taskCounts = normalizeTaskCounts(msg.counts);
+        state.taskTotal = state.taskCounts.all;
+      }
+      if (state.taskCursor > state.taskTotal) state.taskCursor = state.taskTotal;
       break;
     }
     case 'task_submitted': {
@@ -392,7 +489,10 @@ function systemNotify(title, body, opts = {}) {
 }
 
 function notifyTaskChange(prev, task) {
-  if (!prev || prev.status === task.status) return;
+  if (!task) return;
+  if (prev && prev.status === task.status) return;
+  // 未加载的历史任务（不在已加载窗口里）突然有变化：只有要提醒人的状态才弹通知
+  if (!prev && task.status !== 'review' && task.status !== 'needs_human' && task.status !== 'failed') return;
   const snippet = String(task.text || '').replace(/\s+/g, ' ').trim().slice(0, 60);
   const line = (s) => String(s || '').trim().split('\n')[0].slice(0, 120);
   if (task.status === 'review') {
@@ -419,7 +519,13 @@ function notifyTaskChange(prev, task) {
 
 function removeLocal(id) {
   const idx = state.sessions.findIndex((s) => s.id === id);
-  if (idx >= 0) state.sessions.splice(idx, 1);
+  if (idx >= 0) {
+    state.sessions.splice(idx, 1);
+    state.sessionCursor = Math.max(0, state.sessionCursor - 1);
+  }
+  state.sessionTotal = Math.max(0, state.sessionTotal - 1);
+  if (state.sessionCursor > state.sessionTotal) state.sessionCursor = state.sessionTotal;
+  state.sessionsDeleted.add(id);
   state.openIds = state.openIds.filter((x) => x !== id);
   panes.delete(id);
   if (state.activeId === id) {
@@ -581,6 +687,47 @@ export function loadTasks() {
   send({ type: 'tasks_list' });
 }
 
+/** 任务历史每页条数（与服务端默认一致） */
+export const TASK_PAGE_SIZE = 20;
+/** 会话历史每页条数（与服务端默认一致） */
+export const SESSION_PAGE_SIZE = 30;
+
+/** 按需加载下一页任务（滚到底 / 点「加载更多」时调用；同一时间只发一个请求） */
+export function loadMoreTasks(limit = TASK_PAGE_SIZE) {
+  if (state.taskFetching || !state.connected) return false;
+  if (state.taskCursor >= state.taskTotal) return false;
+  state.taskFetching = true;
+  const ok = send({ type: 'tasks_list', offset: state.taskCursor, limit });
+  if (!ok) state.taskFetching = false;
+  return ok;
+}
+
+/** 按需加载更早的会话（侧栏「加载更早的会话」按钮；同一时间只发一个请求） */
+export function loadMoreSessions(limit = SESSION_PAGE_SIZE) {
+  if (state.sessionFetching || !state.connected) return false;
+  if (state.sessionCursor >= state.sessionTotal) return false;
+  state.sessionFetching = true;
+  const ok = send({ type: 'list', offset: state.sessionCursor, limit });
+  if (!ok) state.sessionFetching = false;
+  return ok;
+}
+
+/** 取单个会话：已加载直接在本地，否则向服务端按需要这一个（历史会话没加载进侧栏时用） */
+export function ensureSession(id) {
+  if (!id) return Promise.resolve(null);
+  const hit = state.sessions.find((s) => s.id === id);
+  if (hit) return Promise.resolve(hit);
+  if (state.sessionsDeleted.has(id)) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const reqId = ++reqSeq;
+    pendingSessions.set(reqId, resolve);
+    if (!send({ type: 'session_get', reqId, id })) {
+      pendingSessions.delete(reqId);
+      resolve(null);
+    }
+  });
+}
+
 export function submitTasks({ items, autoCommit, queue }) {
   return new Promise((resolve) => {
     const reqId = ++reqSeq;
@@ -635,9 +782,11 @@ export function evidenceUrl(taskId, file) {
 }
 
 /** 打开任务对应的自动生成会话（切到会话页并选中）；会话已删除时返回 false */
-export function openTaskSession(task) {
+export async function openTaskSession(task) {
   if (!task || !task.sessionId) return false;
-  if (!state.sessions.some((s) => s.id === task.sessionId)) {
+  const session = await ensureSession(task.sessionId);
+  if (!session) {
+    state.sessionsDeleted.add(task.sessionId);
     showMessage('会话已删除');
     return false;
   }
@@ -651,7 +800,8 @@ export function openTaskSession(task) {
 export function setView(view) {
   state.view = view === 'projects' ? 'projects' : view === 'tasks' ? 'tasks' : 'sessions';
   if (state.view === 'projects') send({ type: 'projects_list' });
-  if (state.view === 'tasks') send({ type: 'tasks_list' });
+  // 切回需求页只刷计数 / 配置，不重置已加载的分页窗口
+  if (state.view === 'tasks') send({ type: 'tasks_meta' });
 }
 
 export function refreshProjects() {

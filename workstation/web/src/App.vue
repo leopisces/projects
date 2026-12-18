@@ -77,6 +77,18 @@
               </div>
             </template>
           </div>
+          <!-- 历史会话按需加载：首屏只拉最近一页，更早的点这里再拉 -->
+          <button
+            v-if="hasMoreSessions"
+            type="button"
+            class="session-more"
+            :disabled="state.sessionFetching || !state.connected"
+            :title="`再加载更早的历史会话（已加载 ${state.sessions.length} / 共 ${state.sessionTotal}）`"
+            @click="loadMoreSessions()"
+          >
+            <Icon name="chevron" :size="12" />
+            {{ state.sessionFetching ? '加载中…' : `加载更早的会话（还有 ${moreSessionCount} 条）` }}
+          </button>
           <div v-if="!state.sessions.length" class="empty-list">
             还没有会话<br />点上面「新建会话」起一个 cmd
           </div>
@@ -406,6 +418,7 @@ import {
   openTaskSession,
   setProjectProfile,
   focusTaskQueue,
+  loadMoreSessions,
 } from './client.js';
 import { formatDroppedPaths } from './drop.js';
 import { parseDayCollapse, migrateLegacyCollapsed, isDayCollapsed, toggleDayCollapsed } from './session-collapse.js';
@@ -492,25 +505,15 @@ const totalChanges = computed(() => state.projects.reduce((n, p) => n + changeCo
 const runningCount = computed(() => state.projects.filter((p) => p.state === 'running').length);
 
 /* ---------- 需求调度（侧栏徽标 / 汇总 / 提醒） ---------- */
-const taskActiveCount = computed(
-  () =>
-    state.tasks.filter(
-      (t) => t.status === 'queued' || t.status === 'waiting' || t.status === 'running' || t.status === 'committing'
-    ).length
-);
-const taskReviewCount = computed(() => state.tasks.filter((t) => t.status === 'review').length);
-const taskAttentionCount = computed(
-  () =>
-    state.tasks.filter(
-      (t) => t.status === 'needs_human' || t.status === 'interrupted' || t.status === 'failed'
-    ).length
-);
-const taskRunningCount = computed(
-  () =>
-    state.tasks.filter((t) => t.status === 'waiting' || t.status === 'running' || t.status === 'committing').length
-);
-const taskQueuedCount = computed(() => state.tasks.filter((t) => t.status === 'queued').length);
-const taskDoneCount = computed(() => state.tasks.filter((t) => t.status === 'done').length);
+const taskActiveCount = computed(() => state.taskCounts.queued + state.taskCounts.active);
+const taskReviewCount = computed(() => state.taskCounts.review);
+const taskAttentionCount = computed(() => state.taskCounts.attention);
+const taskRunningCount = computed(() => state.taskCounts.active);
+const taskQueuedCount = computed(() => state.taskCounts.queued);
+/* ---------- 侧栏会话：历史按需加载（首屏只拉最近一页，更早的点按钮再拉） ---------- */
+const hasMoreSessions = computed(() => state.sessionCursor < state.sessionTotal);
+const moreSessionCount = computed(() => Math.max(0, state.sessionTotal - state.sessionCursor));
+const taskDoneCount = computed(() => state.taskCounts.done);
 
 function onTaskToastClick(t) {
   dismissToast(t.id);

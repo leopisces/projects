@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { SessionStore } from '../server/sessions.js';
+import { SessionStore, SESSION_PAGE_SIZE, sortSessions } from '../server/sessions.js';
 
 function makeTmpDir(prefix = 'ws-sessions-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -70,4 +70,37 @@ test('SessionStore: 损坏的 sessions.json 不阻塞启动并备份', (t) => {
   assert.deepEqual(store.list(), []);
   const files = fs.readdirSync(dir);
   assert.ok(files.some((f) => f.startsWith('sessions.json.corrupt-')));
+});
+
+
+test('SessionStore：历史会话分页 page()（创建时间倒序，历史按需加载）', (t) => {
+  const dir = makeTmpDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'sessions.json');
+  const store = new SessionStore(file);
+  const ids = [];
+  for (let i = 0; i < 5; i++) {
+    const s = store.create({ name: `会话${i}`, cwd: 'D:\Codes' });
+    store.data.sessions.find((x) => x.id === s.id).createdAt = `2026-01-0${i + 1}T00:00:00.000Z`;
+    ids.push(s.id);
+  }
+  // 规范顺序：创建时间倒序（最新在前）
+  assert.deepEqual(sortSessions(store.list()).map((x) => x.id), [ids[4], ids[3], ids[2], ids[1], ids[0]]);
+
+  const first = store.page({ limit: 2 });
+  assert.equal(SESSION_PAGE_SIZE, 30);
+  assert.deepEqual(first.sessions.map((x) => x.id), [ids[4], ids[3]]);
+  assert.equal(first.total, 5);
+  assert.equal(first.offset, 0);
+
+  const second = store.page({ offset: 2, limit: 2 });
+  assert.deepEqual(second.sessions.map((x) => x.id), [ids[2], ids[1]]);
+  assert.equal(second.total, 5);
+
+  const rest = store.page({ offset: 4, limit: 10 });
+  assert.deepEqual(rest.sessions.map((x) => x.id), [ids[0]]);
+
+  const empty = store.page({ offset: 99, limit: 10 });
+  assert.equal(empty.sessions.length, 0);
+  assert.equal(empty.offset, 5);
 });

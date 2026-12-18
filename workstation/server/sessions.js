@@ -6,6 +6,14 @@ function nowIso() {
   return new Date().toISOString();
 }
 
+/** 侧栏会话列表每页返回的条数（历史会话按需加载，不让系统一上来就拉全部历史） */
+export const SESSION_PAGE_SIZE = 30;
+
+/** 会话列表的规范顺序：创建时间倒序（侧栏按天分组时最新在前；分页按这个顺序切） */
+export function sortSessions(sessions) {
+  return sessions.slice().sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+}
+
 function fallbackName(cwd) {
   return path.basename(cwd) || cwd;
 }
@@ -65,6 +73,22 @@ export class SessionStore {
 
   list() {
     return this.data.sessions.map((s) => ({ ...s }));
+  }
+
+  /**
+   * 按需分页：按创建时间倒序切一页 + 返回总条数。
+   * 侧栏先只渲染最近这一页，点「加载更早的会话」再按 offset 取下一页。
+   */
+  page({ offset = 0, limit = SESSION_PAGE_SIZE } = {}) {
+    const sorted = sortSessions(this.data.sessions);
+    const off = Math.min(sorted.length, Math.max(0, Math.round(Number(offset) || 0)));
+    const lim = Math.min(200, Math.max(1, Math.round(Number(limit) || SESSION_PAGE_SIZE)));
+    return {
+      sessions: sorted.slice(off, off + lim).map((s) => ({ ...s })),
+      offset: off,
+      limit: lim,
+      total: sorted.length,
+    };
   }
 
   get(id) {

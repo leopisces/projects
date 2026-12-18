@@ -880,7 +880,7 @@ test('动态并发配置：task_settings_set 改 maxConcurrent（非法值报错
 
   // 改成 2：广播 tasks 带新上限，TaskQueue 生效值同步，并落盘 task-settings.json
   client.send({ type: 'task_settings_set', maxConcurrent: 2 });
-  const after2 = await client.waitFor((m) => m.type === 'tasks' && m.maxConcurrent === 2, 5000, 'max -> 2');
+  const after2 = await client.waitFor((m) => m.type === 'tasks_meta' && m.maxConcurrent === 2, 5000, 'max -> 2');
   assert.equal(after2.autoRun.enabled, false);
   assert.equal(srv.taskQueue.maxConcurrent, 2);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dataDir, 'task-settings.json'), 'utf8')), {
@@ -918,7 +918,7 @@ test('动态并发配置：task_settings_set 改 maxConcurrent（非法值报错
 
   // 调高到 3 → waiting 的那条不用等空位，立刻补位 running
   client.send({ type: 'task_settings_set', maxConcurrent: 3 });
-  await client.waitFor((m) => m.type === 'tasks' && m.maxConcurrent === 3, 5000, 'max -> 3');
+  await client.waitFor((m) => m.type === 'tasks_meta' && m.maxConcurrent === 3, 5000, 'max -> 3');
   await waitUntil(() => srv.tasks.get(ids[2]).status === 'running', 15000, 'waiting auto start after raising limit');
   assert.equal(srv.tasks.list().filter((x) => x.status === 'running').length, 3);
 
@@ -976,7 +976,7 @@ test('暂存队列自动执行：开启后立即扫描一轮（最多到并发�
   // 开启自动执行（扫描间隔调到 1 秒）：立即扫描一轮 → 按入队顺序出队 2 条（并发上限 2）到 running
   client.send({ type: 'task_settings_set', autoRun: true, autoRunIntervalMs: 1000 });
   const on = await client.waitFor(
-    (m) => m.type === 'tasks' && m.autoRun && m.autoRun.enabled === true,
+    (m) => m.type === 'tasks_meta' && m.autoRun && m.autoRun.enabled === true,
     5000,
     'autoRun enabled broadcast'
   );
@@ -1016,7 +1016,7 @@ test('暂存队列自动执行：开启后立即扫描一轮（最多到并发�
   await waitUntil(() => srv.taskSettings.get().autoRun === false, 5000, 'autoRun off');
   await waitUntil(
     () => {
-      const last = [...client.inbox].reverse().find((m) => m.type === 'tasks');
+      const last = [...client.inbox].reverse().find((m) => m.type === 'tasks_meta');
       return !!(last && last.autoRun && last.autoRun.enabled === false && last.autoRun.nextScanAt === null);
     },
     5000,
@@ -1070,7 +1070,7 @@ test('任务配置落盘与重启恢复：并发上限 / 自动执行开关 / �
   let last = null;
   await waitUntil(
     () => {
-      last = [...client.inbox].reverse().find((x) => x.type === 'tasks' && x.autoRun && x.autoRun.enabled === true);
+      last = [...client.inbox].reverse().find((x) => x.type === 'tasks_meta' && x.autoRun && x.autoRun.enabled === true);
       return !!last;
     },
     5000,
@@ -1098,4 +1098,110 @@ test('任务配置落盘与重启恢复：并发上限 / 自动执行开关 / �
   assert.equal(initial2.autoRun.enabled, true);
   assert.equal(initial2.autoRun.intervalMs, 600000);
   assert.ok(initial2.autoRun.nextScanAt, '重启后自动执行定时器应恢复（有下次扫描时间）');
+});
+
+
+test('历史任务按需分页：首屏只回一页（默认 20 条），tasks_list 带 offset 取下一页；配置/计数走 tasks_meta 广播', async (t) => {
+  const distDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task9-dist-'));
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task9-data-'));
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task9-cwd-'));
+  initGitRepo(cwd);
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task9-home-'));
+  // 25 条历史任务：hist-0 待验收（排最前），其余已完成（按创建时间倒序）
+  const tasks = [];
+  for (let i = 0; i < 25; i++) {
+    const day = String(i + 1).padStart(2, '0');
+    tasks.push({
+      id: `hist-${i}`,
+      text: `历史需求 ${i}`,
+      cwd,
+      status: i === 0 ? 'review' : 'done',
+      createdAt: `2026-01-${day}T00:00:${String(i).padStart(2, '0')}.000Z`,
+    });
+  }
+  fs.writeFileSync(path.join(dataDir, 'tasks.json'), JSON.stringify({ version: 1, tasks }));
+  const srv = await startServer({
+    port: 0,
+    dataDir,
+    distDir,
+    token: 'tok',
+    homeDir,
+    piLaunchCommand: 'echo FAKE_PI',
+    titlePollMs: 600,
+  });
+  t.after(async () => {
+    await srv.close();
+    for (const d of [distDir, dataDir, cwd, homeDir]) safeRm(d);
+  });
+  const client = makeClient(`ws://127.0.0.1:${srv.port}/ws?token=tok`);
+  t.after(() => client.close());
+  await client.waitOpen();
+
+  // 首屏：只下一页（20 条）而不是全部 25 条；带总条数 + 分档计数
+  const initial = await client.waitFor((m) => m.type === 'tasks', 5000, 'initial tasks');
+  assert.equal(initial.tasks.length, 20);
+  assert.equal(initial.offset, 0);
+  assert.equal(initial.total, 25);
+  assert.deepEqual(initial.counts, { all: 25, active: 0, queued: 0, review: 1, attention: 0, done: 24 });
+  // 规范顺序：待验收置顶，其余按创建时间倒序
+  assert.equal(initial.tasks[0].id, 'hist-0');
+  assert.equal(initial.tasks[0].status, 'review');
+  assert.equal(initial.tasks[1].id, 'hist-24');
+  assert.equal(initial.tasks[19].id, 'hist-6');
+
+  // 滚到底 / 点「加载更多」→ 带 offset 取下一页，两页合起来恰好是全部 25 条（不重不漏）
+  client.send({ type: 'tasks_list', offset: 20, limit: 20 });
+  const page2 = await client.waitFor((m) => m.type === 'tasks' && m.offset === 20, 5000, 'tasks page 2');
+  assert.equal(page2.tasks.length, 5);
+  assert.equal(page2.total, 25);
+  assert.deepEqual(page2.tasks.map((x) => x.id), ['hist-5', 'hist-4', 'hist-3', 'hist-2', 'hist-1']);
+  const allIds = [...initial.tasks, ...page2.tasks].map((x) => x.id);
+  assert.equal(new Set(allIds).size, 25);
+
+  // 取到末尾之后再要 → 空页（不报错、不重复）
+  client.send({ type: 'tasks_list', offset: 40, limit: 20 });
+  const past = await client.waitFor((m) => m.type === 'tasks' && m.offset === 25, 5000, 'tasks past end');
+  assert.equal(past.tasks.length, 0);
+  assert.equal(past.total, 25);
+
+  // 新派发一条需求 → 广播 tasks_meta（计数 / 总条数），不再把全部历史任务重新推一遍
+  client.send({ type: 'task_submit', reqId: 9, queue: true, items: [{ text: '新需求', cwd }] });
+  const submitted = await client.waitFor((m) => m.type === 'task_submitted' && m.reqId === 9, 5000, 'submitted');
+  assert.equal(submitted.tasks.length, 1);
+  const meta = await client.waitFor((m) => m.type === 'tasks_meta' && m.total === 26, 5000, 'tasks_meta after submit');
+  assert.equal(meta.counts.all, 26);
+  assert.equal(meta.counts.queued, 1);
+  assert.equal(meta.tasks, undefined);
+  // 没有新的首屏级 tasks 广播（只有连接时的那一条 + 上面 2 次显式分页请求）
+  assert.equal(client.inbox.filter((m) => m.type === 'tasks' && m.offset === 0).length, 1);
+
+  // 切回需求页 / 改配置：tasks_meta 只回计数 + 配置，客户端已加载的分页窗口不受影响
+  client.send({ type: 'tasks_meta' });
+  const meta2 = await client.waitFor(
+    (m) => m.type === 'tasks_meta' && m.counts && m.counts.all === 26 && m.maxConcurrent,
+    5000,
+    'tasks_meta reply'
+  );
+  assert.equal(meta2.tasks, undefined);
+  client.send({ type: 'task_settings_set', maxConcurrent: 4 });
+  const meta3 = await client.waitFor((m) => m.type === 'tasks_meta' && m.maxConcurrent === 4, 5000, 'settings meta');
+  assert.equal(meta3.tasks, undefined);
+
+  // 单条任务变化（task 广播）也带最新分档计数，侧栏徽标 / 筛选条数字不用等全量列表
+  writeEvidence(dataDir, 'hist-0', 'tests.md', 'ok');
+  const eventUrl = `http://127.0.0.1:${srv.port}/api/task-event?token=tok`;
+  await postJson(eventUrl, {
+    taskId: 'hist-0',
+    event: 'report',
+    status: 'review',
+    summary: '重新上报',
+    evidence: ['tests.md'],
+  });
+  const upd = await client.waitFor(
+    (m) => m.type === 'task' && m.task.id === 'hist-0' && m.task.summary === '重新上报',
+    5000,
+    'task update with counts'
+  );
+  assert.equal(upd.counts.all, 26);
+  assert.equal(upd.counts.review, 1);
 });

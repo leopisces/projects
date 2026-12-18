@@ -376,6 +376,21 @@
         <div class="task-empty-title">{{ emptyTitle }}</div>
         <p class="task-empty-sub">{{ emptySub }}</p>
       </div>
+
+      <!-- 历史需求懒加载：首屏只渲染一页，滚到底或点按钮再取下一页（避免一次渲染几百张卡片卡顿） -->
+      <div v-if="hasMore" ref="moreEl" class="task-more">
+        <button
+          type="button"
+          class="btn task-more-btn"
+          :disabled="state.taskFetching || !state.connected"
+          :title="moreTitle"
+          @click="loadMore"
+        >
+          <Icon name="chevron" :size="12" />
+          {{ state.taskFetching ? '加载中…' : `加载更多（已加载 ${visibleTasks.length} / 共 ${filterTotal}）` }}
+        </button>
+        <span class="task-more-hint">历史记录按需加载 · 滚动到底自动加载</span>
+      </div>
     </div>
 
     <TaskEvidencePreview
@@ -401,6 +416,7 @@ import {
   requestNotify,
   setTaskSettings,
   toggleTaskAutoRun,
+  loadMoreTasks,
   showMessage,
 } from './client.js';
 import { splitRequirements, parseRequirementItem } from './task-input.js';
@@ -942,15 +958,22 @@ function statusLabel(status) {
 }
 
 const filters = computed(() => {
-  const all = state.tasks;
+  // 计数走服务端分档计数（state.taskCounts）：历史任务只加载了几页，不能拿 state.tasks 现算
+  const c = state.taskCounts || {};
   return [
-    { key: 'all', label: '全部', count: all.length },
-    { key: 'active', label: '进行中', count: all.filter((t) => ACTIVE.has(t.status)).length },
-    { key: 'queued', label: '排队中', count: all.filter((t) => t.status === 'queued').length },
-    { key: 'review', label: '待验收', count: all.filter((t) => t.status === 'review').length },
-    { key: 'attention', label: '需处理', count: all.filter(isAttention).length },
-    { key: 'done', label: '已完成', count: all.filter((t) => t.status === 'done').length },
+    { key: 'all', label: '全部', count: Number(c.all) || 0 },
+    { key: 'active', label: '进行中', count: Number(c.active) || 0 },
+    { key: 'queued', label: '排队中', count: Number(c.queued) || 0 },
+    { key: 'review', label: '待验收', count: Number(c.review) || 0 },
+    { key: 'attention', label: '需处理', count: Number(c.attention) || 0 },
+    { key: 'done', label: '已完成', count: Number(c.done) || 0 },
   ];
+});
+
+/** 当前筛选下的总条数（含还没加载的历史） */
+const filterTotal = computed(() => {
+  const c = state.taskCounts || {};
+  return Number(c[filter.value]) || 0;
 });
 
 const visibleTasks = computed(() => {
@@ -976,16 +999,63 @@ const visibleTasks = computed(() => {
 });
 
 const emptyTitle = computed(() => {
-  if (!state.tasks.length) return '还没有需求';
+  if (!state.taskTotal) return '还没有需求';
+  if (!visibleTasks.value.length && filterTotal.value > 0) return '这个筛选下的记录还没加载';
   if (filter.value === 'queued') return '暂存队列是空的';
   return '这个筛选下没有需求';
 });
 const emptySub = computed(() => {
-  if (!state.tasks.length)
+  if (!state.taskTotal)
     return '在上方贴入需求并派发：每条需求会自动开一个 pi 会话，完成后提交验收证据等你确认';
+  if (!visibleTasks.value.length && filterTotal.value > 0)
+    return '历史记录按需加载：点下面的「加载更多」（或滚动到底）把更早的记录取回来';
   if (filter.value === 'queued')
     return '用输入框的「入队列」把暂时不执行的需求先暂存在这里，想跑的时候在队列里勾选或者「全部执行」';
   return '换个筛选看看';
+});
+
+/* ---------- 历史需求懒加载（按需分页） ---------- */
+
+const moreEl = ref(null);
+const moreVisible = ref(false);
+let moreObserver = null;
+
+/** 还有未加载的历史记录，且当前筛选下确实还有没显示的 */
+const hasMore = computed(() => {
+  if (state.taskCursor >= state.taskTotal) return false;
+  return visibleTasks.value.length < filterTotal.value;
+});
+
+const moreTitle = computed(() =>
+  hasMore.value
+    ? `再加载 ${Math.min(20, state.taskTotal - state.taskCursor)} 条更早的历史需求（已加载 ${visibleTasks.value.length} / 共 ${filterTotal.value}）`
+    : ''
+);
+
+/** 「全部」筛选下滑到底自动加载；其它筛选手动点按钮（否则可能为了找一个筛选结果把历史全拉回来） */
+const autoLoad = computed(() => filter.value === 'all' && moreVisible.value && hasMore.value && !state.taskFetching);
+
+function loadMore() {
+  if (!hasMore.value) return;
+  loadMoreTasks();
+}
+
+// 切到「已完成」等筛选时，如果一条都没加载但确实有历史 → 先取一页回来
+watch(
+  () => filter.value,
+  () => {
+    if (!visibleTasks.value.length && filterTotal.value > 0 && hasMore.value) loadMoreTasks();
+  }
+);
+
+watch(autoLoad, (on) => {
+  if (on) loadMoreTasks();
+});
+
+watch(moreEl, (el, prev) => {
+  if (!moreObserver) return;
+  if (prev) moreObserver.unobserve(prev);
+  if (el) moreObserver.observe(el);
 });
 
 /* ---------- 展示辅助 ---------- */
@@ -1125,9 +1195,21 @@ onMounted(() => {
   tick = setInterval(() => {
     if (state.tasks.some((t) => t.status === 'running' || t.status === 'committing')) nowTick.value = Date.now();
   }, 10000);
+  // 滚到底自动加载下一页（moreEl 在 v-if 里，出现时由 watch(moreEl) 挂上）
+  if (typeof IntersectionObserver !== 'undefined') {
+    moreObserver = new IntersectionObserver(
+      (entries) => {
+        moreVisible.value = entries.some((e) => e.isIntersecting);
+      },
+      { root: null, rootMargin: '240px 0px' }
+    );
+    if (moreEl.value) moreObserver.observe(moreEl.value);
+  }
 });
 
 onBeforeUnmount(() => {
   if (tick) clearInterval(tick);
+  if (moreObserver) moreObserver.disconnect();
+  moreObserver = null;
 });
 </script>
