@@ -675,6 +675,33 @@ export async function fetchProjectFile(id, relPath) {
   }
 }
 
+/**
+ * 保存项目里的文件（预览里点「编辑」→ 保存）。
+ * baseMtimeMs = 读文件时拿到的 mtime；服务端不一致会回 409（文件被其它程序改过），不覆盖。
+ * 返回 { ok, size, mtimeMs } 或 { error, status?, mtimeMs? }
+ */
+export async function saveProjectFile({ id, path: relPath, content, baseMtimeMs }) {
+  try {
+    const q = new URLSearchParams({ token: state.token });
+    const res = await fetch(`/api/project-file-save?${q.toString()}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, path: relPath, content, baseMtimeMs }),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      return {
+        error: (data && data.error) || `保存失败（${res.status}）`,
+        status: res.status,
+        mtimeMs: data && data.mtimeMs,
+      };
+    }
+    return data || { ok: true };
+  } catch {
+    return { error: '网络错误' };
+  }
+}
+
 export function selectProject(id) {
   state.view = 'projects';
   state.activeProjectId = id;

@@ -604,7 +604,8 @@ export async function startServer(options = {}) {
       return { status: 404, body: { error: '文件不存在' } };
     }
     if (st.isDirectory()) return { status: 400, body: { error: '是目录，无法预览' } };
-    const base = { path: target.rel, size: st.size };
+    // mtimeMs 回给前端，编辑保存时带回来做「文件是否被其它程序改过」的乐观锁比对
+    const base = { path: target.rel, size: st.size, mtimeMs: st.mtimeMs };
     let fd = null;
     try {
       fd = fs.openSync(target.full, 'r');
@@ -633,6 +634,77 @@ export async function startServer(options = {}) {
         } catch {}
       }
     }
+  }
+
+  /**
+   * 保存项目里的一个已有文本文件（预览里点「编辑」→ 保存）。
+   * body: { id, path, content, baseMtimeMs? }
+   * - 只能改项目目录内已存在的普通文件（不允许新建 / 改目录）
+   * - 二进制（头部含 NUL）拒写；超过 FILE_TEXT_LIMIT（1MB）拒写
+   * - baseMtimeMs 是展示时拿到的 mtime：与当前不一致 → 409（文件被其它程序改过，让用户先重新加载）
+   * - 先写同目录临时文件再 rename（原子替换）；rename 失败（Windows 文件被占）回退直接覆盖
+   */
+  async function projectFileSaveAsync(body) {
+    const project = projectManager.list().find((p) => p.id === String((body && body.id) || ''));
+    if (!project) return { status: 404, body: { error: '项目不存在' } };
+    const rootDir = path.resolve(project.dir);
+    const target = insideProject(rootDir, body && body.path);
+    if (!target || !target.rel) return { status: 400, body: { error: '非法路径' } };
+    const content = body && body.content;
+    if (typeof content !== 'string') return { status: 400, body: { error: '缺少内容' } };
+    let st;
+    try {
+      st = fs.statSync(target.full);
+    } catch {
+      return { status: 404, body: { error: '文件不存在（不支持新建文件）' } };
+    }
+    if (st.isDirectory()) return { status: 400, body: { error: '是目录，无法保存' } };
+    // 现状是二进制就拒写（前端本来也不会给二进制开编辑，这里再拦一道）
+    try {
+      const fd = fs.openSync(target.full, 'r');
+      try {
+        const headLen = Math.min(st.size, 4096);
+        const head = Buffer.alloc(headLen);
+        if (headLen > 0) fs.readSync(fd, head, 0, headLen, 0);
+        if (head.indexOf(0) !== -1) return { status: 400, body: { error: '二进制文件不支持编辑' } };
+      } finally {
+        fs.closeSync(fd);
+      }
+    } catch {
+      return { status: 404, body: { error: '读取失败' } };
+    }
+    const buf = Buffer.from(content, 'utf8');
+    if (buf.length > FILE_TEXT_LIMIT) {
+      return { status: 400, body: { error: `内容过大（超过 ${Math.round(FILE_TEXT_LIMIT / 1024)}KB），不支持在预览里保存` } };
+    }
+    if (body && typeof body.baseMtimeMs === 'number' && Number.isFinite(body.baseMtimeMs)) {
+      // 文件被其它程序（编辑器 / 格式化器 / pi）改过：不覆盖，让用户先刷新
+      if (Math.abs(st.mtimeMs - body.baseMtimeMs) > 2) {
+        return { status: 409, body: { error: '文件已被其它程序修改，请先重新加载再编辑', mtimeMs: st.mtimeMs } };
+      }
+    }
+    const tmp = `${target.full}.save-${process.pid}-${Date.now()}.tmp`;
+    try {
+      fs.writeFileSync(tmp, buf);
+      fs.renameSync(tmp, target.full);
+    } catch {
+      try {
+        fs.writeFileSync(target.full, buf);
+      } catch (err) {
+        try {
+          fs.rmSync(tmp, { force: true });
+        } catch {}
+        return { status: 500, body: { error: `保存失败：${(err && err.message) || err}` } };
+      }
+      try {
+        fs.rmSync(tmp, { force: true });
+      } catch {}
+    }
+    let mtimeMs = Date.now();
+    try {
+      mtimeMs = fs.statSync(target.full).mtimeMs;
+    } catch {}
+    return { status: 200, body: { ok: true, path: target.rel, size: buf.length, mtimeMs } };
   }
 
   // 会话（终端/pi）固定用默认 Node 版本（如 24.14.1），不受 fortoo-web 的 Node 14 或全局 nvm use 影响
@@ -1819,6 +1891,22 @@ export async function startServer(options = {}) {
       wanted(url.searchParams.get('id') || '', url.searchParams.get('path') || '')
         .then(({ status, body }) => json(res, status, body))
         .catch((err) => json(res, 500, { error: String((err && err.message) || err) }));
+      return;
+    }
+    if (url.pathname === '/api/project-file-save') {
+      if (url.searchParams.get('token') !== token) {
+        json(res, 401, { error: 'unauthorized' });
+        return;
+      }
+      if (req.method !== 'POST') {
+        res.writeHead(405);
+        res.end();
+        return;
+      }
+      readJsonBody(req, FILE_TEXT_LIMIT * 4)
+        .then((body) => projectFileSaveAsync(body))
+        .then((out) => json(res, out.status, out.body))
+        .catch((err) => json(res, 400, { error: String((err && err.message) || err) }));
       return;
     }
     if (url.pathname === '/api/task-evidence') {

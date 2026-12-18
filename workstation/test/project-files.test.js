@@ -141,3 +141,116 @@ test('HTTP /api/project-tree + /api/project-file：文件树、改动标记、�
   res = await fetch(fileUrl({ id: 'sub', path: 'nope.txt' }));
   assert.equal(res.status, 404);
 });
+
+test('HTTP POST /api/project-file-save：预览里编辑保存（mtime 乐观锁 / 越界 / 二进制 / 过大 / 不存在）', async (t) => {
+  const distDir = mkTmp('ws-dist-');
+  const dataDir = mkTmp('ws-data-');
+  const codesDir = mkTmp('ws-codes-');
+  const repo = path.join(codesDir, 'repo');
+  initRepo(repo);
+  const sub = path.join(repo, 'sub');
+  fs.mkdirSync(path.join(sub, 'dir1'), { recursive: true });
+  fs.writeFileSync(path.join(sub, 'package.json'), JSON.stringify({ name: 'sub', scripts: { dev: 'node .' } }));
+  fs.writeFileSync(path.join(sub, 'a.txt'), 'v1\nline2\n');
+  fs.writeFileSync(path.join(sub, 'crlf.txt'), 'x1\r\nx2\r\n');
+  fs.writeFileSync(path.join(sub, 'bin.dat'), Buffer.from([0, 1, 2, 3, 0]));
+  commitAll(repo);
+  const outside = path.join(codesDir, 'outside.txt');
+  fs.writeFileSync(outside, 'secret\n');
+
+  const srv = await startServer({
+    port: 0,
+    dataDir,
+    distDir,
+    token: 'tok',
+    codesDir: repo,
+    projectRoots: [repo],
+    projectsConfig: { exclude: [], overrides: {}, extra: [] },
+    changesPollMs: 150,
+  });
+  t.after(async () => {
+    await srv.close();
+    for (const d of [distDir, dataDir, codesDir]) {
+      try {
+        fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 });
+      } catch {}
+    }
+  });
+  await new Promise((r) => setTimeout(r, 500));
+
+  const base = `http://127.0.0.1:${srv.port}`;
+  const saveUrl = (token = 'tok') => `${base}/api/project-file-save?${new URLSearchParams({ token })}`;
+  const post = (body, token = 'tok', method = 'POST') =>
+    fetch(saveUrl(token), {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: method === 'POST' ? JSON.stringify(body) : undefined,
+    });
+
+  // 鉴权 / 方法
+  let res = await post({ id: 'sub', path: 'a.txt', content: 'x' }, 'bad');
+  assert.equal(res.status, 401);
+  res = await post({ id: 'sub', path: 'a.txt', content: 'x' }, 'tok', 'GET');
+  assert.equal(res.status, 405);
+
+  // 读一次拿 mtimeMs（预览接口要给客户端回这个值）
+  res = await fetch(`${base}/api/project-file?${new URLSearchParams({ token: 'tok', id: 'sub', path: 'a.txt' })}`);
+  assert.equal(res.status, 200);
+  const before = await res.json();
+  assert.equal(typeof before.mtimeMs, 'number');
+  assert.equal(before.text, 'v1\nline2\n');
+
+  // 正常保存 + 重新读
+  res = await post({ id: 'sub', path: 'a.txt', content: 'v2\nline2\nline3\n', baseMtimeMs: before.mtimeMs });
+  assert.equal(res.status, 200);
+  let body = await res.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.path, 'a.txt');
+  assert.equal(body.size, Buffer.byteLength('v2\nline2\nline3\n', 'utf8'));
+  assert.equal(typeof body.mtimeMs, 'number');
+  assert.equal(fs.readFileSync(path.join(sub, 'a.txt'), 'utf8'), 'v2\nline2\nline3\n');
+  res = await fetch(`${base}/api/project-file?${new URLSearchParams({ token: 'tok', id: 'sub', path: 'a.txt' })}`);
+  body = await res.json();
+  assert.equal(body.text, 'v2\nline2\nline3\n');
+  assert.equal(body.size, body.size);
+
+  // 换行符按原文写回（内容里带 \r\n 就原样落盘，服务端不改写）
+  res = await post({ id: 'sub', path: 'crlf.txt', content: 'y1\r\ny2\r\n' });
+  assert.equal(res.status, 200);
+  assert.equal(fs.readFileSync(path.join(sub, 'crlf.txt'), 'utf8'), 'y1\r\ny2\r\n');
+
+  // mtime 过期（文件被其它程序改过）→ 409，且不覆盖
+  fs.writeFileSync(path.join(sub, 'a.txt'), 'someone-else\n');
+  res = await post({ id: 'sub', path: 'a.txt', content: 'mine\n', baseMtimeMs: before.mtimeMs });
+  assert.equal(res.status, 409);
+  body = await res.json();
+  assert.match(body.error, /已被其它程序修改/);
+  assert.equal(typeof body.mtimeMs, 'number');
+  assert.equal(fs.readFileSync(path.join(sub, 'a.txt'), 'utf8'), 'someone-else\n');
+
+  // 不带 baseMtimeMs 也能存（不做乐观锁）
+  res = await post({ id: 'sub', path: 'a.txt', content: 'forced\n' });
+  assert.equal(res.status, 200);
+
+  // 越界 / 不存在 / 目录 / 二进制 / 超限 / 项目不存在 / 缺内容
+  res = await post({ id: 'sub', path: '../outside.txt', content: 'hack\n' });
+  assert.equal(res.status, 400);
+  assert.equal(fs.readFileSync(outside, 'utf8'), 'secret\n');
+  res = await post({ id: 'sub', path: 'nope.txt', content: 'x' });
+  assert.equal(res.status, 404);
+  assert.equal(fs.existsSync(path.join(sub, 'nope.txt')), false, '不支持新建文件');
+  res = await post({ id: 'sub', path: 'dir1', content: 'x' });
+  assert.equal(res.status, 400);
+  res = await post({ id: 'sub', path: 'bin.dat', content: 'x' });
+  assert.equal(res.status, 400);
+  assert.match((await res.json()).error, /二进制/);
+  res = await post({ id: 'nope', path: 'a.txt', content: 'x' });
+  assert.equal(res.status, 404);
+  res = await post({ id: 'sub', path: 'a.txt' });
+  assert.equal(res.status, 400);
+  res = await post({ id: 'sub', path: 'a.txt', content: 'x'.repeat(1024 * 1024 + 1) });
+  assert.equal(res.status, 400);
+  assert.match((await res.json()).error, /内容过大/);
+  // 超限拒写后磁盘内容没被改
+  assert.equal(fs.readFileSync(path.join(sub, 'a.txt'), 'utf8'), 'forced\n');
+});

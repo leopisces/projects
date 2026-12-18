@@ -1147,6 +1147,145 @@ button:focus:not(:focus-visible) {
   overflow: auto;
   background: #16171b;
   padding: 6px 0;
+  /* body 是 user-select:none；预览里的代码要能按住左键拖选 + Ctrl+C 复制 */
+  user-select: text;
+}
+
+/* 预览正文：鼠标停上去显示文本光标（行号列仍是不可选 .diff-no user-select:none） */
+.diff-line .diff-text {
+  cursor: text;
+}
+
+/* 编辑态：textarea 填满右侧区域（文字保持可见——不用透明叠层，中文 IME 组合输入才看得见） */
+.preview-body.editing {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+
+.edit-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 叠层编辑：下层 pre 放高亮 HTML，上层 textarea 透字（光标仍可见）；两份的字体/行高/内边距必须完全一致 */
+.edit-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: #16171b;
+}
+
+.edit-hl {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  padding: 10px 14px 12px;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  tab-size: 2;
+  white-space: pre;
+  color: #d7d9df;
+  pointer-events: none;
+  z-index: 0;
+  will-change: scroll-position;
+}
+
+.edit-area {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 10px 14px 12px;
+  border: none;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  caret-color: #7fb2ff;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  tab-size: 2;
+  white-space: pre;
+  overflow: auto;
+  z-index: 1;
+  user-select: text;
+}
+
+.edit-area::selection {
+  background: rgba(74, 141, 248, 0.32);
+}
+
+/* 输入法组合输入中（IME）：先藏高亮底层，让 textarea 自己的字可见（否则中文候选字看不见） */
+.edit-stage.composing .edit-hl {
+  visibility: hidden;
+}
+
+.edit-stage.composing .edit-area {
+  background: #16171b;
+  color: #d7d9df;
+  -webkit-text-fill-color: #d7d9df;
+}
+
+.edit-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 12px;
+  border-top: 1px solid var(--line-soft);
+  background: rgba(0, 0, 0, 0.18);
+  font-size: 11px;
+  color: var(--dim);
+}
+
+.edit-count {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* 头部未保存 / 编辑中标记 */
+.edit-flag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  margin-left: 2px;
+  padding: 1px 7px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.edit-flag .edit-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dim);
+  flex: none;
+}
+
+.edit-flag.dirty {
+  border-color: rgba(227, 179, 65, 0.42);
+  background: rgba(227, 179, 65, 0.08);
+  color: #e3c37a;
+}
+
+.edit-flag.dirty .edit-dot {
+  background: var(--warn);
+  animation: dotBlink 1.6s ease-in-out infinite;
 }
 
 /* ---------- 项目改动文件（git status） ---------- */
