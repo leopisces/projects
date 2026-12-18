@@ -12,6 +12,9 @@
   --bg-main: #1e1e1e; /* 必须与 xterm-theme.js 的 background 一致，否则终端边缘有接缝 */
   --bg-sidebar-top: #1b1c20;
   --bg-sidebar-bottom: #141517;
+  --bg-titlebar: #15161a; /* 必须与 electron/main.cjs 的 TITLEBAR_COLOR 一致（原生窗口按钮也染这个色） */
+  --titlebar-h: env(titlebar-area-height, 34px); /* 回退值 34 要跟 electron/main.cjs 的 TITLEBAR_HEIGHT 一致 */
+  --sidebar-w: 272px;
   --bg-panel: #1b1c20;
   --bg-raised: #232428;
   --bg-hover: rgba(255, 255, 255, 0.05);
@@ -82,15 +85,77 @@ button:focus:not(:focus-visible) {
   outline: none;
 }
 
+/* 窗口骨架：上方自定义标题栏（横跨整窗）+ 下面侧栏 / 主区 */
 .app {
-  display: flex;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
   height: 100%;
   overflow: clip;
 }
 
+/* ============ 自定义标题栏（深色，替代系统白底标题栏） ============ */
+.winbar {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: var(--titlebar-h);
+  padding: 0 10px 0 13px;
+  /* 右侧让出原生窗口按钮（最小化 / 最大化 / 关闭），它们由 Window Controls Overlay 画在同一底色上；
+     env(titlebar-area-width) 在普通浏览器里未定义 → 回退 100% → 右边距 0 */
+  padding-right: calc(100% - env(titlebar-area-width, 100%));
+  background: var(--bg-titlebar);
+  border-bottom: 1px solid var(--line);
+  -webkit-app-region: drag; /* 整条可拖窗口；Windows 会自己支持双击最大化 / 贴边吸附 */
+  user-select: none;
+}
+
+.winbar-logo {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(140deg, #5a9bff, #6d5dfc);
+  color: #fff;
+  border-radius: 5px;
+  box-shadow: 0 2px 8px rgba(74, 141, 248, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.26);
+}
+
+.winbar-title {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  color: var(--text-strong);
+  white-space: nowrap;
+}
+
+.winbar-status {
+  font-size: 10.5px;
+}
+
+.winbar-sep {
+  width: 1px;
+  height: 11px;
+  margin: 0 2px;
+  background: var(--line-strong);
+  flex: none;
+}
+
+.winbar-view {
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
 /* ============ 侧栏 ============ */
 .sidebar {
-  width: 272px;
+  grid-column: 1;
+  grid-row: 2;
+  width: var(--sidebar-w);
+  min-height: 0;
   flex: none;
   display: flex;
   flex-direction: column;
@@ -99,39 +164,13 @@ button:focus:not(:focus-visible) {
   box-shadow: 1px 0 12px rgba(0, 0, 0, 0.22);
 }
 
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 16px 14px 12px;
-}
-
-.brand-logo {
-  width: 32px;
-  height: 32px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: linear-gradient(140deg, #5a9bff, #6d5dfc);
-  color: #fff;
-  border-radius: 9px;
-  box-shadow: 0 4px 14px rgba(74, 141, 248, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.28);
-}
-
-.brand-title {
-  font-size: 14.5px;
-  font-weight: 600;
-  color: var(--text-strong);
-  letter-spacing: 0.2px;
-}
-
+/* 连接状态（标题栏里的 ● 已连接）：main.cjs 的 --smoke 靠 .brand-sub.online 判定页面已连上服务 */
 .brand-sub {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   font-size: 11px;
   color: var(--muted);
-  margin-top: 3px;
   transition: color 0.2s;
 }
 
@@ -156,7 +195,7 @@ button:focus:not(:focus-visible) {
 .view-tabs {
   display: flex;
   gap: 2px;
-  margin: 0 10px 9px;
+  margin: 11px 10px 9px;
   padding: 3px;
   background: #101114;
   border: 1px solid var(--line-soft);
@@ -764,8 +803,11 @@ button:focus:not(:focus-visible) {
 
 /* ============ 主区 ============ */
 .main {
+  grid-column: 2;
+  grid-row: 2;
   flex: 1;
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   background: var(--bg-main);

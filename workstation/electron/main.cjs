@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { fileURLToPath } = require('node:url');
-const { app, BrowserWindow, dialog, ipcMain, shell, Notification, clipboard } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, shell, Notification, clipboard, nativeTheme } = require('electron');
 const { spawnServer, killServer } = require('./launch.cjs');
 const { readClipboardFilePaths, readClipboardPaste, saveImageBytes } = require('./clipboard-util.cjs');
 const { mergeSeedConfig } = require('./projects-config-seed.cjs');
@@ -11,6 +11,13 @@ const { mergeSeedConfig } = require('./projects-config-seed.cjs');
 const SMOKE = process.argv.includes('--smoke');
 const smokeOutArg = process.argv.find((a) => a.startsWith('--smoke-out='));
 const SMOKE_OUT = smokeOutArg ? smokeOutArg.slice('--smoke-out='.length) : null;
+
+// 自定义深色标题栏：系统自带的白底标题栏不要了，改由渲染层画（web/src/App.vue 的 .winbar），
+// 最小化 / 最大化 / 关闭 用 Window Controls Overlay 画在同一条深色底上。
+// 高度、底色必须与 web/src/style.css 的 --titlebar-h / --bg-titlebar 一致（test/titlebar.test.js 锁住这两处）
+const TITLEBAR_HEIGHT = 34;
+const TITLEBAR_COLOR = '#15161a';
+const TITLEBAR_SYMBOL_COLOR = '#b9bcc4';
 
 let mainWindow = null;
 let server = null;
@@ -116,6 +123,14 @@ function createWindow(url) {
     title: 'Workstation',
     backgroundColor: '#1e1e1e',
     autoHideMenuBar: true,
+    // 隐藏系统标题栏（否则 Windows 10 浅色主题下是一条白条）：
+    // 页面自己画深色标题栏，窗口按钮走 overlay 并染成同一底色
+    titleBarStyle: 'hidden',
+    titleBarOverlay: {
+      color: TITLEBAR_COLOR,
+      symbolColor: TITLEBAR_SYMBOL_COLOR,
+      height: TITLEBAR_HEIGHT,
+    },
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -125,6 +140,9 @@ function createWindow(url) {
       spellcheck: false,
     },
   });
+
+  // 标题栏自绘后默认菜单栏没有可显示的位置（Alt 会把它压进页面），直接去掉；常用快捷键在下面 before-input-event 里
+  win.removeMenu();
 
   win.once('ready-to-show', () => {
     if (!SMOKE) win.show();
@@ -210,6 +228,9 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(async () => {
+    // 界面是纯深色主题：让原生部分（右键菜单 / 表单控件 / 窗口控件回退样式）也走深色，别冒出白底控件
+    nativeTheme.themeSource = 'dark';
+
     // 终端里的 OSC 8 链接（pi 的文件路径 / URL）：渲染进程经 preload 转过来，这里用系统默认程序打开
     ipcMain.handle('ws:open-link', async (_ev, raw) => {
       try {

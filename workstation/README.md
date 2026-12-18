@@ -37,6 +37,7 @@ npm run serve            # 只起服务（node server/index.js，默认 127.0.0.
 
 ## 功能
 
+- **深色自定义标题栏**：Electron 窗口不再用系统那条白底标题栏（Windows 10 浅色主题下很抢眼）——主进程 `titleBarStyle: 'hidden'` + `titleBarOverlay` 把系统的最小化 / 最大化 / 关闭画成深色（底色 `#15161a`、图标 `#b9bcc4`、高 34px），页面里用 `<header class="winbar">` 自绘同一条深色栏：品牌图标 + `Workstation` + 连接状态（`● 已连接`，仍用 `.brand-sub` 类，`--smoke` 靠 `.brand-sub.online` 判定）+ 当前视图名（需求调度 / 会话 / 项目）。整条 `-webkit-app-region: drag` 可拖窗口（双击最大化 / 贴边吸附由 Windows 自己处理），右边距按 `env(titlebar-area-width)` 让出窗口按钮（普通浏览器回退 0）；侧栏原来的大品牌块已并入标题栏，侧栏从页签开始。底色/高度在 `electron/main.cjs` 的 `TITLEBAR_COLOR` / `TITLEBAR_HEIGHT` 与 `web/src/style.css` 的 `--bg-titlebar` / `--titlebar-h` 两处，`test/titlebar.test.js` 锁住一致性。
 - **需求调度（侧栏「需求」页签）**：自动接需求 → 开子会话改代码 → 自测并交验收证据 → 用户确认 → 子会话才 commit + push。
   - **输入**：主区居中单列（max 880px）；一个输入面板里贴需求，**一次可派发多条**——空行分段（每段可多行）；只有一段且每行都是列表项（`1.` / `-` / `*` / `•` / `①` / `（1）`…）时一行一条；其余多行整段算一条（不会把「标题 + 编号列表」误拆）。行首 `@项目名`（匹配 name / id / rel / 目录名）可覆盖批次目标目录；目标下拉默认 = 工作目录 + 已发现项目。`Ctrl+Enter` 派发，输入框高度自适应；**支持拖入文件 / Ctrl+V 粘贴文件 / Alt+V 粘贴截图**（与会话终端一致：插入完整路径、含空格加双引号；Electron 45+ 剪贴板是异步 W3C 风格 API——Ctrl+V 从 `paste` 事件 `clipboardData.files` 取真实路径，截图图片 File 无磁盘路径则字节经 preload `saveClipboardImage()` 落临时 `workstation-clipboard-*.png`；Alt+V 走 preload `readClipboardPaste()` → 主进程 `clipboard.read()`：`text/uri-list` 解析文件路径 → `image/*` Blob 存临时 PNG → 文本，与 pi 会话 `app.clipboard.pasteImage` 一致；普通文本 Ctrl+V 不拦截走原生粘贴；浏览器下退回 `clipboardData.files`/非图片文件名），拖到需求页时输入区域高亮。
   - **自动执行**：需求有两种进法——**派发**（直接进调度，按并行上限排队）和**入队列**（`入队列` 按钮 / Ctrl+Shift+Enter，只暂存到排队池、不执行，等你在暂存队列里勾选或「全部执行」才进调度）。每条需求由服务端建一个任务（`data/tasks.json`）；**全局并行上限（默认 9 条）只是系统限制**（与「进不进队列」无关：派发时槽位满 → 状态 `等待执行`，空出槽位自动开始）（同一工作目录也并行，2026-12-18 按用户决定放开原「同目录串行」；上限改为**动态配置**：`data/task-settings.json` 的 `maxConcurrent`（1~99），在暂存队列底部「并发上限」输入框改、WS `task_settings_set` 落盘并广播到所有窗口 / 所有文案；旧版 `WORKSTATION_AUTO_TASKS_MAX` 或 `startServer({autoTaskMax})` 只作无配置文件时的初始值，0/非法回退 9）；轮到时自动创建一个会话（名称 `需求：<需求正文摘要>`——会跳过需求开头像 `/operation-management/...` 的路由/路径前缀再取 30 字；`launch:'pi'`，出现在左侧会话列表）并立刻拉起 pi：`pi -a -e <server/pi-ext/workstation-auto-task.js> "@<dataDir>/auto-tasks/<taskId>.md" --use-theme dark`，同时建好验收证据目录 `data/auto-tasks/<taskId>/evidence/`。`-a` 避免项目信任弹窗卡住自动会话；需求提示词写进 md 文件走 pi 的 `@file` 初始消息（不走 cmd 命令行，避开 Windows 引号转义）。提示词明确：跳过方案确认与文档询问、直接实现、跑项目规定的验证命令并补充/更新测试用例、把验收证据（`tests.md` = 实际验证命令+输出+测试说明；前端/界面改动必须截图 png/jpg）存入证据目录；**不要自行 `git commit` / `git push`**。提示词内置**数据库操作规则**：先确认目标库是正式库还是测试库（判不准按正式库）；**正式库**未获用户明确授权只能 SELECT，写操作/DDL/DROP/TRUNCATE 一律禁止并停下报 needs_human（写清 SQL/目标库/影响行数请用户授权）；**测试库**无需授权可操作，但任何改数据/改表前必须先备份且可回滚（落盘可直接执行的回滚 SQL/导出，含全字段原值/表结构，校验行数），没备份或不可回滚就不动。遇需求不明/验证修不好/无法取证/缺环境/可能冲突也停下报 needs_human。
@@ -98,7 +99,7 @@ workstation/
 │   ├── vite.config.js / index.html
 │   └── src/
 │       ├── client.js               # 前端状态 + WS 重连 + 会话/终端/项目调度
-│       ├── App.vue                 # 侧栏（会话/项目页签）+ 顶栏 + 终端/项目日志区
+│       ├── App.vue                 # 标题栏（.winbar）+ 侧栏（会话/项目页签）+ 顶栏 + 终端/项目日志区
 │       ├── TerminalPane.vue        # 单个会话的 xterm 实例
 │       ├── ProjectPane.vue         # 项目只读日志的 xterm 实例
 │       ├── Icon.vue                # 内联 SVG 图标集

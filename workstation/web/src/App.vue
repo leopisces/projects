@@ -1,16 +1,20 @@
 <template>
   <div class="app">
-    <aside class="sidebar">
-      <div class="brand">
-        <div class="brand-logo"><Icon name="terminal" :size="18" /></div>
-        <div class="brand-text">
-          <div class="brand-title">Workstation</div>
-          <div class="brand-sub" :class="{ online: state.connected }">
-            <span class="conn-dot"></span>{{ state.connected ? '已连接' : '连接中…' }}
-          </div>
-        </div>
-      </div>
+    <!-- 自定义深色标题栏：系统标题栏已隐藏（electron/main.cjs titleBarStyle:'hidden'），
+         这条既是标题也是拖窗口的区（双击最大化 / 还原）；最小化 / 最大化 / 关闭由 Window Controls
+         Overlay 画在右侧，底色与这里一致。整条栏是可拖动区（-webkit-app-region: drag），
+         往里面加可点击控件必须单独 no-drag。 -->
+    <header class="winbar">
+      <span class="winbar-logo"><Icon name="terminal" :size="12" /></span>
+      <span class="winbar-title">Workstation</span>
+      <span class="brand-sub winbar-status" :class="{ online: state.connected }">
+        <span class="conn-dot"></span>{{ state.connected ? '已连接' : '连接中…' }}
+      </span>
+      <span class="winbar-sep"></span>
+      <span class="winbar-view">{{ viewLabel }}</span>
+    </header>
 
+    <aside class="sidebar">
       <div class="view-tabs">
         <button class="view-tab" :class="{ active: state.view === 'tasks' }" @click="switchView('tasks')">
           <Icon name="list" :size="13" /><span>需求</span>
@@ -408,6 +412,9 @@ import { parseDayCollapse, migrateLegacyCollapsed, isDayCollapsed, toggleDayColl
 
 const showWorkspace = ref(false);
 const renameTarget = ref(null);
+/** 标题栏里显示当前视图名（需求调度 / 会话 / 项目） */
+const VIEW_LABEL = { tasks: '需求调度', sessions: '会话', projects: '项目' };
+const viewLabel = computed(() => VIEW_LABEL[state.view] || '');
 /** 右侧区域的预览：null = 日志终端；{ kind:'diff'|'file', id, path, dir } */
 const preview = ref(null);
 const FILES_OPEN_KEY = 'workstation.filesOpen';
