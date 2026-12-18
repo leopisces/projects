@@ -19,6 +19,8 @@ export const state = reactive({
   taskMax: 9,
   toasts: [],
   notifyPermission: 'default',
+  /* 点侧标「排队中」时自增，需求页监听后把暂存队列区滚进视野（同时展开） */
+  taskQueueFocusTick: 0,
 });
 
 /** id -> { term, fit, doFit, attached } */
@@ -567,16 +569,28 @@ export function loadTasks() {
   send({ type: 'tasks_list' });
 }
 
-export function submitTasks({ items, autoCommit }) {
+export function submitTasks({ items, autoCommit, queue }) {
   return new Promise((resolve) => {
     const reqId = ++reqSeq;
     pendingTasks.set(reqId, resolve);
-    if (!send({ type: 'task_submit', reqId, items, autoCommit: autoCommit !== false })) {
+    // queue=true = 「入队列」：只暂存不执行；否则按并行上限直接派发
+    if (!send({ type: 'task_submit', reqId, items, autoCommit: autoCommit !== false, queue: queue === true })) {
       pendingTasks.delete(reqId);
       showMessage('提交失败：服务未连接，稍后再试');
       resolve(null);
     }
   });
+}
+
+/** 从暂存队列里执行选中的（ids）或全部（all:true） */
+export function runTasks({ ids, all } = {}) {
+  send({ type: 'task_run', ids: Array.isArray(ids) ? ids : [], all: all === true });
+}
+
+/** 跳到需求页并聚焦暂存队列（侧标「排队中」点击） */
+export function focusTaskQueue() {
+  setView('tasks');
+  state.taskQueueFocusTick += 1;
 }
 
 export function dismissTask(id) {

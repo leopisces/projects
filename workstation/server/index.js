@@ -1543,6 +1543,8 @@ export async function startServer(options = {}) {
       case 'task_submit': {
         const items = Array.isArray(msg.items) ? msg.items.slice(0, 50) : [];
         const autoCommit = msg.autoCommit !== false;
+        // queue=true = 「入队列」：只暂存到排队池，不自动执行（与并行上限无关）；否则直接派发（槽位满时先 waiting）
+        const park = msg.queue === true;
         const prepared = [];
         for (const item of items) {
           const text = typeof item?.text === 'string' ? item.text.trim().slice(0, 8000) : '';
@@ -1565,9 +1567,35 @@ export async function startServer(options = {}) {
           return;
         }
         const created = prepared.map(({ text, cwd }) =>
-          taskStore.create({ text, cwd, project: projectLabelForCwd(cwd), autoCommit })
+          taskStore.create({
+            text,
+            cwd,
+            project: projectLabelForCwd(cwd),
+            autoCommit,
+            status: park ? 'queued' : 'waiting',
+          })
         );
         send(ws, { type: 'task_submitted', reqId: msg.reqId, tasks: created });
+        broadcastTasks();
+        if (!park) schedulePump();
+        return;
+      }
+
+      case 'task_run': {
+        // 从暂存池选中的（ids）或全部（all:true）执行：queued → waiting，再由 pump 按并行上限启动
+        const ids = Array.isArray(msg.ids) ? msg.ids.filter((x) => typeof x === 'string') : [];
+        const all = msg.all === true;
+        const runnable = taskStore
+          .list()
+          .filter((t) => t.status === 'queued' && (all || ids.includes(t.id)));
+        if (!runnable.length) {
+          send(ws, { type: 'error', message: all ? '暂存队列里没有可执行的需求' : '请先选中要执行的排队需求' });
+          return;
+        }
+        for (const t of runnable) {
+          const updated = taskStore.update(t.id, { status: 'waiting' });
+          if (updated) broadcastTask(updated);
+        }
         broadcastTasks();
         schedulePump();
         return;
@@ -1583,8 +1611,9 @@ export async function startServer(options = {}) {
       case 'task_dismiss': {
         const task = taskStore.get(typeof msg.id === 'string' ? msg.id : '');
         if (!task) return;
-        if (task.status === 'running' || task.status === 'queued' || task.status === 'committing') {
-          send(ws, { type: 'error', message: '任务还在执行/排队/提交中，请到会话里停止或删除对应会话' });
+        // queued（暂存池）没有运行中的会话，可以直接移除（编辑回输入框也是「移除 + 回填」）
+        if (task.status === 'running' || task.status === 'waiting' || task.status === 'committing') {
+          send(ws, { type: 'error', message: '任务还在执行/等待槽位/提交中，请到会话里停止或删除对应会话' });
           return;
         }
         taskStore.remove(task.id);

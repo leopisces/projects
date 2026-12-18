@@ -123,7 +123,7 @@
       </div>
 
       <div v-else class="session-list task-side">
-        <div class="task-side-title">队列</div>
+        <div class="task-side-title">概览</div>
         <div class="task-side-row">
           <span class="task-side-dot run"></span><span>进行中</span><b>{{ taskRunningCount }}</b>
         </div>
@@ -133,13 +133,19 @@
         <div class="task-side-row">
           <span class="task-side-dot warn"></span><span>需处理</span><b>{{ taskAttentionCount }}</b>
         </div>
-        <div class="task-side-row">
+        <button
+          type="button"
+          class="task-side-row task-side-btn"
+          title="打开暂存队列：勾选要执行的 / 全部执行"
+          @click="focusTaskQueue"
+        >
           <span class="task-side-dot idle"></span><span>排队中</span><b>{{ taskQueuedCount }}</b>
-        </div>
+          <Icon name="inbox" :size="12" class="task-side-go" />
+        </button>
         <div class="task-side-row">
           <span class="task-side-dot done"></span><span>已完成</span><b>{{ taskDoneCount }}</b>
         </div>
-        <div class="task-side-hint">最多 {{ state.taskMax }} 条并行</div>
+        <div class="task-side-hint">并行上限 {{ state.taskMax }} 条 · 与入队列无关</div>
       </div>
 
       <div class="sidebar-foot">本地 · 仅监听 127.0.0.1</div>
@@ -396,6 +402,7 @@ import {
   dismissToast,
   openTaskSession,
   setProjectProfile,
+  focusTaskQueue,
 } from './client.js';
 import { formatDroppedPaths } from './drop.js';
 import { parseDayCollapse, migrateLegacyCollapsed, isDayCollapsed, toggleDayCollapsed } from './session-collapse.js';
@@ -457,6 +464,7 @@ watch(
 
 const TASK_STATUS_LABEL = {
   queued: '排队中',
+  waiting: '等待执行',
   running: '进行中',
   committing: '提交中',
   review: '待验收',
@@ -479,7 +487,10 @@ const runningCount = computed(() => state.projects.filter((p) => p.state === 'ru
 
 /* ---------- 需求调度（侧栏徽标 / 汇总 / 提醒） ---------- */
 const taskActiveCount = computed(
-  () => state.tasks.filter((t) => t.status === 'queued' || t.status === 'running' || t.status === 'committing').length
+  () =>
+    state.tasks.filter(
+      (t) => t.status === 'queued' || t.status === 'waiting' || t.status === 'running' || t.status === 'committing'
+    ).length
 );
 const taskReviewCount = computed(() => state.tasks.filter((t) => t.status === 'review').length);
 const taskAttentionCount = computed(
@@ -489,7 +500,8 @@ const taskAttentionCount = computed(
     ).length
 );
 const taskRunningCount = computed(
-  () => state.tasks.filter((t) => t.status === 'running' || t.status === 'committing').length
+  () =>
+    state.tasks.filter((t) => t.status === 'waiting' || t.status === 'running' || t.status === 'committing').length
 );
 const taskQueuedCount = computed(() => state.tasks.filter((t) => t.status === 'queued').length);
 const taskDoneCount = computed(() => state.tasks.filter((t) => t.status === 'done').length);

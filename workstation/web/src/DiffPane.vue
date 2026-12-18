@@ -19,10 +19,10 @@
       <div v-else-if="!lines.length" class="diff-state">
         {{ data.note || '没有可显示的文本差异（可能是空文件、仅权限或换行符变化）' }}
       </div>
-      <div v-else class="diff-lines">
+      <div v-else class="diff-lines hl-code">
         <div v-for="(l, i) in lines" :key="i" class="diff-line" :class="l.cls">
           <span class="diff-no">{{ l.oldNo }}{{ l.newNo }}</span>
-          <span class="diff-text">{{ l.text }}</span>
+          <span class="diff-text" v-html="l.html"></span>
         </div>
       </div>
       <div v-if="data.truncated" class="diff-trunc">差异过大，只显示前 512KB</div>
@@ -33,6 +33,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { fetchProjectDiff, showMessage } from './client.js';
+import { languageOf, highlightLine, escapeHtml } from './syntax.js';
 
 const props = defineProps({
   projectId: { type: String, required: true },
@@ -108,7 +109,18 @@ function parseDiff(diffText) {
   return out;
 }
 
-const lines = computed(() => parseDiff(data.value && data.value.diff));
+/** 一行 diff 文本 → HTML：meta/hunk 原样转义；正文行把开头的 +/-/空格单独上色，其余做语法高亮 */
+function lineToHtml(l, lang) {
+  if (l.cls === 'meta' || l.cls === 'hunk') return escapeHtml(l.text);
+  const sign = l.text.slice(0, 1);
+  const rest = l.text.slice(1);
+  return `<span class="diff-sign">${escapeHtml(sign)}</span>${highlightLine(rest, lang)}`;
+}
+
+const lines = computed(() => {
+  const lang = languageOf(props.relPath);
+  return parseDiff(data.value && data.value.diff).map((l) => ({ ...l, html: lineToHtml(l, lang) }));
+});
 
 function copyPath() {
   navigator.clipboard

@@ -11,7 +11,10 @@
       <header class="tasks-head">
         <div>
           <h1 class="tasks-title">需求调度</h1>
-          <p class="tasks-sub">贴一条或多条需求，每条自动开一个 pi 会话去实现、自测并交验收证据；你确认后它才提交推送。</p>
+          <p class="tasks-sub">
+            贴一条或多条需求：「派发需求」立刻开 pi 会话去实现（最多并行 {{ state.taskMax }} 条，满了先「等待执行」）；
+            「入队列」只暂存到下面队列，想跑时再勾选执行。完成后交验收证据，你确认后它才提交推送。
+          </p>
         </div>
       </header>
 
@@ -39,11 +42,116 @@
             <span class="composer-tip">完成后先验收 · 确认后才提交推送</span>
           </div>
           <div class="composer-actions">
-            <span class="composer-hint">Ctrl + Enter</span>
-            <button class="btn primary composer-send" :disabled="!canSubmit" @click="submit">
+            <span class="composer-hint" title="Ctrl + Enter 派发；Ctrl + Shift + Enter 入队列">Ctrl + Enter 派发</span>
+            <button
+              class="btn composer-queue"
+              :disabled="!canSubmit"
+              title="入队列：先暂存到排队池，不执行；想跑的时候在下面的暂存队列里选它执行"
+              @click="submit({ park: true })"
+            >
+              <Icon name="inbox" :size="13" />{{ queueLabel }}
+            </button>
+            <button class="btn primary composer-send" :disabled="!canSubmit" @click="submit()">
               <Icon name="send" :size="13" />{{ submitLabel }}
             </button>
           </div>
+        </div>
+      </section>
+
+      <section ref="dockEl" class="queue-dock" :class="{ open: queueOpen, flash: dockFlash }">
+        <header class="queue-dock-head">
+          <button
+            type="button"
+            class="queue-dock-title"
+            :title="queueOpen ? '收起暂存队列' : '展开暂存队列'"
+            @click="toggleQueueOpen"
+          >
+            <Icon name="chevron" :size="12" class="queue-chevron" :class="{ collapsed: !queueOpen }" />
+            <Icon name="inbox" :size="13" />
+            <span>暂存队列</span>
+            <span class="queue-count">{{ queuedTasks.length }}</span>
+          </button>
+          <span v-if="queueOpen && queuedTasks.length" class="queue-dock-tip">暂存不执行 · 选中的才会跑</span>
+          <div v-if="queuedTasks.length" class="queue-dock-tools">
+            <button
+              type="button"
+              class="q-check-all"
+              :class="{ on: allSelected, partial: someSelected && !allSelected }"
+              title="全选 / 取消全选"
+              @click="toggleSelectAll"
+            >
+              <span class="opt-box">
+                <Icon v-if="allSelected" name="check" :size="10" /><i v-else-if="someSelected" class="q-dash"></i>
+              </span>
+              全选
+            </button>
+            <button
+              type="button"
+              class="btn queue-run"
+              :disabled="!selectedIds.length || !state.connected"
+              title="把选中的需求放进执行调度（受并行上限限制）"
+              @click="runSelected"
+            >
+              <Icon name="play" :size="11" />执行所选{{ selectedIds.length ? ` ${selectedIds.length}` : '' }}
+            </button>
+            <button
+              type="button"
+              class="btn queue-run-all"
+              :disabled="!state.connected"
+              title="把暂存队列里的全部需求放进执行调度（受并行上限限制）"
+              @click="runAll"
+            >
+              <Icon name="play" :size="11" />全部执行
+            </button>
+          </div>
+        </header>
+        <div v-if="queueOpen" class="queue-dock-body">
+          <p v-if="!queuedTasks.length" class="queue-empty">
+            <Icon name="inbox" :size="12" />队列空 · 用上面「入队列」把暂时不执行的需求暂存在这里，想跑的时候再点「执行」
+          </p>
+          <template v-else>
+            <article
+              v-for="t in queuedTasks"
+              :key="t.id"
+              class="queue-item"
+              :class="{ picked: selectedIds.includes(t.id) }"
+            >
+              <button
+                type="button"
+                class="queue-check"
+                :class="{ on: selectedIds.includes(t.id) }"
+                :title="selectedIds.includes(t.id) ? '取消选择' : '选择这条需求'"
+                @click="toggleSelect(t.id)"
+              >
+                <Icon v-if="selectedIds.includes(t.id)" name="check" :size="10" />
+              </button>
+              <div class="queue-item-main">
+                <p
+                  class="queue-text"
+                  :class="{ expanded: isQueueExpanded(t.id) }"
+                  :title="isQueueExpanded(t.id) ? '点击收起' : '点击展开全文'"
+                  @click="toggleQueueExpand(t.id)"
+                >
+                  {{ t.text }}
+                </p>
+                <div class="queue-meta">
+                  <span class="queue-target" :title="t.cwd"><Icon name="folder" :size="10" />{{ projectLabel(t) }}</span>
+                  <span class="queue-time" :title="fullTime(t.createdAt)">{{ fmtClock(t.createdAt) }}</span>
+                </div>
+              </div>
+              <div class="queue-item-actions">
+                <button type="button" class="q-act" title="执行这条需求" @click="runOne(t.id)">
+                  <Icon name="play" :size="11" />
+                </button>
+                <button type="button" class="q-act" title="取回输入框编辑（从队列移除）" @click="editQueued(t)">
+                  <Icon name="edit" :size="11" />
+                </button>
+                <button type="button" class="q-act danger" title="从队列移除" @click="dismissTask(t.id)">
+                  <Icon name="close" :size="11" />
+                </button>
+              </div>
+            </article>
+          </template>
         </div>
       </section>
 
@@ -86,9 +194,9 @@
             <span class="task-target" :title="t.cwd">{{ projectLabel(t) }}</span>
             <span class="task-time" :title="fullTime(t.createdAt)">{{ fmtClock(t.createdAt) }}</span>
             <button
-              v-if="t.status !== 'running' && t.status !== 'queued' && t.status !== 'committing'"
+              v-if="t.status !== 'running' && t.status !== 'waiting' && t.status !== 'committing'"
               class="icon-btn task-del"
-              title="移除记录（不影响会话）"
+              :title="t.status === 'queued' ? '从暂存队列移除' : '移除记录（不影响会话）'"
               @click="dismissTask(t.id)"
             >
               <Icon name="close" :size="11" />
@@ -157,25 +265,43 @@
             <Icon name="check" :size="11" />本次未修改项目文件，无需提交推送
           </div>
 
-          <div v-if="t.sessionId || t.status === 'queued' || t.status === 'review' || durationLabel(t)" class="task-foot">
-            <button
-              v-if="t.status === 'review' && (needsCommit(t) ? t.sessionId && sessionExists(t.sessionId) : true)"
-              class="btn primary task-open"
-              :disabled="!state.connected"
-              :title="needsCommit(t) ? '确认验收通过；子会话会收到确认消息并执行 git commit + push' : '确认验收通过（本次没有修改项目文件，无需提交推送）'"
-              @click="confirmTask(t.id)"
-            >
-              <Icon name="check" :size="12" />{{ needsCommit(t) ? '确认并提交推送' : '确认验收' }}
-            </button>
-            <button
-              v-if="t.sessionId && sessionExists(t.sessionId)"
-              class="btn task-open"
-              @click="openTaskSession(t)"
-            >
-              <Icon name="terminal" :size="12" />打开会话
-            </button>
-            <span v-else-if="t.sessionId" class="task-note">会话已删除</span>
-            <span v-else-if="t.status === 'queued'" class="task-note">排队中，前面任务结束后自动开始</span>
+          <div v-if="t.sessionId || t.status === 'queued' || t.status === 'waiting' || t.status === 'review' || durationLabel(t)" class="task-foot">
+            <template v-if="t.status === 'queued'">
+              <button
+                class="btn task-open is-run"
+                :disabled="!state.connected"
+                title="开始执行这条暂存的需求"
+                @click="runOne(t.id)"
+              >
+                <Icon name="play" :size="11" />执行
+              </button>
+              <button class="btn task-open" title="取回输入框编辑（从队列移除）" @click="editQueued(t)">
+                <Icon name="edit" :size="11" />编辑
+              </button>
+              <span class="task-note">已在暂存队列 · 点「执行」才会开始</span>
+            </template>
+            <template v-else>
+              <button
+                v-if="t.status === 'review' && (needsCommit(t) ? t.sessionId && sessionExists(t.sessionId) : true)"
+                class="btn primary task-open"
+                :disabled="!state.connected"
+                :title="needsCommit(t) ? '确认验收通过；子会话会收到确认消息并执行 git commit + push' : '确认验收通过（本次没有修改项目文件，无需提交推送）'"
+                @click="confirmTask(t.id)"
+              >
+                <Icon name="check" :size="12" />{{ needsCommit(t) ? '确认并提交推送' : '确认验收' }}
+              </button>
+              <button
+                v-if="t.sessionId && sessionExists(t.sessionId)"
+                class="btn task-open"
+                @click="openTaskSession(t)"
+              >
+                <Icon name="terminal" :size="12" />打开会话
+              </button>
+              <span v-else-if="t.sessionId" class="task-note">会话已删除</span>
+              <span v-else-if="t.status === 'waiting'" class="task-note">
+                等待空位：已达并行上限（最多 {{ state.taskMax }} 条），空出后自动开始
+              </span>
+            </template>
             <span class="task-dur">{{ durationLabel(t) }}</span>
           </div>
         </article>
@@ -199,6 +325,7 @@ import {
   openTaskSession,
   dismissTask,
   confirmTask,
+  runTasks,
   evidenceUrl,
   requestNotify,
 } from './client.js';
@@ -212,6 +339,13 @@ const filter = ref('all');
 const expanded = ref(new Set());
 const nowTick = ref(Date.now());
 const submitting = ref(false);
+
+/* 暂存队列（排队中）：暂存池 + 勾选/批量执行 */
+const dockEl = ref(null);
+const dockFlash = ref(false);
+const queueOpen = ref(localStorage.getItem('workstation.queueOpen') !== '0');
+const selectedIds = ref([]);
+const queueExpanded = ref(new Set());
 
 const TARGET_KEY = 'workstation.taskTarget';
 const targetCwd = ref(localStorage.getItem(TARGET_KEY) || '');
@@ -282,6 +416,12 @@ const submitLabel = computed(() => {
   return n > 1 ? `派发 ${n} 条需求` : '派发需求';
 });
 
+const queueLabel = computed(() => {
+  if (submitting.value) return '入队列…';
+  const n = parsed.value.length;
+  return n > 1 ? `入队列 ${n} 条` : '入队列';
+});
+
 function autoGrow() {
   const el = inputEl.value;
   if (!el) return;
@@ -292,7 +432,8 @@ function autoGrow() {
 function onKeydown(ev) {
   if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') {
     ev.preventDefault();
-    submit();
+    // Ctrl + Shift + Enter = 入队列（只暂存不执行）
+    submit({ park: ev.shiftKey });
     return;
   }
   // Alt+V：与 pi 会话一致，从剪贴板粘贴文件 / 图片（截图存临时 PNG 后插入真实路径）/ 文本
@@ -454,30 +595,149 @@ async function pasteFromClipboard() {
   } catch {}
 }
 
-async function submit() {
+async function submit({ park = false } = {}) {
   if (!canSubmit.value) return;
-  // 利用「点击派发」这个用户手势顺手申请桌面通知权限（AI 需要人工接入时才能提醒到）
+  // 利用「派发」这个用户手势顺手申请桌面通知权限（AI 需要人工接入时才能提醒到）
   if (needNotifyPerm.value) requestNotify();
   const items = parsed.value.map((p) => ({ text: p.text, cwd: p.cwd }));
   submitting.value = true;
   try {
-    const created = await submitTasks({ items });
+    const created = await submitTasks({ items, queue: park });
     if (!created) return;
     draft.value = '';
     expanded.value = new Set();
-    filter.value = 'all';
+    if (park) {
+      // 入队列：闪一下暂存队列面板（看得见需求进去了）
+      flashDock({ scroll: true });
+    } else {
+      filter.value = 'all';
+    }
     nextTick(autoGrow);
   } finally {
     submitting.value = false;
   }
 }
 
+/* ---------- 暂存队列（排队中 = 暂存需求的池子） ---------- */
+
+/** 暂存池里的任务：按入队先后（先入先出） */
+const queuedTasks = computed(() =>
+  state.tasks
+    .filter((t) => t.status === 'queued')
+    .slice()
+    .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')))
+);
+
+const allSelected = computed(
+  () => queuedTasks.value.length > 0 && selectedIds.value.length === queuedTasks.value.length
+);
+const someSelected = computed(() => selectedIds.value.length > 0 && !allSelected.value);
+
+// 队列变化时把已不存在的选中项剔掉
+watch(
+  () => queuedTasks.value.map((t) => t.id).join(','),
+  () => {
+    const ids = new Set(queuedTasks.value.map((t) => t.id));
+    if (selectedIds.value.some((id) => !ids.has(id))) {
+      selectedIds.value = selectedIds.value.filter((id) => ids.has(id));
+    }
+  }
+);
+
+function toggleQueueOpen() {
+  queueOpen.value = !queueOpen.value;
+  try {
+    localStorage.setItem('workstation.queueOpen', queueOpen.value ? '1' : '0');
+  } catch {}
+}
+
+function toggleSelect(id) {
+  const list = selectedIds.value;
+  selectedIds.value = list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
+}
+
+function toggleSelectAll() {
+  selectedIds.value = allSelected.value ? [] : queuedTasks.value.map((t) => t.id);
+}
+
+function isQueueExpanded(id) {
+  return queueExpanded.value.has(id);
+}
+
+function toggleQueueExpand(id) {
+  const next = new Set(queueExpanded.value);
+  if (next.has(id)) next.delete(id);
+  else next.add(id);
+  queueExpanded.value = next;
+}
+
+function runSelected() {
+  if (!selectedIds.value.length) return;
+  const ids = [...selectedIds.value];
+  runTasks({ ids });
+  selectedIds.value = [];
+}
+
+function runAll() {
+  runTasks({ all: true });
+  selectedIds.value = [];
+}
+
+function runOne(id) {
+  runTasks({ ids: [id] });
+  selectedIds.value = selectedIds.value.filter((x) => x !== id);
+}
+
+/** 取回需求调度输入框编辑：回填正文 + 目标目录，同时从暂存队列移除 */
+function editQueued(t) {
+  if (!t) return;
+  draft.value = t.text;
+  if (t.cwd) targetCwd.value = t.cwd;
+  dismissTask(t.id);
+  nextTick(() => {
+    autoGrow();
+    try {
+      inputEl.value && inputEl.value.focus();
+    } catch {}
+  });
+}
+
+/** 展开暂存队列面板 + 滚进视野 + 闪一下边框 */
+async function flashDock({ scroll = false } = {}) {
+  if (!queueOpen.value) {
+    queueOpen.value = true;
+    try {
+      localStorage.setItem('workstation.queueOpen', '1');
+    } catch {}
+  }
+  await nextTick();
+  if (scroll) {
+    try {
+      dockEl.value && dockEl.value.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    } catch {}
+  }
+  dockFlash.value = true;
+  setTimeout(() => {
+    dockFlash.value = false;
+  }, 1500);
+}
+
+// 点侧标「排队中」：展开暂存队列、滚进视野并闪一下提醒
+watch(
+  () => state.taskQueueFocusTick,
+  () => {
+    flashDock({ scroll: true });
+  }
+);
+
 /* ---------- 状态与筛选 ---------- */
 
 const ATTENTION = new Set(['needs_human', 'interrupted', 'failed']);
-const ACTIVE = new Set(['queued', 'running', 'committing']);
+// waiting = 已派发等并行槽位（自动开始）；queued = 暂存池（用户点执行才跑）
+const ACTIVE = new Set(['waiting', 'running', 'committing']);
 const STATUS_LABEL = {
   queued: '排队中',
+  waiting: '等待执行',
   running: '进行中',
   committing: '提交中',
   review: '待验收',
@@ -493,8 +753,9 @@ const STATUS_ORDER = {
   interrupted: 1,
   committing: 2,
   running: 2,
-  queued: 3,
-  done: 4,
+  waiting: 3,
+  queued: 4,
+  done: 5,
 };
 
 function isAttention(t) {
@@ -510,6 +771,7 @@ const filters = computed(() => {
   return [
     { key: 'all', label: '全部', count: all.length },
     { key: 'active', label: '进行中', count: all.filter((t) => ACTIVE.has(t.status)).length },
+    { key: 'queued', label: '排队中', count: all.filter((t) => t.status === 'queued').length },
     { key: 'review', label: '待验收', count: all.filter((t) => t.status === 'review').length },
     { key: 'attention', label: '需处理', count: all.filter(isAttention).length },
     { key: 'done', label: '已完成', count: all.filter((t) => t.status === 'done').length },
@@ -519,6 +781,7 @@ const filters = computed(() => {
 const visibleTasks = computed(() => {
   const list = state.tasks.filter((t) => {
     if (filter.value === 'active') return ACTIVE.has(t.status);
+    if (filter.value === 'queued') return t.status === 'queued';
     if (filter.value === 'review') return t.status === 'review';
     if (filter.value === 'attention') return isAttention(t);
     if (filter.value === 'done') return t.status === 'done';
@@ -537,12 +800,18 @@ const visibleTasks = computed(() => {
   });
 });
 
-const emptyTitle = computed(() => (state.tasks.length ? '这个筛选下没有需求' : '还没有需求'));
-const emptySub = computed(() =>
-  state.tasks.length
-    ? '换个筛选看看'
-    : '在上方贴入需求并派发：每条需求会自动开一个 pi 会话，完成后提交验收证据等你确认'
-);
+const emptyTitle = computed(() => {
+  if (!state.tasks.length) return '还没有需求';
+  if (filter.value === 'queued') return '暂存队列是空的';
+  return '这个筛选下没有需求';
+});
+const emptySub = computed(() => {
+  if (!state.tasks.length)
+    return '在上方贴入需求并派发：每条需求会自动开一个 pi 会话，完成后提交验收证据等你确认';
+  if (filter.value === 'queued')
+    return '用输入框的「入队列」把暂时不执行的需求先暂存在这里，想跑的时候在队列里勾选或者「全部执行」';
+  return '换个筛选看看';
+});
 
 /* ---------- 展示辅助 ---------- */
 

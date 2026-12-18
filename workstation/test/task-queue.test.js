@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { TaskQueue } from '../server/task-queue.js';
 
 function queued(id, cwd) {
-  return { id, cwd, status: 'queued' };
+  // waiting = 已派发、等并行槽位（会被 pick 自动挑走）；queued = 暂存池，不参与自动调度
+  return { id, cwd, status: 'waiting' };
 }
 
 test('TaskQueue：并发上限 + 同目录也可并行（大小写/尾斜杠相同不再被跳过）', () => {
@@ -79,4 +80,23 @@ test('TaskQueue：默认最多 9 条并行；0 / 非法值回退 9；正数才�
   const next = q.pick(tasks);
   assert.deepEqual(next.map((t) => t.id), ['t8']);
   assert.equal(q.activeCount, 9);
+});
+
+test('TaskQueue：只挑 waiting（等槽位），queued（入队列暂存池）永远不自动执行', () => {
+  const q = new TaskQueue({ maxConcurrent: 9 });
+  const tasks = [
+    { id: 'pool1', cwd: 'C:\\p1', status: 'queued' },
+    { id: 'pool2', cwd: 'C:\\p2', status: 'queued' },
+    { id: 'w1', cwd: 'C:\\p3', status: 'waiting' },
+  ];
+  // 槽位充足（2/9）：也只能挑出 waiting 的 w1，暂存池里的两条不动
+  const picked = q.pick(tasks);
+  assert.deepEqual(picked.map((t) => t.id), ['w1']);
+  assert.equal(q.activeCount, 1);
+  picked[0].status = 'running';
+  // 反复 pick 也不会把 queued 拉去执行
+  assert.deepEqual(q.pick(tasks), []);
+  q.release('w1');
+  assert.deepEqual(q.pick(tasks), []);
+  assert.equal(tasks.find((t) => t.id === 'pool1').status, 'queued');
 });

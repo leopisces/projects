@@ -14,10 +14,10 @@
       <div v-else-if="error" class="diff-state err">{{ error }}</div>
       <div v-else-if="data.binary" class="diff-state">二进制文件，不支持文本预览（可点右上「打开文件」）</div>
       <div v-else-if="!lines.length" class="diff-state">空文件</div>
-      <div v-else class="diff-lines">
+      <div v-else class="diff-lines hl-code">
         <div v-for="(l, i) in lines" :key="i" class="diff-line">
           <span class="diff-no">{{ l.no }}</span>
-          <span class="diff-text">{{ l.text }}</span>
+          <span class="diff-text" v-html="l.html"></span>
         </div>
       </div>
       <div v-if="data.truncated" class="diff-trunc">文件过大，只显示前 1MB</div>
@@ -29,6 +29,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import Icon from './Icon.vue';
 import { fetchProjectFile, showMessage } from './client.js';
+import { languageOf, highlightLines, escapeHtml } from './syntax.js';
 
 const props = defineProps({
   projectId: { type: String, required: true },
@@ -56,12 +57,16 @@ const sizeText = computed(() => {
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
 });
 
+const rawText = computed(() => String((data.value && data.value.text) || '').replace(/\r\n?/g, '\n'));
+
 const lines = computed(() => {
-  const raw = (data.value && data.value.text) || '';
+  const raw = rawText.value;
   if (!raw) return [];
   const arr = raw.split('\n');
   if (arr.length && arr[arr.length - 1] === '') arr.pop();
-  return arr.map((text, i) => ({ no: String(i + 1).padStart(4), text: text.replace(/\r$/, '') }));
+  // 语法着色（按扩展名猜语言；猜不到就只有 HTML 转义）
+  const html = highlightLines(raw, languageOf(props.relPath));
+  return arr.map((text, i) => ({ no: String(i + 1).padStart(4), text, html: html[i] ?? escapeHtml(text) }));
 });
 
 function copyPath() {

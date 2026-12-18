@@ -172,7 +172,7 @@ test('WS 派发需求：证据 → 待验收 → 确认提交 → done；未确�
   const submitted = await client.waitFor((m) => m.type === 'task_submitted' && m.reqId === 1, 5000, 'task_submitted');
   assert.equal(submitted.tasks.length, 2);
   const [t1, t2] = submitted.tasks;
-  assert.equal(t1.status, 'queued');
+  assert.equal(t1.status, 'waiting');
 
   // 第一条自动开始 → 广播 created（新会话）+ task running
   const running1 = await client.waitFor(
@@ -212,7 +212,7 @@ test('WS 派发需求：证据 → 待验收 → 确认提交 → done；未确�
 
   // 并发上限 1：第二条仍在排队
   await new Promise((r) => setTimeout(r, 400));
-  assert.equal(srv.tasks.get(t2.id).status, 'queued');
+  assert.equal(srv.tasks.get(t2.id).status, 'waiting');
   assert.equal(srv.tasks.get(t2.id).sessionId, null);
 
   // 模拟子会话改了项目文件（工作区变脏）→ 待验收时必须走「确认并提交推送」
@@ -423,7 +423,7 @@ test('WS 派发需求：证据 → 待验收 → 确认提交 → done；未确�
   assert.ok(saved.tasks.some((x) => x.id === t3.id && x.status === 'interrupted'));
 });
 
-test('服务启动恢复：running → interrupted、queued 自动续派；review/ui_prompt/agent_start 状态切换', async (t) => {
+test('服务启动恢复：running → interrupted、waiting 自动续派（queued 暂存不动）；review/ui_prompt/agent_start 状态切换', async (t) => {
   const distDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task2-dist-'));
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task2-data-'));
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task2-cwd-'));
@@ -444,7 +444,8 @@ test('服务启动恢复：running → interrupted、queued 自动续派；revie
           startedAt: now,
           sessionId: 'gone-session',
         },
-        { id: 'old-queued', text: '上次还在排队', cwd, status: 'queued', createdAt: now },
+        { id: 'old-queued', text: '上次还在排队等槽位', cwd, status: 'waiting', createdAt: now },
+        { id: 'old-pool', text: '上次暂存在队列里的需求', cwd, status: 'queued', createdAt: now },
       ],
     })
   );
@@ -472,8 +473,10 @@ test('服务启动恢复：running → interrupted、queued 自动续派；revie
   assert.equal(old.status, 'interrupted');
   assert.match(old.reason, /Workstation 上次退出/);
 
-  // queued 任务在服务监听后自动续派
-  await waitUntil(() => srv.tasks.get('old-queued')?.status === 'running', 15000, 'queued auto start');
+  // waiting（已派发等槽位）在服务监听后自动续派；queued（暂存池）不自动执行
+  await waitUntil(() => srv.tasks.get('old-queued')?.status === 'running', 15000, 'waiting auto start');
+  assert.equal(srv.tasks.get('old-pool').status, 'queued');
+  assert.equal(srv.tasks.get('old-pool').sessionId, null);
   const queuedTask = srv.tasks.get('old-queued');
   assert.ok(queuedTask.sessionId);
 
@@ -705,4 +708,143 @@ test('同目录可并行：默认上限下同一 cwd 连提两条需求 → 两�
   assert.notEqual(run1.task.sessionId, run2.task.sessionId);
   assert.equal(srv.tasks.get(t1.id).status, 'running');
   assert.equal(srv.tasks.get(t2.id).status, 'running');
+});
+
+test('暂存队列（入队列）：queue=true 只暂存不自动执行；task_run 按选中 / 全部执行；暂存项可移除', async (t) => {
+  const distDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task4-dist-'));
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task4-data-'));
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task4-cwd-'));
+  initGitRepo(cwd);
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task4-home-'));
+  const srv = await startServer({
+    port: 0,
+    dataDir,
+    distDir,
+    token: 'tok',
+    homeDir,
+    piLaunchCommand: 'echo FAKE_PI',
+    titlePollMs: 600,
+    autoTaskMax: 9,
+  });
+  t.after(async () => {
+    await srv.close();
+    for (const d of [distDir, dataDir, cwd, homeDir]) safeRm(d);
+  });
+  const client = makeClient(`ws://127.0.0.1:${srv.port}/ws?token=tok`);
+  t.after(() => client.close());
+  await client.waitOpen();
+  await client.waitFor((m) => m.type === 'tasks', 5000, 'initial tasks');
+
+  // 0) 池子为空时「全部执行」→ error，不产生任何任务
+  client.send({ type: 'task_run', all: true });
+  await client.waitFor((m) => m.type === 'error' && /没有可执行/.test(m.message), 5000, 'run all on empty pool');
+
+  // 1) 入队列：并行槽位空着（0/9）也不会自动执行
+  client.send({
+    type: 'task_submit',
+    reqId: 1,
+    queue: true,
+    items: [{ text: '暂存需求甲', cwd }, { text: '暂存需求乙', cwd }],
+  });
+  const sub = await client.waitFor((m) => m.type === 'task_submitted' && m.reqId === 1, 5000, 'queued submitted');
+  assert.equal(sub.tasks.length, 2);
+  const [p1, p2] = sub.tasks;
+  assert.equal(p1.status, 'queued');
+  assert.equal(p2.status, 'queued');
+  assert.equal(p1.sessionId, null);
+  await new Promise((r) => setTimeout(r, 600));
+  assert.equal(srv.tasks.get(p1.id).status, 'queued');
+  assert.equal(srv.tasks.get(p2.id).status, 'queued');
+  assert.equal(srv.tasks.get(p1.id).sessionId, null);
+  assert.equal(client.inbox.some((m) => m.type === 'created'), false, '入队列不得创建会话');
+
+  // 2) 选中的才执行：只放 p2
+  client.send({ type: 'task_run', ids: [p2.id] });
+  const run2 = await client.waitFor(
+    (m) => m.type === 'task' && m.task.id === p2.id && m.task.status === 'running',
+    15000,
+    'picked p2 running'
+  );
+  assert.ok(run2.task.sessionId);
+  await new Promise((r) => setTimeout(r, 400));
+  assert.equal(srv.tasks.get(p1.id).status, 'queued');
+  assert.equal(srv.tasks.get(p1.id).sessionId, null);
+
+  // 3) 空的 ids / 不存在的 id → error，不改状态（p1 仍在暂存池）
+  client.send({ type: 'task_run', ids: [] });
+  await client.waitFor((m) => m.type === 'error' && /选中/.test(m.message), 5000, 'run empty ids rejected');
+  client.send({ type: 'task_run', ids: ['no-such-task', p2.id] });
+  await client.waitFor((m) => m.type === 'error' && /选中/.test(m.message), 5000, 'run unknown/finished rejected');
+  assert.equal(srv.tasks.get(p1.id).status, 'queued');
+
+  // 4) 暂存项可以直接移除（没有运行中的会话）
+  const p3 = srv.tasks.create({ text: '暂存待删', cwd, status: 'queued' });
+  client.send({ type: 'task_dismiss', id: p3.id });
+  await client.waitFor((m) => m.type === 'task_removed' && m.id === p3.id, 5000, 'queued removed');
+  assert.equal(srv.tasks.get(p3.id), null);
+
+  // 5) 全部执行：池子里剩下的 p1 → running；池子清空
+  srv.tasks.create({ text: '暂存需求丙', cwd, status: 'queued' });
+  client.send({ type: 'task_run', all: true });
+  const run1 = await client.waitFor(
+    (m) => m.type === 'task' && m.task.id === p1.id && m.task.status === 'running',
+    15000,
+    'run all p1 running'
+  );
+  assert.ok(run1.task.sessionId);
+  await waitUntil(
+    () => srv.tasks.list().filter((x) => x.status === 'queued').length === 0,
+    15000,
+    'pool drained by run all'
+  );
+  assert.equal(srv.tasks.list().filter((x) => x.status === 'running').length, 3);
+});
+
+test('并行上限只管同时跑几个：派发 3 条（上限 2）→ 2 条 running + 1 条 waiting，空出槽位后自动开始；不产生暂存项', async (t) => {
+  const distDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task5-dist-'));
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task5-data-'));
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task5-cwd-'));
+  initGitRepo(cwd);
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task5-home-'));
+  const srv = await startServer({
+    port: 0,
+    dataDir,
+    distDir,
+    token: 'tok',
+    homeDir,
+    piLaunchCommand: 'echo FAKE_PI',
+    titlePollMs: 600,
+    autoTaskMax: 2,
+  });
+  t.after(async () => {
+    await srv.close();
+    for (const d of [distDir, dataDir, cwd, homeDir]) safeRm(d);
+  });
+  const client = makeClient(`ws://127.0.0.1:${srv.port}/ws?token=tok`);
+  t.after(() => client.close());
+  await client.waitOpen();
+  await client.waitFor((m) => m.type === 'tasks', 5000, 'initial tasks');
+
+  client.send({
+    type: 'task_submit',
+    reqId: 1,
+    items: [{ text: '甲', cwd }, { text: '乙', cwd }, { text: '丙', cwd }],
+  });
+  const sub = await client.waitFor((m) => m.type === 'task_submitted' && m.reqId === 1, 5000, 'submitted');
+  assert.equal(sub.tasks.length, 3);
+  const ids = sub.tasks.map((x) => x.id);
+  await waitUntil(() => srv.tasks.list().filter((x) => x.status === 'running').length === 2, 15000, '2 running');
+  assert.equal(srv.tasks.get(ids[2]).status, 'waiting');
+  assert.equal(srv.tasks.get(ids[2]).sessionId, null);
+
+  // 释放一个槽位（第一条置 review）→ waiting 的那条自动开始
+  const first = srv.tasks.get(ids[0]);
+  await postJson(`http://127.0.0.1:${srv.port}/api/task-event?token=tok`, {
+    taskId: first.id,
+    event: 'report',
+    status: 'review',
+    summary: '先完成一条',
+  });
+  await waitUntil(() => srv.tasks.get(ids[2])?.status === 'running', 15000, 'waiting auto start');
+  assert.equal(srv.tasks.list().filter((x) => x.status === 'queued').length, 0, '整个过程不产生暂存项');
 });

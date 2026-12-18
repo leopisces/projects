@@ -2,7 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-const STATUSES = new Set(['queued', 'running', 'review', 'committing', 'done', 'needs_human', 'interrupted', 'failed']);
+/**
+ * queued   = 需求暂存池（「入队列」进来的需求，不会自动执行，等用户点「执行」）
+ * waiting  = 已派发、但并行槽位已满（maxConcurrent），空出槽位后自动开始
+ * running  = 已启动子会话
+ */
+const STATUSES = new Set(['queued', 'waiting', 'running', 'review', 'committing', 'done', 'needs_human', 'interrupted', 'failed']);
 
 function cleanEvidence(list) {
   if (!Array.isArray(list)) return [];
@@ -29,7 +34,7 @@ function normalizeTask(t) {
     cwd: t.cwd,
     project: typeof t.project === 'string' && t.project ? t.project : '',
     autoCommit: t.autoCommit !== false,
-    status: STATUSES.has(t.status) ? t.status : 'queued',
+    status: STATUSES.has(t.status) ? t.status : 'waiting',
     sessionId: typeof t.sessionId === 'string' && t.sessionId ? t.sessionId : null,
     createdAt: t.createdAt || nowIso(),
     startedAt: t.startedAt || null,
@@ -104,14 +109,15 @@ export class TaskStore {
     return t ? { ...t } : null;
   }
 
-  create({ text, cwd, project, autoCommit }) {
+  /** status: 'waiting'（默认，派发后进入并行调度）| 'queued'（入队列：暂存，不自动执行） */
+  create({ text, cwd, project, autoCommit, status }) {
     const task = {
       id: crypto.randomUUID(),
       text: String(text ?? '').trim(),
       cwd: String(cwd ?? ''),
       project: typeof project === 'string' ? project : '',
       autoCommit: autoCommit !== false,
-      status: 'queued',
+      status: status === 'queued' ? 'queued' : 'waiting',
       sessionId: null,
       createdAt: nowIso(),
       startedAt: null,
