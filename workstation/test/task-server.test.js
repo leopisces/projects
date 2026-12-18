@@ -132,7 +132,7 @@ function writeEvidence(dataDir, taskId, name, content) {
   fs.writeFileSync(path.join(dir, name), content);
 }
 
-test('WS 派发需求：证据 → 待验收 → 确认提交 → done；未确认的 done 被降级；队列串行', async (t) => {
+test('WS 派发需求：证据 → 待验收 → 确认提交 → done；未确认的 done 被降级；队列并发上限', async (t) => {
   const distDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task-dist-'));
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task-data-'));
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task-cwd-'));
@@ -210,7 +210,7 @@ test('WS 派发需求：证据 → 待验收 → 确认提交 → done；未确�
   assert.match(joined, /workstation-auto-task\.js/);
   assert.match(joined, /@.*auto-tasks/);
 
-  // 并发 1 + 同目录串行：第二条仍在排队
+  // 并发上限 1：第二条仍在排队
   await new Promise((r) => setTimeout(r, 400));
   assert.equal(srv.tasks.get(t2.id).status, 'queued');
   assert.equal(srv.tasks.get(t2.id).sessionId, null);
@@ -649,4 +649,60 @@ test('工作区根非 git 仓库：子仓库有改动也能识别为需提交；
     5000,
     'confirm -> committing'
   );
+});
+
+test('同目录可并行：默认上限下同一 cwd 连提两条需求 → 两条都立刻 running（各自独立会话）', async (t) => {
+  const distDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task3-dist-'));
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task3-data-'));
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task3-cwd-'));
+  initGitRepo(cwd);
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task3-home-'));
+  const srv = await startServer({
+    port: 0,
+    dataDir,
+    distDir,
+    token: 'tok',
+    homeDir,
+    piLaunchCommand: 'echo FAKE_PI',
+    titlePollMs: 600,
+  });
+  t.after(async () => {
+    await srv.close();
+    for (const d of [distDir, dataDir, cwd, homeDir]) safeRm(d);
+  });
+  const client = makeClient(`ws://127.0.0.1:${srv.port}/ws?token=tok`);
+  t.after(() => client.close());
+  await client.waitOpen();
+
+  const initial = await client.waitFor((m) => m.type === 'tasks', 5000, 'initial tasks');
+  assert.equal(initial.maxConcurrent, 9);
+
+  client.send({
+    type: 'task_submit',
+    reqId: 1,
+    items: [
+      { text: '同一目录需求甲', cwd },
+      { text: '同一目录需求乙', cwd },
+    ],
+  });
+  const submitted = await client.waitFor((m) => m.type === 'task_submitted' && m.reqId === 1, 5000, 'task_submitted');
+  assert.equal(submitted.tasks.length, 2);
+  const [t1, t2] = submitted.tasks;
+
+  // 原「同目录串行」已放开：两条同 cwd 的任务同时进入 running，不互相排队
+  const run1 = await client.waitFor(
+    (m) => m.type === 'task' && m.task.id === t1.id && m.task.status === 'running',
+    15000,
+    'task1 running'
+  );
+  const run2 = await client.waitFor(
+    (m) => m.type === 'task' && m.task.id === t2.id && m.task.status === 'running',
+    15000,
+    'task2 running'
+  );
+  assert.ok(run1.task.sessionId);
+  assert.ok(run2.task.sessionId);
+  assert.notEqual(run1.task.sessionId, run2.task.sessionId);
+  assert.equal(srv.tasks.get(t1.id).status, 'running');
+  assert.equal(srv.tasks.get(t2.id).status, 'running');
 });

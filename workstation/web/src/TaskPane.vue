@@ -70,7 +70,7 @@
           >
             <Icon name="alert" :size="11" />开启桌面通知
           </button>
-          <span class="tasks-hint">最多 {{ state.taskMax }} 条并行 · 同目录串行</span>
+          <span class="tasks-hint">最多 {{ state.taskMax }} 条并行</span>
         </div>
       </div>
 

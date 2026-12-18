@@ -34,7 +34,7 @@
 
       <template v-if="state.view === 'sessions'">
         <button class="new-btn" @click="onQuickCreate"><Icon name="plus" :size="14" />新建会话</button>
-        <button class="link-btn" @click="showNew = true"><Icon name="folder" :size="13" />选目录 / 自定义…</button>
+        <button class="link-btn" @click="showWorkspace = true"><Icon name="folder" :size="13" />设置工作目录</button>
 
         <div class="session-list">
           <div v-for="g in groups" :key="g.key" class="session-group">
@@ -132,7 +132,7 @@
         <div class="task-side-row">
           <span class="task-side-dot done"></span><span>已完成</span><b>{{ taskDoneCount }}</b>
         </div>
-        <div class="task-side-hint">最多 {{ state.taskMax }} 条并行 · 同目录串行</div>
+        <div class="task-side-hint">最多 {{ state.taskMax }} 条并行</div>
       </div>
 
       <div class="sidebar-foot">本地 · 仅监听 127.0.0.1</div>
@@ -177,24 +177,7 @@
           >
             <Icon name="list" :size="13" />需求页
           </button>
-          <button
-            class="btn primary"
-            :disabled="!state.connected"
-            title="在当前终端里输入 pi 并回车"
-            @click="launchPi(active.id)"
-          >
-            <Icon name="spark" :size="13" />启动 pi
-          </button>
-          <button
-            class="btn"
-            :disabled="!state.connected"
-            title="结束当前 cmd，用同一目录重新起一个"
-            @click="restartSession(active.id)"
-          >
-            <Icon name="restart" :size="13" />重启终端
-          </button>
           <button class="btn" @click="renameTarget = active"><Icon name="edit" :size="13" />重命名</button>
-          <button class="btn danger" @click="removeSession(active)"><Icon name="trash" :size="13" />删除</button>
         </div>
       </header>
 
@@ -247,7 +230,7 @@
           <div class="empty-title">Workstation</div>
           <div class="empty-sub">点「新建会话」直接起一个 pi，主题会自动总结</div>
           <button class="new-btn big" @click="onQuickCreate"><Icon name="plus" :size="15" />新建会话</button>
-          <button class="link-btn" @click="showNew = true"><Icon name="folder" :size="13" />选目录 / 自定义…</button>
+          <button class="link-btn" @click="showWorkspace = true"><Icon name="folder" :size="13" />设置工作目录</button>
         </div>
         <TerminalPane
           v-for="id in state.openIds"
@@ -347,7 +330,7 @@
       <div v-if="state.message" class="toast">{{ state.message }}</div>
     </main>
 
-    <NewSessionDialog v-if="showNew" @close="showNew = false" />
+    <WorkspaceDialog v-if="showWorkspace" @close="showWorkspace = false" />
     <RenameDialog v-if="renameTarget" :session="renameTarget" @close="renameTarget = null" />
   </div>
 </template>
@@ -358,7 +341,7 @@ import TerminalPane from './TerminalPane.vue';
 import ProjectPane from './ProjectPane.vue';
 import ProjectFiles from './ProjectFiles.vue';
 import Icon from './Icon.vue';
-import NewSessionDialog from './NewSessionDialog.vue';
+import WorkspaceDialog from './WorkspaceDialog.vue';
 import RenameDialog from './RenameDialog.vue';
 import DiffPane from './DiffPane.vue';
 import FilePreviewPane from './FilePreviewPane.vue';
@@ -368,8 +351,6 @@ import {
   initClient,
   selectSession,
   deleteSession,
-  restartSession,
-  launchPi,
   quickCreateSession,
   showMessage,
   sendInput,
@@ -387,7 +368,7 @@ import {
 import { formatDroppedPaths } from './drop.js';
 import { parseDayCollapse, migrateLegacyCollapsed, isDayCollapsed, toggleDayCollapsed } from './session-collapse.js';
 
-const showNew = ref(false);
+const showWorkspace = ref(false);
 const renameTarget = ref(null);
 /** 右侧区域的预览：null = 日志终端；{ kind:'diff'|'file', id, path, dir } */
 const preview = ref(null);

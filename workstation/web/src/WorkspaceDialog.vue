@@ -1,20 +1,13 @@
 <template>
   <div class="modal-mask" @mousedown.self="$emit('close')">
     <div class="modal">
-      <div class="modal-title">新建会话</div>
+      <div class="modal-title">设置工作目录</div>
+      <div class="hint">
+        工作目录 = 工作区根目录（全局）：项目页按它扫描（此目录 + 它的 projects 子目录），新会话与需求派发默认也用它。
+      </div>
 
       <label class="field">
-        <span>会话名称</span>
-        <input
-          v-model="name"
-          :placeholder="autostartPi ? '留空则自动总结主题' : '留空则用目录名'"
-          maxlength="80"
-          @keyup.enter="submit"
-        />
-      </label>
-
-      <label class="field">
-        <span>工作目录（cmd 的起始目录）</span>
+        <span>工作目录（工作区根目录）</span>
         <input
           ref="cwdInput"
           v-model="cwd"
@@ -24,11 +17,6 @@
         />
       </label>
       <div v-if="error" class="hint">{{ error }}</div>
-
-      <label class="check">
-        <input v-model="autostartPi" type="checkbox" />
-        <span>创建后直接启动 pi（主题自动总结）</span>
-      </label>
 
       <div class="section-title">最近使用</div>
       <div class="chips">
@@ -67,7 +55,7 @@
       <div class="modal-actions">
         <button class="btn" @click="$emit('close')">取消</button>
         <button class="btn primary" :disabled="!cwd.trim() || busy" @click="submit">
-          {{ busy ? '创建中…' : '创建并打开' }}
+          {{ busy ? '保存中…' : '设为工作目录' }}
         </button>
       </div>
     </div>
@@ -76,16 +64,14 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
-import { state, createSession, loadPiDirs, recentDirs } from './client.js';
+import { state, setWorkspaceRoot, loadPiDirs, recentDirs } from './client.js';
 
 const emit = defineEmits(['close']);
 
-const name = ref('');
 const cwd = ref('');
 const busy = ref(false);
 const error = ref('');
 const cwdInput = ref(null);
-const autostartPi = ref(localStorage.getItem('workstation.autostartPi') !== '0');
 
 const recent = computed(() => recentDirs());
 
@@ -111,7 +97,7 @@ function onKey(ev) {
 onMounted(async () => {
   window.addEventListener('keydown', onKey);
   loadPiDirs();
-  // 默认填当前工作区根目录（「工作目录」= 全局配置，项目页按它扫描）；没配过才退回最近使用
+  // 默认填当前工作区根目录；没配过才退回最近使用
   if (state.workspaceRoot) cwd.value = state.workspaceRoot;
   else if (recent.value[0]) cwd.value = recent.value[0];
   await nextTick();
@@ -127,19 +113,12 @@ async function submit() {
   if (!dir || busy.value) return;
   error.value = '';
   busy.value = true;
-  const session = await createSession({
-    name: name.value,
-    cwd: dir,
-    autostart: autostartPi.value ? 'pi' : undefined,
-  });
+  const res = await setWorkspaceRoot(dir);
   busy.value = false;
-  if (!session) {
-    error.value = '创建失败：服务未连接，稍后再试';
+  if (!res || !res.ok) {
+    error.value = (res && res.error) || '保存失败：服务未连接，稍后再试';
     return;
   }
-  try {
-    localStorage.setItem('workstation.autostartPi', autostartPi.value ? '1' : '0');
-  } catch {}
   emit('close');
 }
 </script>

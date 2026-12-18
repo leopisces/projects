@@ -1350,6 +1350,33 @@ export async function startServer(options = {}) {
         return;
       }
 
+      case 'set_workspace_root': {
+        // 「设置工作目录」：只切工作区根目录（不建会话）；空/目录不存在时报错且 root 不变
+        const rawCwd =
+          typeof msg.cwd === 'string' ? msg.cwd.trim().replace(/^"(.*)"$/, '$1').trim() : '';
+        let error = '';
+        let cwd = '';
+        if (!rawCwd) {
+          error = '工作目录不能为空';
+        } else {
+          cwd = path.resolve(rawCwd);
+          try {
+            if (!fs.statSync(cwd).isDirectory()) throw new Error('not dir');
+          } catch {
+            error = `工作目录不存在：${cwd}`;
+          }
+        }
+        if (error) {
+          send(ws, { type: 'workspace_root_set', reqId: msg.reqId, ok: false, cwd: workspaceRoot, error });
+          return;
+        }
+        // setWorkspaceRoot：持久化 workspace.json + reloadRoots 重扫 + 重挂改动监听 + 广播 projects；
+        // 同目录时返回 false（不重复广播），一样算成功
+        setWorkspaceRoot(cwd);
+        send(ws, { type: 'workspace_root_set', reqId: msg.reqId, ok: true, cwd: workspaceRoot });
+        return;
+      }
+
       case 'attach': {
         const session = store.get(msg.id);
         if (!session) {

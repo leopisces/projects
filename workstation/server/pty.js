@@ -100,6 +100,16 @@ export class PtySession {
     this.pid = this.pty.pid;
     this.alive = true;
 
+    // node-pty 的 ConPTY 输出 socket 在 pty 被快速 kill（会话刚建就删 / 服务退出 / 并行派发后立刻关闭）时
+    // 仍可能有数据在途，socket 会 emit 'error' (ERR_STREAM_PUSH_AFTER_EOF)；node-pty 没给 _outSocket/
+    // _inSocket 挂 error 监听，未处理的 'error' 会变成 uncaughtException 打崩服务进程。这里兜住
+    // （_agent 只在 Windows ConPTY 存在；事件已被消费，不需要保留引用）。
+    try {
+      const agent = this.pty && this.pty._agent;
+      if (agent && agent._outSocket) agent._outSocket.on('error', () => {});
+      if (agent && agent._inSocket) agent._inSocket.on('error', () => {});
+    } catch {}
+
     this.pty.onData((data) => {
       this._append(data);
       this._onData?.(data);

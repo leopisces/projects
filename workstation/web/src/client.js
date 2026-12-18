@@ -31,6 +31,7 @@ let reconnectAttempts = 0;
 let reqSeq = 0;
 const pending = new Map();
 const pendingTasks = new Map();
+const pendingWorkspace = new Map();
 let messageTimer = null;
 
 export function showMessage(text) {
@@ -99,6 +100,8 @@ function connect() {
     pending.clear();
     for (const [, resolve] of pendingTasks) resolve(null);
     pendingTasks.clear();
+    for (const [, resolve] of pendingWorkspace) resolve(null);
+    pendingWorkspace.clear();
     reconnectAttempts += 1;
     if (reconnectAttempts === 4) {
       showMessage('连接已断开：token 可能已失效，请用启动终端里打印的新链接重新打开');
@@ -169,7 +172,7 @@ function handleMessage(msg) {
       const pane = panes.get(msg.id);
       if (pane) {
         pane.term.write(
-          `\r\n\x1b[33m[workstation] 进程已退出（code ${msg.exitCode ?? '?'}），可点「重启终端」重新打开\x1b[0m\r\n`
+          `\r\n\x1b[33m[workstation] 进程已退出（code ${msg.exitCode ?? '?'}）\x1b[0m\r\n`
         );
       }
       break;
@@ -201,6 +204,13 @@ function handleMessage(msg) {
       if (msg.reqId && pendingTasks.has(msg.reqId)) {
         pendingTasks.get(msg.reqId)(list.length ? list : null);
         pendingTasks.delete(msg.reqId);
+      }
+      break;
+    }
+    case 'workspace_root_set': {
+      if (msg.reqId && pendingWorkspace.has(msg.reqId)) {
+        pendingWorkspace.get(msg.reqId)(msg);
+        pendingWorkspace.delete(msg.reqId);
       }
       break;
     }
@@ -451,7 +461,7 @@ function requestCreate(fields) {
   });
 }
 
-/** 选目录弹窗用：可选显式名称 / 是否创建后启动 pi */
+/** 带显式字段建会话（名称 / cwd / 是否创建后启动 pi）；列表「新建会话」走 quickCreateSession（用工作区根目录） */
 export function createSession({ name, cwd, autostart }) {
   const explicit = String(name || '').trim();
   const usePi = autostart === 'pi';
@@ -465,6 +475,19 @@ export function createSession({ name, cwd, autostart }) {
       openSession(session.id);
     }
     return session;
+  });
+}
+
+/** 设置工作区根目录（不建会话）：服务端持久化 workspace.json + 重扫项目后广播 projects，
+ *  这里等 workspace_root_set 回包 {ok, cwd, error?}（失败时 error 给弹窗展示）。 */
+export function setWorkspaceRoot(cwd) {
+  return new Promise((resolve) => {
+    const reqId = ++reqSeq;
+    pendingWorkspace.set(reqId, resolve);
+    if (!send({ type: 'set_workspace_root', reqId, cwd })) {
+      pendingWorkspace.delete(reqId);
+      resolve(null);
+    }
   });
 }
 
@@ -488,22 +511,11 @@ export function renameSession(id, name) {
   if (!send({ type: 'rename', id, name })) s.name = old;
 }
 
-export function restartSession(id) {
-  const pane = panes.get(id);
-  if (pane) pane.term.reset();
-  send({ type: 'restart', id });
-}
-
 export function deleteSession(id) {
   const s = state.sessions.find((x) => x.id === id);
   if (!s) return;
   if (!window.confirm(`删除会话「${s.name}」并结束其中的终端？`)) return;
   send({ type: 'delete', id });
-}
-
-export function launchPi(id) {
-  const s = state.sessions.find((x) => x.id === id);
-  send({ type: 'launch_pi', id, autoTitle: !!(s && (s.autoTitle || s.name === '新会话')) });
 }
 
 export async function loadPiDirs() {
