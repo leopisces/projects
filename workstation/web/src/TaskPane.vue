@@ -229,17 +229,28 @@
               </a>
             </div>
             <div v-if="evidenceFiles(t).length" class="evidence-files">
-              <a
-                v-for="name in evidenceFiles(t)"
-                :key="name"
-                class="evidence-file"
-                :href="evidenceUrl(t.id, name)"
-                target="_blank"
-                rel="noopener"
-                :title="`打开证据文件：${name}`"
-              >
-                <Icon name="file" :size="11" /><span>{{ name }}</span>
-              </a>
+              <template v-for="name in evidenceFiles(t)" :key="name">
+                <button
+                  v-if="isMarkdownEvidence(name)"
+                  type="button"
+                  class="evidence-file evidence-md"
+                  :title="`在 Workstation 里预览 Markdown：${name}`"
+                  @click="openEvidencePreview(t.id, name)"
+                >
+                  <Icon name="file" :size="11" /><span>{{ name }}</span>
+                  <em class="evidence-md-tag">MD 预览</em>
+                </button>
+                <a
+                  v-else
+                  class="evidence-file"
+                  :href="evidenceUrl(t.id, name)"
+                  target="_blank"
+                  rel="noopener"
+                  :title="`打开证据文件：${name}`"
+                >
+                  <Icon name="file" :size="11" /><span>{{ name }}</span>
+                </a>
+              </template>
             </div>
           </div>
           <div v-if="reviewNote(t)" class="task-evidence-missing">
@@ -313,6 +324,13 @@
         <p class="task-empty-sub">{{ emptySub }}</p>
       </div>
     </div>
+
+    <TaskEvidencePreview
+      v-if="evidencePreview"
+      :task-id="evidencePreview.taskId"
+      :file="evidencePreview.file"
+      @close="closeEvidencePreview"
+    />
   </div>
 </template>
 
@@ -332,6 +350,8 @@ import {
 import { splitRequirements, parseRequirementItem } from './task-input.js';
 import { formatDroppedPaths } from './drop.js';
 import { isAltVPaste, clipboardPayloadText, isImageFile } from './clipboard-paste.js';
+import { isMarkdownFile } from './markdown.js';
+import TaskEvidencePreview from './TaskEvidencePreview.vue';
 
 const draft = ref('');
 const inputEl = ref(null);
@@ -339,6 +359,21 @@ const filter = ref('all');
 const expanded = ref(new Set());
 const nowTick = ref(Date.now());
 const submitting = ref(false);
+
+/* 验收证据 .md 弹窗预览（{ taskId, file } 或 null） */
+const evidencePreview = ref(null);
+
+function isMarkdownEvidence(name) {
+  return isMarkdownFile(name);
+}
+
+function openEvidencePreview(taskId, file) {
+  evidencePreview.value = { taskId, file };
+}
+
+function closeEvidencePreview() {
+  evidencePreview.value = null;
+}
 
 /* 暂存队列（排队中）：暂存池 + 勾选/批量执行 */
 const dockEl = ref(null);
