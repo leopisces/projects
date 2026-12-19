@@ -1177,6 +1177,96 @@ button:focus:not(:focus-visible) {
   margin-left: 4px;
 }
 
+/* ---------- 文件树：新建文件 / 新建文件夹（图标放在刷新旁，VSCode 风格） ---------- */
+.files-tool {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: #9aa0ad;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s, border-color 0.12s, transform 0.1s;
+}
+
+.files-tool:hover {
+  color: #cfe2ff;
+  background: rgba(47, 118, 224, 0.14);
+  border-color: rgba(110, 170, 255, 0.45);
+}
+
+.files-tool:active {
+  transform: scale(0.9);
+}
+
+/* 根目录被选中（新建会建在项目根）：点根目录名可以回到根 */
+.files-root {
+  cursor: pointer;
+  border-radius: var(--r-sm);
+  padding: 1px 3px;
+}
+
+.files-root:hover {
+  color: #cfe2ff;
+  background: rgba(47, 118, 224, 0.12);
+}
+
+.files-root.active {
+  color: #8fa6c8;
+}
+
+/* 新建输入行：插在选中目录的第一个子项位置（和 VSCode 一样在选中目录下建） */
+.file-new {
+  padding: 3px 8px 4px 0;
+  background: #1f2126;
+}
+
+.file-new-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.file-new-input {
+  flex: 1;
+  min-width: 0;
+  padding: 2px 6px;
+  border: 1px solid rgba(74, 141, 248, 0.65);
+  border-radius: var(--r-sm);
+  background: #16171a;
+  color: var(--text-strong);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(47, 118, 224, 0.16);
+}
+
+.file-new-input::placeholder {
+  color: #61646d;
+}
+
+.file-new-err {
+  margin-top: 4px;
+  padding-left: 20px;
+  font-size: 11px;
+  color: #f19c9c;
+}
+
+/* 当前选中的目录行（新建目标目录） */
+.file-row.dir.target {
+  background: #232a35;
+  box-shadow: inset 2px 0 0 rgba(74, 141, 248, 0.75);
+}
+
+.file-row.dir.target .file-name {
+  color: #cfe2ff;
+}
+
 /* ---------- 文件预览（内联在右侧区域，取代日志终端位置） ---------- */
 .file-preview-pane {
   flex: 1 1 0;

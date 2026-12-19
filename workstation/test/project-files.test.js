@@ -254,3 +254,158 @@ test('HTTP POST /api/project-file-save：预览里编辑保存（mtime 乐观锁
   // 超限拒写后磁盘内容没被改
   assert.equal(fs.readFileSync(path.join(sub, 'a.txt'), 'utf8'), 'forced\n');
 });
+
+test('HTTP POST /api/project-entry-create：新建文件 / 新建文件夹（越界 / 非法名 / 重名 / 忽略目录）', async (t) => {
+  const distDir = mkTmp('ws-dist-');
+  const dataDir = mkTmp('ws-data-');
+  const codesDir = mkTmp('ws-codes-');
+  const repo = path.join(codesDir, 'repo');
+  initRepo(repo);
+  const sub = path.join(repo, 'sub');
+  fs.mkdirSync(path.join(sub, 'dir1'), { recursive: true });
+  fs.writeFileSync(path.join(sub, 'package.json'), JSON.stringify({ name: 'sub', scripts: { dev: 'node .' } }));
+  fs.writeFileSync(path.join(sub, 'a.txt'), 'v1\n');
+  commitAll(repo);
+
+  const srv = await startServer({
+    port: 0,
+    dataDir,
+    distDir,
+    token: 'tok',
+    codesDir: repo,
+    projectRoots: [repo],
+    projectsConfig: { exclude: [], overrides: {}, extra: [] },
+    changesPollMs: 150,
+  });
+  t.after(async () => {
+    await srv.close();
+    for (const d of [distDir, dataDir, codesDir]) {
+      try {
+        fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 });
+      } catch {}
+    }
+  });
+  await new Promise((r) => setTimeout(r, 500));
+
+  const base = `http://127.0.0.1:${srv.port}`;
+  const createUrl = (token = 'tok') => `${base}/api/project-entry-create?${new URLSearchParams({ token })}`;
+  const post = (body, token = 'tok', method = 'POST') =>
+    fetch(createUrl(token), {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: method === 'POST' ? JSON.stringify(body) : undefined,
+    });
+  const treeUrl = (params) => `${base}/api/project-tree?${new URLSearchParams({ token: 'tok', ...params })}`;
+  const fileUrl = (params) => `${base}/api/project-file?${new URLSearchParams({ token: 'tok', ...params })}`;
+
+  // 鉴权 / 方法
+  let res = await post({ id: 'sub', dir: '', name: 'x.txt', type: 'file' }, 'bad');
+  assert.equal(res.status, 401);
+  res = await post({ id: 'sub', dir: '', name: 'x.txt', type: 'file' }, 'tok', 'GET');
+  assert.equal(res.status, 405);
+  assert.equal(fs.existsSync(path.join(sub, 'x.txt')), false);
+
+  // 项目不存在
+  res = await post({ id: 'nope', dir: '', name: 'x.txt', type: 'file' });
+  assert.equal(res.status, 404);
+
+  // 根目录新建文件：空文件落盘、回 201 + 相对路径、能立刻预览
+  res = await post({ id: 'sub', dir: '', name: 'new.txt', type: 'file' });
+  assert.equal(res.status, 201);
+  let body = await res.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.type, 'file');
+  assert.equal(body.path, 'new.txt');
+  assert.equal(fs.readFileSync(path.join(sub, 'new.txt'), 'utf8'), '');
+  res = await fetch(treeUrl({ id: 'sub' }));
+  body = await res.json();
+  assert.ok(body.entries.some((e) => e.name === 'new.txt' && e.type === 'file'));
+  res = await fetch(fileUrl({ id: 'sub', path: 'new.txt' }));
+  assert.equal(res.status, 200);
+  body = await res.json();
+  assert.equal(body.binary, false);
+  assert.equal(body.text, '');
+
+  // 根目录新建文件夹
+  res = await post({ id: 'sub', dir: '', name: 'docs2', type: 'dir' });
+  assert.equal(res.status, 201);
+  body = await res.json();
+  assert.equal(body.type, 'dir');
+  assert.equal(body.path, 'docs2');
+  assert.equal(fs.statSync(path.join(sub, 'docs2')).isDirectory(), true);
+
+  // 在子目录 dir1 里新建文件 / 嵌套新文件夹
+  res = await post({ id: 'sub', dir: 'dir1', name: 'added.js', type: 'file' });
+  assert.equal(res.status, 201);
+  body = await res.json();
+  assert.equal(body.path, 'dir1/added.js');
+  assert.equal(fs.existsSync(path.join(sub, 'dir1', 'added.js')), true);
+  res = await post({ id: 'sub', dir: 'dir1', name: '子目录', type: 'dir' });
+  assert.equal(res.status, 201);
+  body = await res.json();
+  assert.equal(body.path, 'dir1/子目录');
+  assert.equal(fs.statSync(path.join(sub, 'dir1', '子目录')).isDirectory(), true);
+  res = await fetch(treeUrl({ id: 'sub', path: 'dir1' }));
+  body = await res.json();
+  assert.ok(body.entries.some((e) => e.name === 'added.js' && e.type === 'file'), '新建的文件在子目录列表里');
+  assert.ok(body.entries.some((e) => e.name === '子目录' && e.type === 'dir'));
+
+  // 新建的文件可以正常编辑保存（已存在了）
+  res = await post({ id: 'sub', dir: '', name: 'note.md', type: 'file' });
+  assert.equal(res.status, 201);
+  res = await fetch(`${base}/api/project-file-save?${new URLSearchParams({ token: 'tok' })}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: 'sub', path: 'note.md', content: '# hi\n' }),
+  });
+  assert.equal(res.status, 200);
+  assert.equal(fs.readFileSync(path.join(sub, 'note.md'), 'utf8'), '# hi\n');
+
+  // 同名冲突 → 409，不覆盖原内容（文件名与文件夹名都查）
+  res = await post({ id: 'sub', dir: '', name: 'a.txt', type: 'file' });
+  assert.equal(res.status, 409);
+  assert.equal(fs.readFileSync(path.join(sub, 'a.txt'), 'utf8'), 'v1\n');
+  res = await post({ id: 'sub', dir: '', name: 'dir1', type: 'dir' });
+  assert.equal(res.status, 409);
+  res = await post({ id: 'sub', dir: '', name: 'note.md', type: 'dir' });
+  assert.equal(res.status, 409);
+
+  // 非法名称
+  for (const bad of ['', '   ', 'a/b', 'a\\b', '.', '..', 'x:y', 'a?b', 'tab\tname', 'trail.', 'CON', 'nul.txt']) {
+    res = await post({ id: 'sub', dir: '', name: bad, type: 'file' });
+    assert.equal(res.status, 400, `非法名称应 400：${JSON.stringify(bad)}`);
+  }
+  res = await post({ id: 'sub', dir: '', name: '', type: 'dir' });
+  assert.equal(res.status, 400);
+  // 首尾空白会被裁掉（不是非法名）
+  res = await post({ id: 'sub', dir: '', name: '  trims.txt  ', type: 'file' });
+  assert.equal(res.status, 201);
+  assert.equal((await res.json()).path, 'trims.txt');
+  assert.equal(fs.existsSync(path.join(sub, 'trims.txt')), true);
+  res = await post({ id: 'sub', dir: '', name: 'x'.repeat(256), type: 'file' });
+  assert.equal(res.status, 400);
+
+  // 类型非法
+  res = await post({ id: 'sub', dir: '', name: 'ok.txt', type: 'symlink' });
+  assert.equal(res.status, 400);
+  assert.equal(fs.existsSync(path.join(sub, 'ok.txt')), false);
+
+  // 命中 TREE_IGNORE 的目录名拒建（建了也看不见）
+  res = await post({ id: 'sub', dir: '', name: 'node_modules', type: 'dir' });
+  assert.equal(res.status, 400);
+  assert.match((await res.json()).error, /文件树忽略/);
+  assert.equal(fs.existsSync(path.join(sub, 'node_modules')), false);
+
+  // 目标目录不存在 / 目标不是目录 / 越界
+  res = await post({ id: 'sub', dir: 'nope', name: 'x.txt', type: 'file' });
+  assert.equal(res.status, 404);
+  res = await post({ id: 'sub', dir: 'a.txt', name: 'x.txt', type: 'file' });
+  assert.equal(res.status, 400);
+  res = await post({ id: 'sub', dir: '../..', name: 'hack.txt', type: 'file' });
+  assert.equal(res.status, 400);
+  assert.equal(fs.existsSync(path.join(codesDir, 'hack.txt')), false);
+  // 名称里夹路径（想绕过 dir 参数）也拒
+  res = await post({ id: 'sub', dir: '', name: '../hack.txt', type: 'file' });
+  assert.equal(res.status, 400);
+  assert.equal(fs.existsSync(path.join(sub, '..', 'hack.txt')), false);
+});

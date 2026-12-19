@@ -722,6 +722,67 @@ export async function startServer(options = {}) {
     return { status: 200, body: { ok: true, path: target.rel, size: buf.length, mtimeMs } };
   }
 
+  /**
+   * 在项目目录里新建文件 / 文件夹（文件树上的「新建文件」/「新建文件夹」）。
+   * body: { id, dir, name, type: 'file' | 'dir' }
+   * - dir 是项目内的相对目录（'' = 项目根），必须已存在且是目录
+   * - name 只能是单级名称：不能带路径分隔符、不能是 . / ..、不能含 Windows 非法字符、不能以点/空格结尾
+   * - 已存在同名条目 → 409（不覆盖）
+   * - 新文件是空的 UTF-8 文本（0 字节）；新建文件夹名命中 TREE_IGNORE → 400（建了也看不见）
+   */
+  async function projectEntryCreateAsync(body) {
+    const project = projectManager.list().find((p) => p.id === String((body && body.id) || ''));
+    if (!project) return { status: 404, body: { error: '项目不存在' } };
+    const rootDir = path.resolve(project.dir);
+    const dirTarget = insideProject(rootDir, body && body.dir);
+    if (!dirTarget) return { status: 400, body: { error: '非法路径' } };
+    let dirStat;
+    try {
+      dirStat = fs.statSync(dirTarget.full);
+    } catch {
+      return { status: 404, body: { error: '目标目录不存在' } };
+    }
+    if (!dirStat.isDirectory()) return { status: 400, body: { error: '目标不是目录' } };
+    const type = String((body && body.type) || '');
+    if (type !== 'file' && type !== 'dir') return { status: 400, body: { error: '类型只能是 file 或 dir' } };
+    const rawName = body && typeof body.name === 'string' ? body.name.trim() : '';
+    if (!rawName) return { status: 400, body: { error: '缺少名称' } };
+    if (rawName.length > 255) return { status: 400, body: { error: '名称过长（最多 255 字符）' } };
+    if (rawName.includes('/') || rawName.includes('\\')) {
+      return { status: 400, body: { error: '名称不能包含路径分隔符' } };
+    }
+    if (rawName === '.' || rawName === '..') return { status: 400, body: { error: '非法名称' } };
+    if (/[<>:"|?*\u0000-\u001f]/.test(rawName)) {
+      return { status: 400, body: { error: '名称包含非法字符（< > : " | ? *）' } };
+    }
+    if (/[. ]$/.test(rawName)) return { status: 400, body: { error: '名称不能以空格或点结尾' } };
+    const stem = rawName.split('.')[0].toUpperCase();
+    if (/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/.test(stem)) {
+      return { status: 400, body: { error: '名称是系统保留名' } };
+    }
+    if (type === 'dir' && TREE_IGNORE.has(rawName.toLowerCase())) {
+      return { status: 400, body: { error: `目录名「${rawName}」会被文件树忽略（如 node_modules / dist / data 等）` } };
+    }
+    const rel = dirTarget.rel ? `${dirTarget.rel}/${rawName}` : rawName;
+    const target = insideProject(rootDir, rel);
+    if (!target) return { status: 400, body: { error: '非法路径' } };
+    if (fs.existsSync(target.full)) {
+      return { status: 409, body: { error: '同名文件或文件夹已存在' } };
+    }
+    try {
+      if (type === 'dir') {
+        fs.mkdirSync(target.full);
+      } else {
+        // wx = 独占创建：并发时同名文件已存在会抛 EEXIST，不覆盖
+        fs.writeFileSync(target.full, '', { encoding: 'utf8', flag: 'wx' });
+      }
+    } catch (err) {
+      if (err && err.code === 'EEXIST') return { status: 409, body: { error: '同名文件或文件夹已存在' } };
+      return { status: 500, body: { error: `新建失败：${(err && err.message) || err}` } };
+    }
+    return { status: 201, body: { ok: true, type, path: rel, name: rawName } };
+  }
+
   // 会话（终端/pi）固定用默认 Node 版本（如 24.14.1），不受 fortoo-web 的 Node 14 或全局 nvm use 影响
   const defaultNodeVersion = projectManager.defaultNodeVersion;
   const defaultNodeBinDir = defaultNodeVersion ? resolveNodeBinDir(defaultNodeVersion, options.nvmHome) : null;
@@ -2118,6 +2179,22 @@ export async function startServer(options = {}) {
       }
       readJsonBody(req, FILE_TEXT_LIMIT * 4)
         .then((body) => projectFileSaveAsync(body))
+        .then((out) => json(res, out.status, out.body))
+        .catch((err) => json(res, 400, { error: String((err && err.message) || err) }));
+      return;
+    }
+    if (url.pathname === '/api/project-entry-create') {
+      if (url.searchParams.get('token') !== token) {
+        json(res, 401, { error: 'unauthorized' });
+        return;
+      }
+      if (req.method !== 'POST') {
+        res.writeHead(405);
+        res.end();
+        return;
+      }
+      readJsonBody(req, 64 * 1024)
+        .then((body) => projectEntryCreateAsync(body))
         .then((out) => json(res, out.status, out.body))
         .catch((err) => json(res, 400, { error: String((err && err.message) || err) }));
       return;

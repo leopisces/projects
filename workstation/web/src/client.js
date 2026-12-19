@@ -878,6 +878,29 @@ export async function saveProjectFile({ id, path: relPath, content, baseMtimeMs 
   }
 }
 
+/**
+ * 在项目目录里新建文件 / 文件夹（文件树「新建文件」/「新建文件夹」）。
+ * dir = 项目内相对目录（'' = 根）；name = 单级名称；type = 'file' | 'dir'。
+ * 返回 { ok:true, type, path, name } 或 { error, status? }
+ */
+export async function createProjectEntry({ id, dir = '', name, type }) {
+  try {
+    const q = new URLSearchParams({ token: state.token });
+    const res = await fetch(`/api/project-entry-create?${q.toString()}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, dir, name, type }),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      return { error: (data && data.error) || `新建失败（${res.status}）`, status: res.status };
+    }
+    return data || { ok: true };
+  } catch {
+    return { error: '网络错误' };
+  }
+}
+
 export function selectProject(id) {
   state.view = 'projects';
   state.activeProjectId = id;
