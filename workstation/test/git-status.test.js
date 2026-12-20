@@ -135,6 +135,70 @@ test('gitStatusAsync：真实临时 git 仓库识别改动；非仓库返回 isR
   assert.deepEqual(st2.files, []);
 });
 
+test('gitStatusAsync：剔除「status 报 M 但 git diff HEAD 为空」的假改动（换行符 stat 缓存失配）', async (t) => {
+  const base = mkTmp('ws-git-phantom-');
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const repo = path.join(base, 'repo');
+  initRepo(repo);
+  git(repo, ['config', 'core.autocrlf', 'true']);
+  // 全部以工作区现状提交：gen.gradle 是 CRLF（index 里记的 stat 尺寸是 CRLF 的）
+  fs.writeFileSync(path.join(repo, 'gen.gradle'), 'a\r\nb\r\nc\r\n');
+  fs.writeFileSync(path.join(repo, 'real.txt'), 'v1\n');
+  fs.writeFileSync(path.join(repo, 'staged.txt'), 's1\n');
+  commitAll(repo);
+
+  // 生成器（capacitor 之类）把 gen.gradle 重写成 LF：git status 说改了，但 git diff HEAD 为空
+  fs.writeFileSync(path.join(repo, 'gen.gradle'), 'a\nb\nc\n');
+  // 真实改动：一个未暂存、一个已暂存
+  fs.writeFileSync(path.join(repo, 'real.txt'), 'v2\n');
+  fs.writeFileSync(path.join(repo, 'staged.txt'), 's2\n');
+  git(repo, ['add', 'staged.txt']);
+
+  // 前置确认：裸 git status 确实把 gen.gradle 报成 M，而 git diff HEAD 里没有它
+  const rawStatus = execFileSync(
+    'git',
+    ['-C', repo, '-c', 'core.quotepath=false', 'status', '--porcelain=v1', '-uall', '--', '.'],
+    { encoding: 'utf8' }
+  );
+  assert.match(rawStatus, / M gen\.gradle/);
+  const rawDiff = execFileSync('git', ['-C', repo, '-c', 'core.quotepath=false', 'diff', '--name-only', 'HEAD', '--', '.'], {
+    encoding: 'utf8',
+  });
+  assert.doesNotMatch(rawDiff, /gen\.gradle/);
+
+  // gitStatusAsync 把假改动过滤掉，真实改动（未暂存 / 已暂存）都保留
+  const st = await gitStatusAsync(repo);
+  assert.equal(st.isRepo, true);
+  assert.deepEqual(st.files.map((f) => f.path).sort(), ['real.txt', 'staged.txt']);
+  const byPath = Object.fromEntries(st.files.map((f) => [f.path, f]));
+  assert.equal(byPath['real.txt'].label, 'modified');
+  assert.equal(byPath['staged.txt'].label, 'modified');
+});
+
+test('gitStatusAsync：嵌套在父仓库里的子项目同样剔除假改动（路径带仓库前缀）', async (t) => {
+  const base = mkTmp('ws-git-phantom-sub-');
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const repo = path.join(base, 'repo');
+  initRepo(repo);
+  git(repo, ['config', 'core.autocrlf', 'true']);
+  const sub = path.join(repo, 'sub');
+  fs.mkdirSync(sub, { recursive: true });
+  fs.writeFileSync(path.join(repo, 'root.txt'), 'r\n');
+  fs.writeFileSync(path.join(sub, 'gen.gradle'), 'x\r\ny\r\n');
+  fs.writeFileSync(path.join(sub, 'real.txt'), 'v1\n');
+  commitAll(repo);
+
+  fs.writeFileSync(path.join(sub, 'gen.gradle'), 'x\ny\n');
+  fs.writeFileSync(path.join(sub, 'real.txt'), 'v2\n');
+
+  const st = await gitStatusAsync(sub);
+  assert.equal(st.isRepo, true);
+  const paths = st.files.map((f) => f.path);
+  // 子项目目录里只有 real.txt 算改动（路径可能是仓库根相对 sub/real.txt 或目录相对 real.txt）
+  assert.equal(paths.length, 1);
+  assert.match(paths[0], /(^|\/)real\.txt$/);
+});
+
 test('WS: project_changes 定时轮询标注改动文件', async (t) => {
   const distDir = mkTmp('ws-dist-');
   const dataDir = mkTmp('ws-data-');

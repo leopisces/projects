@@ -29,6 +29,7 @@
 | 项目 UI / 页签切换 | `web/src/App.vue` + `web/src/client.js` + `web/src/ProjectPane.vue` |
 | 终端本地路径可点击（ConPTY 洗掉 OSC 8） | `web/src/file-links.js` + `TerminalPane.vue` / `ProjectPane.vue` + `electron/{preload,main}.cjs` |
 | 改动文件点击看 diff（右侧内联 DiffPane） | `web/src/DiffPane.vue` + `web/src/client.js`（`fetchProjectDiff`）+ `server/index.js` 的 `/api/project-diff` + `server/projects.js` 的 `gitDiffAsync` |
+| 假改动过滤（git status 报 M 但 git diff 为空） | `server/projects.js` 的 `gitStatusAsync` → `dropPhantomModified`（`git diff --numstat -z HEAD` 核对）+ `server/index.js` 的 `projectDiffAsync` 空 diff 给 `note` |
 | 项目文件浏览（左侧文件树 + 右侧内联预览） | `web/src/ProjectFiles.vue` + `web/src/FilePreviewPane.vue` + `server/index.js` 的 `/api/project-tree` / `/api/project-file` / `POST /api/project-entry-create` + `client.js`（`fetchProjectTree` / `fetchProjectFile` / `createProjectEntry`） |
 | 代码语法着色（预览 / diff 上色） | `web/src/syntax.js`（highlight.js `lib/common` + 行切分 + 彩虹括号）+ `web/src/FilePreviewPane.vue` / `web/src/DiffPane.vue`（`v-html`）+ `style.css` 的 `.hl-code .hljs-*` 配色 |
 | 文件预览里编辑保存 | `web/src/FilePreviewPane.vue`（编辑 / 保存 / 取消 / Ctrl+S）+ `web/src/client.js` `saveProjectFile` + `server/index.js` `POST /api/project-file-save`（`projectFileSaveAsync`） |
@@ -44,6 +45,7 @@
 ## 关键约束
 
 - **不自动 commit / push**；**不自动起服务 / build**（除非用户要求）。
+- **「假改动」必须过滤（2026-12-20）**：`core.autocrlf=true` / stat 缓存失配时 `git status --porcelain` 会把文件标成 `M`，但 `git diff HEAD` 为空（VS Code 源代码管理里也看得到、点开没 diff）—— UI 上就是「显示 N 个变更文件，打开又没有变更」。`server/projects.js` 的 `gitStatusAsync` 在发现 `label==='modified'` 条目时补跑一次 `git diff --numstat --no-renames -z HEAD -- .`（`dropPhantomModified`），只保留真正有差异的路径；未跟踪/新增/删除/重命名/冲突不动；HEAD 还不存在（仓库没提交）/ git 失败/超时 → 原样返回，宁可多显示不漏显示。`gitStatusAsync` 同时被项目改动面板和 `computeTaskGit`（验收闸门判断「有改动」）使用，所以两处都不会被假改动干扰。`/api/project-diff` 在 diff 为空（状态扫完到点开之间又撤销了）时回 `note` 说明「状态标成修改但内容与 HEAD 一致」。测试：`test/git-status.test.js`（假改动被剔除 + 真实未暂存/已暂存改动保留 + 嵌套子项目前缀）、`test/project-diff.test.js`（空 diff 带 note）。
 - 只监听 `127.0.0.1`，`/ws`、`/api/pi-dirs` 必须带 token，不要放开成 `0.0.0.0` 或无鉴权。
 - **协议两端同步**：`server/index.js` 的 `handleMessage` 与 `web/src/client.js` 的 `handleMessage` / actions；新增消息类型同时补 `test/server.test.js`。
 - **启动契约**：`server/index.js` 必须保留机器可读行 `[workstation] url=<url>`（`electron/launch.cjs` 靠它拿地址）。

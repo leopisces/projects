@@ -31,9 +31,73 @@ export function parseGitStatus(output) {
   return files;
 }
 
+/** 跑一次只读 git 命令，成功（exit 0）返回 { ok:true, out }，失败/超时返回 { ok:false, out:'' } */
+function runGitOnce(dir, args, timeoutMs = 8000) {
+  return new Promise((resolve) => {
+    let out = '';
+    let done = false;
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(v);
+    };
+    let child;
+    try {
+      child = spawn('git', ['-C', dir, '-c', 'core.quotepath=false', ...args], {
+        stdio: ['ignore', 'pipe', 'ignore'],
+        windowsHide: true,
+      });
+    } catch {
+      resolve({ ok: false, out: '' });
+      return;
+    }
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {}
+      finish({ ok: false, out: '' });
+    }, timeoutMs);
+    timer.unref?.();
+    child.stdout.on('data', (d) => {
+      if (out.length < 512 * 1024) out += d.toString('utf8');
+    });
+    child.on('error', () => finish({ ok: false, out: '' }));
+    child.on('close', (code) => finish({ ok: code === 0, out }));
+  });
+}
+
+/**
+ * 剔除「假改动」：`git status` 因为 stat 缓存失配 / 换行符（core.autocrlf）把文件标成 M，
+ * 但相对 HEAD 其实没有任何差异（`git diff HEAD` 为空）—— UI 上就是「显示有改动、点开却没有 diff」。
+ * 用一次 `git diff --numstat -z HEAD` 收集真正有差异的路径，只保留这些 modified 条目；
+ * 未跟踪 / 新增 / 删除 / 重命名 / 冲突等条目不动。
+ * 判断不了（仓库还没提交 → HEAD 不存在 / git 失败 / 超时）→ 原样返回，宁可多显示也不漏显示。
+ */
+async function dropPhantomModified(dir, files, timeoutMs = 8000) {
+  const prefix = await gitPrefixAsync(dir, Math.min(timeoutMs, 4000));
+  // 两种输出（status 带 pathspec 时是仓库根相对，numstat 也是仓库根相对）→ 统一换算成相对 dir
+  const rel = (p) => {
+    const s = String(p || '').replace(/\\/g, '/');
+    return prefix && s.startsWith(prefix) ? s.slice(prefix.length) : s;
+  };
+  const r = await runGitOnce(dir, ['diff', '--numstat', '--no-renames', '-z', 'HEAD', '--', '.'], timeoutMs);
+  if (!r.ok) return files;
+  const real = new Set();
+  for (const part of r.out.split('\0')) {
+    const seg = part.replace(/^\n+/, '');
+    if (!seg) continue;
+    const tab = seg.lastIndexOf('\t');
+    if (tab < 0) continue;
+    real.add(rel(seg.slice(tab + 1)));
+  }
+  return files.filter((f) => f.label !== 'modified' || real.has(rel(f.path)));
+}
+
 /**
  * 只读查一个项目目录的 git 改动（异步 spawn，不阻塞事件循环）。
  * 带 `-- .` 限制在本目录（避免 projects/workstation 这种嵌套在父仓库里的项目把整个父仓库改动都算进来）。
+ * modified 条目会再核对一次 `git diff HEAD`，剔除「状态是 M 但实际没差异」的假改动（见 dropPhantomModified）。
  * 非 git 仓库 / git 不可用 → { isRepo: false, files: [] }。
  */
 export function gitStatusAsync(dir, timeoutMs = 8000) {
@@ -68,9 +132,12 @@ export function gitStatusAsync(dir, timeoutMs = 8000) {
       if (out.length < 512 * 1024) out += d.toString('utf8');
     });
     child.on('error', () => finish({ isRepo: false, files: [] }));
-    child.on('close', (code) => {
+    child.on('close', async (code) => {
       if (code !== 0) return finish({ isRepo: false, files: [] });
-      finish({ isRepo: true, files: parseGitStatus(out) });
+      const files = parseGitStatus(out);
+      if (!files.some((f) => f.label === 'modified')) return finish({ isRepo: true, files });
+      clearTimeout(timer);
+      finish({ isRepo: true, files: await dropPhantomModified(dir, files, timeoutMs) });
     });
   });
 }

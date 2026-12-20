@@ -514,7 +514,9 @@ export async function startServer(options = {}) {
       truncated = true;
     }
     const { additions, deletions } = countDiffStats(diff);
-    return { status: 200, body: { ...base, diff, binary, untracked: false, truncated, additions, deletions } };
+    // 极少数情况（状态扫完到点开之间文件又改回去了 / 换行符假改动）diff 为空，给个明确文案
+    const note = !diff && !binary ? '没有文本差异：git status 把该文件标成「修改」，但内容与 HEAD 一致（常见于换行符 core.autocrlf 或时间戳变化）' : undefined;
+    return { status: 200, body: { ...base, diff, binary, untracked: false, truncated, additions, deletions, ...(note ? { note } : {}) } };
   }
 
   /* ---------- 项目文件浏览（文件树 + 文件内容预览） ---------- */

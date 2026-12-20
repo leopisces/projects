@@ -64,6 +64,7 @@ test('HTTP /api/project-diff：鉴权、越权路径、修改/未跟踪/二进�
   const dummy = path.join(codesDir, 'dummy');
   initRepo(dummy);
   fs.writeFileSync(path.join(dummy, 'a.txt'), 'v1\n');
+  fs.writeFileSync(path.join(dummy, 'clean.txt'), 'same\n');
   commitAll(dummy);
   // 改动：a.txt 修改 + 未跟踪文本 + 未跟踪二进制
   fs.writeFileSync(path.join(dummy, 'a.txt'), 'v2\n');
@@ -134,6 +135,14 @@ test('HTTP /api/project-diff：鉴权、越权路径、修改/未跟踪/二进�
   body = await res.json();
   assert.equal(body.binary, true);
   assert.equal(body.diff, '');
+
+  // 与 HEAD 无差异的文件（就像换行符假改动 / 刚被撤销）→ diff 为空，带明确 note
+  res = await fetch(q({ id: 'dummy', path: 'clean.txt', token: 'tok' }));
+  assert.equal(res.status, 200);
+  body = await res.json();
+  assert.equal(body.diff, '');
+  assert.equal(body.additions, 0);
+  assert.match(String(body.note || ''), /没有文本差异/);
 });
 
 
