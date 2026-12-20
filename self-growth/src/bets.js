@@ -136,6 +136,52 @@ export function mergeSameIssueBets(list) {
 }
 
 /**
+ * 没买的「当期开奖」记录。
+ * ---------------------------------------------------------------
+ * 「已买」列表只列买过的期，没买的那一期就什么都没有 —— 用户希望
+ * 没买也能看到当期开奖号码，于是给每种彩票的最新一期开奖补一条记录。
+ *
+ * 规则：
+ * - 每种彩票只看**最新一期开奖**（当期），已有这一期的已买记录就不补（避免重复）；
+ * - 补出来的记录 `drawOnly: true`，**只带开奖号码**，没有 sets/price/中奖明细；
+ * - 纯函数，方便单测。
+ *
+ * @param {Array} bets 已买记录
+ * @param {Record<string, {issue:string,date?:string,main:number[],extra:number[]}|null>} latestByGame
+ *        每种彩票最新一期开奖（gameId → draw）
+ */
+export function unboughtDrawRecords(bets, latestByGame = {}) {
+  const list = Array.isArray(bets) ? bets : []
+  const out = []
+  for (const [game, draw] of Object.entries(latestByGame || {})) {
+    const issue = String(draw?.issue || '')
+    if (!issue || !Array.isArray(draw?.main) || !draw.main.length) continue
+    const bought = list.some((b) => {
+      if (!b || b.game !== game) return false
+      return periodsOf(b).some((p) => String(p.issue) === issue)
+    })
+    if (bought) continue
+    const date = String(draw.date || '')
+    out.push({
+      id: `drawonly-${game}-${issue}`,
+      drawOnly: true,
+      game,
+      issue,
+      date,
+      day: date,
+      // 只有当期开奖号码：不带 sets / price / results
+      draw: {
+        issue,
+        date,
+        main: draw.main.slice(),
+        extra: Array.isArray(draw.extra) ? draw.extra.slice() : [],
+      },
+    })
+  }
+  return out
+}
+
+/**
  * 撤销「这一期刚确认的那一批」。
  *
  * 关键：**只认 periods[].lastBatch**，不再回退到「最新 batch」。

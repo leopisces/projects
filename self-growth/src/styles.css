@@ -2748,6 +2748,12 @@ body::after {
   padding: 10px 12px;
 }
 
+/* 没买的当期开奖：只有开奖号码，卡片淡一点以示不是已买 */
+.lot-bet-drawonly {
+  border-style: dashed;
+  opacity: 0.92;
+}
+
 .lot-bet-head {
   display: flex;
   /* 整块折行而不是把「期」「追加」拆成半行：两个子项各自 nowrap，窄屏时金额/注数掉到第二行 */

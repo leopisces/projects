@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { state, dayKey, uid } from '../store.js'
-import { mergeSameIssueBets, undoLatestBatch } from '../bets.js'
+import { mergeSameIssueBets, undoLatestBatch, unboughtDrawRecords } from '../bets.js'
 import {
   GAMES,
   WINDOWS,
@@ -444,6 +444,13 @@ function betIssueText(bet) {
     : `${ps[0].issue} 期`
 }
 
+/** 开奖日 + 星期，给 only-draw 记录用 */
+function drawDateText(date) {
+  const d = new Date(`${date}T12:00:00`)
+  if (Number.isNaN(d.getTime())) return String(date || '')
+  return `${date.slice(5)} 周${'日一二三四五六'[d.getDay()]}`
+}
+
 /** 副标题：开奖日（预买 11-30、开奖 12-02 这种情况一眼能分开） */
 function betDrawText(bet) {
   const ps = sortedPeriods(bet)
@@ -481,12 +488,25 @@ function betAppendText(bet) {
 }
 
 /**
+ * 每种彩票的最新一期开奖（当期）。
+ * 没买这一期也要在「已买」列表里补一条只有当期开奖号码的记录。
+ */
+const latestDrawsByGame = computed(() => {
+  void drawRevision.value
+  const out = {}
+  for (const id of Object.keys(GAMES)) out[id] = drawsOf(id)[0] || null
+  return out
+})
+const unboughtDraws = computed(() => unboughtDrawRecords(state.lottery.bets, latestDrawsByGame.value))
+
+/**
  * 已买按开奖时间倒序（最新一期在最上面）。
  * 同一天的多笔（用户常一次买双色球+大乐透好几期）再按确认时间倒序 ——
  * 原来只比 `a.day < b.day ? 1 : -1`，same-day 时恒返回 -1，等于把顺序整体倒过来。
+ * 没买的当期开奖记录（drawOnly）一并按同一口径排序。
  */
 const betList = computed(() =>
-  [...state.lottery.bets]
+  [...state.lottery.bets, ...unboughtDraws.value]
     .sort((a, b) => {
       const da = betDrawDate(a)
       const db = betDrawDate(b)
@@ -1159,6 +1179,17 @@ onMounted(() => {
       get toBuyPeriods() {
         return toBuyPeriods.value.map((p) => ({ issue: p.issue, date: p.date, sets: (p.sets || []).length }))
       },
+      // 没买的当期开奖记录（已买列表里补的只有开奖号码的那条）
+      get unboughtDraws() {
+        return unboughtDraws.value.map((x) => ({
+          game: x.game,
+          issue: x.issue,
+          date: x.date,
+          main: x.draw.main,
+          extra: x.draw.extra,
+          drawOnly: x.drawOnly,
+        }))
+      },
       // 手势状态（排查「下拉没反应」：多半是 refreshing 卡住或 pageEl 被换掉）
       get gesture() {
         return { dragging, refreshing: refreshing.value, pullDist: pullDist.value, pageElLive: Boolean(pageEl?.isConnected) }
@@ -1558,7 +1589,32 @@ onUnmounted(() => {
     </div>
     <div v-if="syncMsg" class="lot-sync-msg">{{ syncMsg }}</div>
     <div v-if="!betList.length" class="card empty">还没有确认过号码</div>
-    <div v-for="b in betList" :key="b.id" class="card lot-bet">
+    <div v-for="b in betList" :key="b.id" class="card lot-bet" :class="{ 'lot-bet-drawonly': b.drawOnly }">
+      <!-- 没买的那一期：只显示当期开奖号码（没有号码/金额/中奖） -->
+      <template v-if="b.drawOnly">
+        <div class="lot-bet-head">
+          <span class="lot-bet-head-when">{{ GAMES[b.game].name }} · {{ b.issue }} 期</span>
+          <span class="mini lot-bet-head-cost">未买 · 仅开奖号码</span>
+        </div>
+        <div class="lot-bet-sub mini">
+          <span>{{ b.date ? `开奖 ${drawDateText(b.date)}` : '' }}</span>
+        </div>
+        <div class="lot-bet-period-block">
+          <div class="lot-bet-period-head">
+            <span>{{ b.issue }}{{ b.date ? ` · ${b.date.slice(5)}` : '' }}</span>
+            <span class="lot-bet-state-wrap">
+              <i class="lot-bet-state settled">已开奖</i>
+            </span>
+          </div>
+          <div class="lot-bet-row">
+            <span class="lot-bet-tag">开奖</span>
+            <span v-for="n in b.draw.main" :key="`om${n}`" class="ball ball-red sm dim">{{ pad2(n) }}</span>
+            <span class="lot-ball-sep" />
+            <span v-for="n in b.draw.extra" :key="`oe${n}`" class="ball ball-blue sm dim">{{ pad2(n) }}</span>
+          </div>
+        </div>
+      </template>
+      <template v-else>
       <div class="lot-bet-head">
         <span class="lot-bet-head-when">
           {{ GAMES[b.game].name }} · {{ betIssueText(b) }}
@@ -1611,6 +1667,7 @@ onUnmounted(() => {
         </template>
         <span v-else class="mini">待开奖 · 同步后自动结算</span>
       </div>
+      </template>
     </div>
 
     <div class="foot-note">

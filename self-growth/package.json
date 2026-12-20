@@ -10,7 +10,8 @@
     "fetch:lottery": "node tools/fetch-lottery.mjs",
     "prebuild": "npm run copy-wasm",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "node --test tests/*.test.mjs"
   },
   "overrides": {
     "sql.js": "1.11.0"
