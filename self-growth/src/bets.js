@@ -136,47 +136,52 @@ export function mergeSameIssueBets(list) {
 }
 
 /**
- * 没买的「当期开奖」记录。
+ * 没买的开奖记录（「已买」列表里补的历史/当期开奖）。
  * ---------------------------------------------------------------
- * 「已买」列表只列买过的期，没买的那一期就什么都没有 —— 用户希望
- * 没买也能看到当期开奖号码，于是给每种彩票的最新一期开奖补一条记录。
+ * 「已买」列表只列买过的期，没买的期就什么都没有 —— 用户希望
+ * 没买也能看到每一期的开奖号码（从最早一期到现在都补齐）。
  *
  * 规则：
- * - 每种彩票只看**最新一期开奖**（当期），已有这一期的已买记录就不补（避免重复）；
+ * - 传入每种彩票的**全部开奖**（新→旧），没有对应已买记录的期都补一条；
+ * - 已买过的期（含多期票 / 合并后的记录）跳过，避免重复；
  * - 补出来的记录 `drawOnly: true`，**只带开奖号码**，没有 sets/price/中奖明细；
  * - 纯函数，方便单测。
  *
  * @param {Array} bets 已买记录
- * @param {Record<string, {issue:string,date?:string,main:number[],extra:number[]}|null>} latestByGame
- *        每种彩票最新一期开奖（gameId → draw）
+ * @param {Record<string, Array|Object|null>} drawsByGame
+ *        每种彩票的开奖列表（gameId → draws[]，新→旧；兼容单个 draw 对象）
  */
-export function unboughtDrawRecords(bets, latestByGame = {}) {
+export function unboughtDrawRecords(bets, drawsByGame = {}) {
   const list = Array.isArray(bets) ? bets : []
+  const boughtKeys = new Set()
+  for (const b of list) {
+    if (!b || !b.game) continue
+    for (const p of periodsOf(b)) boughtKeys.add(`${b.game}|${String(p.issue)}`)
+  }
   const out = []
-  for (const [game, draw] of Object.entries(latestByGame || {})) {
-    const issue = String(draw?.issue || '')
-    if (!issue || !Array.isArray(draw?.main) || !draw.main.length) continue
-    const bought = list.some((b) => {
-      if (!b || b.game !== game) return false
-      return periodsOf(b).some((p) => String(p.issue) === issue)
-    })
-    if (bought) continue
-    const date = String(draw.date || '')
-    out.push({
-      id: `drawonly-${game}-${issue}`,
-      drawOnly: true,
-      game,
-      issue,
-      date,
-      day: date,
-      // 只有当期开奖号码：不带 sets / price / results
-      draw: {
+  for (const [game, raw] of Object.entries(drawsByGame || {})) {
+    const draws = Array.isArray(raw) ? raw : raw ? [raw] : []
+    for (const draw of draws) {
+      const issue = String(draw?.issue || '')
+      if (!issue || !Array.isArray(draw?.main) || !draw.main.length) continue
+      if (boughtKeys.has(`${game}|${issue}`)) continue
+      const date = String(draw.date || '')
+      out.push({
+        id: `drawonly-${game}-${issue}`,
+        drawOnly: true,
+        game,
         issue,
         date,
-        main: draw.main.slice(),
-        extra: Array.isArray(draw.extra) ? draw.extra.slice() : [],
-      },
-    })
+        day: date,
+        // 只有开奖号码：不带 sets / price / results
+        draw: {
+          issue,
+          date,
+          main: draw.main.slice(),
+          extra: Array.isArray(draw.extra) ? draw.extra.slice() : [],
+        },
+      })
+    }
   }
   return out
 }

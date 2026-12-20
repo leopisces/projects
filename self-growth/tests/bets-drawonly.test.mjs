@@ -67,3 +67,39 @@ test('合并同期多笔后再补记录，不会因为已买记录被拆分而�
   const records = unboughtDrawRecords(merged, { ssq: ssqDraw })
   assert.equal(records.length, 0)
 })
+
+test('传入全部历史开奖时，没买的每一期都补上（从最早一期到现在缺的都补）', () => {
+  const draws = [
+    { issue: '26140', date: '2026-12-06', main: [1, 2, 3, 4, 5, 6], extra: [7] },
+    { issue: '26139', date: '2026-12-03', main: [2, 3, 4, 5, 6, 7], extra: [8] },
+    { issue: '26138', date: '2026-12-01', main: [3, 4, 5, 6, 7, 8], extra: [9] },
+    { issue: '03001', date: '2003-02-23', main: [10, 11, 12, 13, 26, 28], extra: [11] },
+  ]
+  const bets = [mkBet('ssq', ['26138']), mkBet('dlt', ['26139'])]
+  const records = unboughtDrawRecords(bets, { ssq: draws, dlt: [dltDraw] })
+  const ssqIssues = records.filter((r) => r.game === 'ssq').map((r) => r.issue)
+  // 26138 已买跳过；其余三期（26140/26139/03001）都补上
+  assert.deepEqual(ssqIssues, ['26140', '26139', '03001'])
+  for (const r of records.filter((x) => x.game === 'ssq')) {
+    assert.equal(r.drawOnly, true)
+    assert.equal(r.sets, undefined)
+    assert.equal(r.results, undefined)
+  }
+  // dlt 26139 已买（即使 dlt 开奖列表里没有该期也不误补），只补 26137
+  assert.deepEqual(records.filter((r) => r.game === 'dlt').map((r) => r.issue), ['26137'])
+})
+
+test('全套历史数据（3535 期双色球 + 2955 期大乐透）全量补齐', async () => {
+  const history = (await import('../src/data/lottery-history.json', { with: { type: 'json' } })).default
+  const toDraws = (raw) => raw.draws.map(([issue, date, main, extra]) => ({ issue, date, main, extra }))
+  const ssq = toDraws(history.ssq)
+  const dlt = toDraws(history.dlt)
+  const records = unboughtDrawRecords([], { ssq, dlt })
+  assert.equal(records.length, ssq.length + dlt.length)
+  // 最早一期也在里面（从最开始的那期到现在没漏）
+  assert.ok(records.some((r) => r.game === 'ssq' && r.issue === '03001'))
+  assert.ok(records.some((r) => r.game === 'dlt' && r.issue === '07001'))
+  // 最新一期也在
+  assert.ok(records.some((r) => r.game === 'ssq' && r.issue === '26138'))
+  assert.ok(records.some((r) => r.game === 'dlt' && r.issue === '26137'))
+})

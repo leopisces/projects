@@ -488,36 +488,41 @@ function betAppendText(bet) {
 }
 
 /**
- * 每种彩票的最新一期开奖（当期）。
- * 没买这一期也要在「已买」列表里补一条只有当期开奖号码的记录。
+ * 每种彩票的全部开奖（嵌入的历史快照 + 运行时同步的新开奖）。
+ * 没买的每一期都要在「已买」列表里补一条只有开奖号码的记录（从最早一期到现在都补齐）。
  */
-const latestDrawsByGame = computed(() => {
+const allDrawsByGame = computed(() => {
   void drawRevision.value
   const out = {}
-  for (const id of Object.keys(GAMES)) out[id] = drawsOf(id)[0] || null
+  for (const id of Object.keys(GAMES)) out[id] = drawsOf(id)
   return out
 })
-const unboughtDraws = computed(() => unboughtDrawRecords(state.lottery.bets, latestDrawsByGame.value))
+const unboughtDraws = computed(() => unboughtDrawRecords(state.lottery.bets, allDrawsByGame.value))
 
 /**
- * 已买按开奖时间倒序（最新一期在最上面）。
+ * 已买 + 未买开奖记录，按开奖时间倒序（最新一期在最上面）。
  * 同一天的多笔（用户常一次买双色球+大乐透好几期）再按确认时间倒序 ——
  * 原来只比 `a.day < b.day ? 1 : -1`，same-day 时恒返回 -1，等于把顺序整体倒过来。
- * 没买的当期开奖记录（drawOnly）一并按同一口径排序。
+ * 全量历史有几千期，默认只渲染前 20 条，底部「加载更多」分页追加，避免 WebView 卡死。
  */
-const betList = computed(() =>
-  [...state.lottery.bets, ...unboughtDraws.value]
-    .sort((a, b) => {
-      const da = betDrawDate(a)
-      const db = betDrawDate(b)
-      if (da !== db) return da < db ? 1 : -1
-      const ca = Number(a.confirmedAt) || 0
-      const cb = Number(b.confirmedAt) || 0
-      if (ca !== cb) return cb - ca
-      return String(b.id || '') < String(a.id || '') ? -1 : 1
-    })
-    .slice(0, 20),
+const betListAll = computed(() =>
+  [...state.lottery.bets, ...unboughtDraws.value].sort((a, b) => {
+    const da = betDrawDate(a)
+    const db = betDrawDate(b)
+    if (da !== db) return da < db ? 1 : -1
+    const ca = Number(a.confirmedAt) || 0
+    const cb = Number(b.confirmedAt) || 0
+    if (ca !== cb) return cb - ca
+    return String(b.id || '') < String(a.id || '') ? -1 : 1
+  }),
 )
+const BET_PAGE_SIZE = 50
+const betLimit = ref(20)
+const betList = computed(() => betListAll.value.slice(0, betLimit.value))
+const betListRest = computed(() => Math.max(0, betListAll.value.length - betList.value.length))
+function loadMoreBets() {
+  betLimit.value += BET_PAGE_SIZE
+}
 const syncing = ref('')
 const syncMsg = ref('')
 
@@ -1104,9 +1109,8 @@ function hitText(g, draw = lastDraw.value) {
 }
 
 async function syncAll({ silent = false, quiet = false } = {}) {
-  const games = new Set(state.lottery.bets.filter((b) => !b.result).map((b) => b.game))
-  if (isDrawDay.value) games.add(gameId.value)
-  if (!games.size) games.add(gameId.value)
+  // 每一期都要同步（不管买没买、今天开哪种）：两种彩票都抓
+  const games = new Set(Object.keys(GAMES))
   let ok = 0
   try {
     for (const game of games) {
@@ -1179,7 +1183,10 @@ onMounted(() => {
       get toBuyPeriods() {
         return toBuyPeriods.value.map((p) => ({ issue: p.issue, date: p.date, sets: (p.sets || []).length }))
       },
-      // 没买的当期开奖记录（已买列表里补的只有开奖号码的那条）
+      // 没买的历史/当期开奖记录（已买列表里补的只有开奖号码的那些）
+      get unboughtCount() {
+        return unboughtDraws.value.length
+      },
       get unboughtDraws() {
         return unboughtDraws.value.map((x) => ({
           game: x.game,
@@ -1188,6 +1195,15 @@ onMounted(() => {
           main: x.draw.main,
           extra: x.draw.extra,
           drawOnly: x.drawOnly,
+        }))
+      },
+      get betList() {
+        return betListAll.value.map((x) => ({
+          id: x.id,
+          game: x.game,
+          issue: x.issue,
+          date: x.date,
+          drawOnly: Boolean(x.drawOnly),
         }))
       },
       // 手势状态（排查「下拉没反应」：多半是 refreshing 卡住或 pageEl 被换掉）
@@ -1668,6 +1684,12 @@ onUnmounted(() => {
         <span v-else class="mini">待开奖 · 同步后自动结算</span>
       </div>
       </template>
+    </div>
+    <div v-if="betListRest > 0" class="lot-more">
+      <button class="btn ghost lot-more-btn" @click="loadMoreBets">
+        加载更多（还有 {{ betListRest }} 期）
+      </button>
+      <span class="mini">已显示 {{ betList.length }} / 共 {{ betListAll.length }} 期</span>
     </div>
 
     <div class="foot-note">

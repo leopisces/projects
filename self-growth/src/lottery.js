@@ -72,6 +72,9 @@ const WEEK_LABELS = ['周日', '周一', '周二', '周三', '周四', '周五',
 const DRAW_CACHE = new Map()
 // 运行时同步到的开奖（快照里没有的新期），按 gameId 存
 const EXTRA = new Map()
+// 运行时同步缓存保留上限：要能持续覆盖「快照之后每一期」，不能只留最近 60 期
+// （否则拉长到 60 期以后再同步，旧同步期会被裁掉，中间断档）
+export const SYNC_CACHE_LIMIT = 2000
 // 这两个是模块级缓存、Vue 看不见 —— 用版本号把「同步到新开奖」这件事暴露给 computed 依赖
 export const drawRevision = ref(0)
 
@@ -857,7 +860,7 @@ export function registerDraws(gameId, rows) {
     added += 1
   }
   if (!added) return 0
-  const list = [...merged.values()].sort((a, b) => Number(b.issue) - Number(a.issue)).slice(0, 60)
+  const list = [...merged.values()].sort((a, b) => Number(b.issue) - Number(a.issue)).slice(0, SYNC_CACHE_LIMIT)
   EXTRA.set(gameId, list)
   DRAW_CACHE.delete(gameId)
   drawRevision.value += 1
@@ -866,7 +869,7 @@ export function registerDraws(gameId, rows) {
 
 /** 需要持久化的部分（写回 state.lottery.drawCache） */
 export function cachedDraws(gameId) {
-  return (EXTRA.get(gameId) || []).slice(0, 60)
+  return (EXTRA.get(gameId) || []).slice(0, SYNC_CACHE_LIMIT)
 }
 
 function parseHistoryHtml(html, gameId) {

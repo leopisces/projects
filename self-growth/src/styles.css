@@ -2748,10 +2748,22 @@ body::after {
   padding: 10px 12px;
 }
 
-/* 没买的当期开奖：只有开奖号码，卡片淡一点以示不是已买 */
+/* 没买的开奖记录：只有开奖号码，卡片淡一点以示不是已买 */
 .lot-bet-drawonly {
   border-style: dashed;
   opacity: 0.92;
+}
+
+.lot-more {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 0 10px;
+}
+
+.lot-more-btn {
+  width: 100%;
 }
 
 .lot-bet-head {

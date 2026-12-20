@@ -165,8 +165,9 @@ function normalizeLottery(src) {
       .sort((a, b) => b.confirmedAt - a.confirmedAt)
       .slice(0, 60),
     drawCache: {
-      ssq: Array.isArray(s.drawCache?.ssq) ? s.drawCache.ssq.slice(0, 60) : [],
-      dlt: Array.isArray(s.drawCache?.dlt) ? s.drawCache.dlt.slice(0, 60) : [],
+      // 与 lottery.js 的 SYNC_CACHE_LIMIT 对齐：保留快照之后同步到的每一期
+      ssq: Array.isArray(s.drawCache?.ssq) ? s.drawCache.ssq.slice(0, 2000) : [],
+      dlt: Array.isArray(s.drawCache?.dlt) ? s.drawCache.dlt.slice(0, 2000) : [],
     },
   }
 }
