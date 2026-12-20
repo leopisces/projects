@@ -1,4 +1,4 @@
-// scripts/backup-db.mjs — 数据库一致性备份（多目标：本地 + 异地副本）
+// scripts/backup-db.mjs — 数据库一致性备份（默认单目标：本地 data/backups/；异地副本需显式开启）
 //
 // 为什么不用「直接拷 data/ompcb.db」：
 // 库跑在 WAL 模式，真实数据大量驻留在 ompcb.db-wal 里。单拷 .db 会得到
@@ -7,14 +7,14 @@
 // 自己保证页级一致，并把 WAL 内容合并进单个目标文件。
 //
 // 多目标策略：快照只生成一次（落到 %TEMP%），校验通过后再复制到各个目标。
-// 这样三份内容天然一致，也不会因为同步盘慢而拉长源库被读取的时间窗。
-// 任一目标失败只影响它自己：本地成功即整体成功（异地只是冗余）。
+// 默认只写本地一份（data/backups/）；异地副本不再默认开启，需要时用
+// OMPCB_BACKUP_MIRRORS 显式指定。任一目标失败只影响它自己：本地成功即整体成功。
 //
 // 目标配置：
 //   OMPCB_BACKUP_DIR      本地主副本目录（默认 <repo>/data/backups）
 //   OMPCB_BACKUP_KEEP     本地保留份数（默认 14）
-//   OMPCB_BACKUP_MIRRORS  异地副本，格式 "路径=份数;路径=份数"
-//                         默认 "D:\ompcb-backup=30;D:\BaiduSyncdisk\ompcb-backup=30"
+//   OMPCB_BACKUP_MIRRORS  异地副本（可选），格式 "路径=份数;路径=份数"；
+//                         默认不写异地（等价 none）
 //
 // CLI：
 //   npm run backup          生成备份（exit 0 = 本地成功）
@@ -37,7 +37,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 
 export const DEFAULT_KEEP = 14
 export const DEFAULT_MIRROR_KEEP = 30
-export const DEFAULT_MIRRORS = 'D:\\ompcb-backup=30;D:\\BaiduSyncdisk\\ompcb-backup=30'
+export const DEFAULT_MIRRORS = 'none'
 
 const BACKUP_PATTERN = /^ompcb-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})\.db$/
 // 同步盘客户端可能生成 "xxx.db (1)" 这类冲突副本：不删，只统计提示
@@ -76,7 +76,7 @@ function backupTimeFromName(name) {
 
 /**
  * 解析 "路径=份数;路径" 形式的异地目标列表。
- * 未配置（空串）时退回默认双写目标；设为 "none" 表示关闭异地副本。
+ * 未配置（空串）或设为 "none" 时不写异地，仅保留本地目标。
  * 份数写 0/负数 → 归一到 1（与 pruneBackups 的下限一致）；写非数字 → 退回默认。
  */
 export function resolveMirrors(spec) {

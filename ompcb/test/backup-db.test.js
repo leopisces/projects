@@ -20,6 +20,7 @@ import {
   backupFileName,
   pruneBackups,
   resolveMirrors,
+  resolveTargets,
   formatStatus,
   listBackups,
   DEFAULT_KEEP,
@@ -54,12 +55,18 @@ test('备份文件名：可排序且格式固定', async (t) => {
 })
 
 test('镜像目标解析：路径=份数;路径', async (t) => {
-  await t.test('未配置时给默认双写目标', () => {
-    const spec = resolveMirrors('')
-    assert.ok(spec.length >= 1)
-    for (const m of spec) {
-      assert.equal(typeof m.dir, 'string')
-      assert.equal(m.keep, DEFAULT_MIRROR_KEEP)
+  await t.test('未配置 / none 时默认不写异地（只留本地一份）', () => {
+    assert.deepEqual(resolveMirrors(''), [])
+    assert.deepEqual(resolveMirrors('none'), [])
+    const previous = process.env.OMPCB_BACKUP_MIRRORS
+    delete process.env.OMPCB_BACKUP_MIRRORS
+    try {
+      const targets = resolveTargets()
+      assert.equal(targets.length, 1)
+      assert.equal(targets[0].label, 'local')
+      assert.equal(targets[0].keep, DEFAULT_KEEP)
+    } finally {
+      if (previous !== undefined) process.env.OMPCB_BACKUP_MIRRORS = previous
     }
   })
 

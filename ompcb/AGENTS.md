@@ -50,7 +50,7 @@ PCB 打样物料管理工具：BOM 清单 + 库存台账，按制造商料号（
 - 换机器不能拷 `node_modules/`（原生模块）；install 前先停服务（锁 .node 文件）
 - 数据库 `data/ompcb.db` 不入库（WAL）；`schema.sql` 与 `seed.tsv` 是源码**必须被跟踪**
 - 备份**不能直接拷 .db**：WAL 模式下真实数据在 `-wal` 里，必须用 `scripts/backup-db.mjs`（在线备份 API）
-- 备份默认**三写**：`data/backups/`（14）+ `D:\ompcb-backup`（30）+ `D:\BaiduSyncdisk\ompcb-backup`（30）；`OMPCB_BACKUP_MIRRORS` 改异地目标（`none` 关闭）/ `OMPCB_BACKUP_KEEP` 改本地份数
+- 备份默认**只写本地一处**：`data/backups/`（14 份）；`OMPCB_BACKUP_KEEP` 改份数，需要异地副本时才设 `OMPCB_BACKUP_MIRRORS`（默认不写异地，等同 `none`）
 - 备份失败隔离：任一目标失败或盘未挂载只告警，**本地成功即整体成功**；`serve.ps1` 启动前备一份，另有每日任务 `OMPCB-Backup`
 - 发布必须重新 build（serve.ps1 只在 dist 缺失时才构建）
 
