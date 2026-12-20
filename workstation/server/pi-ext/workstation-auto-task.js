@@ -5,7 +5,7 @@
  * 需求提示词走 CLI 的 `@<file>` 作为初始用户消息，本扩展只负责「把结果/状态/验收证据报回 Workstation」：
  *   1. 注册 workstation_report 工具：
  *      - status=review：开发+验证完成，附验收证据，等待用户确认提交
- *      - status=done  ：用户已确认验收，已 commit + push
+ *      - status=done  ：用户已确认验收，已 pull + commit + push
  *      - status=needs_human：受阻需要人工协助
  *      - evidence：验收证据文件名列表（保存在验收证据目录里的文件）
  *   2. 监听 agent_start / agent_settled / ui_prompt_start / ui_prompt_end 兜底上报
@@ -67,11 +67,11 @@ export default function workstationAutoTask(pi) {
     name: 'workstation_report',
     label: 'Workstation 任务上报',
     description:
-      '向 Workstation 自动任务调度台上报本次需求的结果。status：review=开发+验证完成、附验收证据、等待用户验收确认（首次完成用这个）；done=用户已确认验收并完成 commit+push 后的最终上报；needs_human=受阻需要人工协助。',
+      '向 Workstation 自动任务调度台上报本次需求的结果。status：review=开发+验证完成、附验收证据、等待用户验收确认（首次完成用这个）；done=用户已确认验收并完成 git pull+commit+push 后的最终上报；needs_human=受阻需要人工协助。',
     promptSnippet: 'workstation_report: 上报自动任务状态（review | done | needs_human）、摘要与验收证据文件',
     promptGuidelines: [
       '完成开发与验证、等待用户验收时必须调用 workstation_report：status="review"、summary 与 evidence（验收证据目录里的文件名列表）。',
-      '只有收到用户确认验收通过的消息并完成 git commit+push 后，才调用 workstation_report：status="done"。',
+      '只有收到用户确认验收通过的消息并完成 git pull+commit+push 后，才调用 workstation_report：status="done"。',
       '受阻需要人工协助时调用 workstation_report：status="needs_human" 并写清阻塞原因与需要用户做什么。',
     ],
     parameters: {
@@ -81,12 +81,12 @@ export default function workstationAutoTask(pi) {
           type: 'string',
           enum: ['review', 'done', 'needs_human'],
           description:
-            'review=开发+验证完成、等待用户验收确认（首次完成用这个）；done=用户已确认验收并完成 commit+push 后的最终上报；needs_human=受阻需要人工协助',
+            'review=开发+验证完成、等待用户验收确认（首次完成用这个）；done=用户已确认验收并完成 git pull+commit+push 后的最终上报；needs_human=受阻需要人工协助',
         },
         summary: {
           type: 'string',
           description:
-            '结果摘要：review 时写清改了什么 / 实际执行的验证命令与结果 / 证据文件名；done 时写清 commit hash / 分支 / 推送结果；needs_human 时写清阻塞原因与需要用户做什么',
+            '结果摘要：review 时写清改了什么 / 实际执行的验证命令与结果 / 证据文件名；done 时写清 commit hash / 分支 / 推送结果（提交前已 git pull 拉取最新代码）；needs_human 时写清阻塞原因与需要用户做什么',
         },
         evidence: {
           type: 'array',

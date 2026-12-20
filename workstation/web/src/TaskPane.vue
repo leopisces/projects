@@ -349,7 +349,7 @@
                 v-if="t.status === 'review' && (needsCommit(t) ? t.sessionId && sessionExists(t.sessionId) : true)"
                 class="btn primary task-open"
                 :disabled="!state.connected"
-                :title="needsCommit(t) ? '确认验收通过；子会话会收到确认消息并执行 git commit + push' : '确认验收通过（本次没有修改项目文件，无需提交推送）'"
+                :title="needsCommit(t) ? '确认验收通过；子会话会收到确认消息并执行 git pull + git commit + push' : '确认验收通过（本次没有修改项目文件，无需提交推送）'"
                 @click="confirmTask(t.id)"
               >
                 <Icon name="check" :size="12" />{{ needsCommit(t) ? '确认并提交推送' : '确认验收' }}

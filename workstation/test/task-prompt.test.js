@@ -35,6 +35,9 @@ test('buildTaskPrompt：包含编号/目录/证据目录 + 验收证据与「确
   // 确认后的提交推送不再重复跑验证命令
   assert.match(p, /不要重复跑 build \/ test/);
   assert.match(p, /git add \/ git commit \/ git push/);
+  // 提交推送前先拉最新代码（用户 2026-12-19 要求：所有代码提交同时拉下最新代码）
+  assert.match(p, /先执行 git pull 拉下最新代码/);
+  assert.match(p, /有冲突先解决/);
 });
 
 test('classifySettledText：显式标记分类 + 未上报按 needs_human', () => {

@@ -1541,7 +1541,7 @@ export async function startServer(options = {}) {
     const updated = taskStore.update(task.id, { status: 'committing', reason: null, endedAt: null });
     broadcastTask(updated);
     const text =
-      '用户已在 Workstation 确认验收通过。实现阶段已完成构建/测试并经用户验收，**不要重复跑 build / test 等验证命令**；请直接按项目规范执行 git add / git commit / git push（提交信息写清改动范围与实现阶段的验证结果）；完成后调用 workstation_report 上报 status="done"，summary 写清 commit hash / 分支 / 推送结果；若提交或推送失败，请上报 status="needs_human" 并说明原因。';
+      '用户已在 Workstation 确认验收通过。实现阶段已完成构建/测试并经用户验收，**不要重复跑 build / test 等验证命令**；请**先执行 git pull 拉下最新代码**（有冲突先解决，解决不了就上报 needs_human），再按项目规范执行 git add / git commit / git push（提交信息写清改动范围与实现阶段的验证结果）；完成后调用 workstation_report 上报 status="done"，summary 写清 commit hash / 分支 / 推送结果；若提交或推送失败，请上报 status="needs_human" 并说明原因。';
     p.write(`${text}\r`);
   }
 

@@ -327,6 +327,8 @@ test('WS 派发需求：证据 → 待验收 → 确认提交 → done；未确�
   // 确认消息要求直接提交推送，不再重复跑 build/test
   assert.match(String(confirmOut.data), /不要重复跑 build \/ test/);
   assert.match(String(confirmOut.data), /git add \/ git commit \/ git push/);
+  // 确认消息也要求先 git pull 拉最新代码
+  assert.match(String(confirmOut.data), /先执行 git pull 拉下最新代码/);
 
   // 重复确认（非待验收）→ error
   client.send({ type: 'task_confirm', id: t1.id });
