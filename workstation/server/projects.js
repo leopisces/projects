@@ -855,6 +855,7 @@ export function createProjectManager(options = {}) {
         pid: null,
         port: null,
         portReady: true,
+        configuredPort: false,
         exitCode: null,
         child: null,
         buffer: '',
@@ -972,6 +973,10 @@ export function createProjectManager(options = {}) {
   }
 
   function sniffPort(id, r, text) {
+    // 显式配置了端口（projects.config.json 的 overrides.<id>.port）就以配置为准，不从输出嗅探：
+    // 多命令计划里其它服务（如 conversation :8094）先打印了 host:port，会把项目端口和
+    // 「打开地址」覆盖成后端端口，掩盖真正的 UI 端口（如 5174）。
+    if (r.configuredPort) return;
     if (r.port != null && r.portReady) return;
     const patterns = [
       /(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\*|\+):(\d{2,5})\b/,
@@ -1203,6 +1208,7 @@ export function createProjectManager(options = {}) {
     r.scriptDetached = /\.(bat|cmd)$/i.test(String(desc.command || '').trim().replace(/^["']|["']$/g, ''));
     r.port = desc.port ?? null;
     r.portReady = !r.port;
+    r.configuredPort = desc.port != null;
     r.startedAt = Date.now();
     appendLog(id, r, `${pre.checks.map((c) => `\x1b[36m[preflight]\x1b[0m ${c}`).join('\r\n')}\r\n`);
 

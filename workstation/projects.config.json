@@ -6,7 +6,7 @@
       "nodeVersion": "14.16.1"
     },
     "FortooSIS-EE": {
-      "port": 5173,
+      "port": 5174,
       "env": {
         "GOFLAGS": "-mod=mod",
         "GOPROXY": "https://goproxy.cn,direct",
@@ -33,24 +33,24 @@
         },
         {
           "name": "install-console",
-          "command": "pnpm install",
+          "command": "corepack pnpm install",
           "cwd": "ui\\console",
           "whenMissing": "node_modules"
         },
         {
           "name": "ui-console",
-          "command": "pnpm dev",
+          "command": "corepack pnpm dev",
           "cwd": "ui\\console"
         },
         {
           "name": "install-pmc",
-          "command": "pnpm install",
+          "command": "corepack pnpm install",
           "cwd": "ui\\pmc",
           "whenMissing": "node_modules"
         },
         {
           "name": "ui-pmc",
-          "command": "pnpm dev",
+          "command": "corepack pnpm dev",
           "cwd": "ui\\pmc"
         }
       ]

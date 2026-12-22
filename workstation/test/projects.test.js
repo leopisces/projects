@@ -654,3 +654,71 @@ setInterval(() => {}, 1000);
   });
   assert.throws(() => mgrPlain.setProfile('svc', 'prod'), /没有可切换的配置文件/);
 });
+
+async function freePort() {
+  const srv = net.createServer();
+  await new Promise((res) => srv.listen(0, '127.0.0.1', res));
+  const port = srv.address().port;
+  await new Promise((res) => srv.close(res));
+  return port;
+}
+
+test('createProjectManager：显式配置的端口不被日志嗅探覆盖（多命令计划里其它服务先打印了端口）', async (t) => {
+  const base = mkTmp('ws-port-pin-');
+  t.after(() => safeRm(base));
+  const dir = path.join(base, 'svc');
+  fs.mkdirSync(dir, { recursive: true });
+  const noisePort = await freePort();
+  const cfgPort = await freePort();
+  assert.notEqual(noisePort, cfgPort);
+
+  // 先打印一个「别的服务」的 host:port（模拟 conversation :8094），随后才在配置端口起 UI
+  fs.writeFileSync(
+    path.join(dir, 'noise.js'),
+    `console.log('conversation http://127.0.0.1:${noisePort}'); setInterval(() => {}, 1000);`
+  );
+  fs.writeFileSync(
+    path.join(dir, 'ui.js'),
+    `const http = require('node:http');
+setTimeout(() => {
+  const s = http.createServer((q, r) => r.end('ok'));
+  s.listen(${cfgPort}, '127.0.0.1');
+}, 200);
+setInterval(() => {}, 1000);`
+  );
+
+  const mgr = createProjectManager({
+    baseDir: base,
+    roots: [base],
+    config: {
+      overrides: {
+        svc: {
+          port: cfgPort,
+          commands: [
+            { name: 'conversation', command: 'node noise.js' },
+            { name: 'ui-pmc', command: 'node ui.js' },
+          ],
+        },
+      },
+      extra: [],
+    },
+  });
+  t.after(() => mgr.stopAll());
+
+  await mgr.start('svc');
+  await waitFor(() => mgr.getLogs('svc').includes(`127.0.0.1:${noisePort}`), 8000, 'noise log');
+  await waitFor(() => mgr.list()[0].portReady, 8000, 'configured port ready');
+  assert.equal(mgr.list()[0].port, cfgPort);
+  assert.equal(mgr.list()[0].state, 'running');
+});
+
+test('projects.config.json：FortooSIS-EE 的 UI 走 corepack pnpm（裸 pnpm 在当前 Node 24 下不可用）且端口指向 PMC 5174', () => {
+  const cfg = JSON.parse(fs.readFileSync(new URL('../projects.config.json', import.meta.url), 'utf8'));
+  const ov = cfg.overrides['FortooSIS-EE'];
+  assert.ok(ov);
+  assert.equal(ov.port, 5174);
+  const commands = (ov.commands || []).map((s) => String(s.command || '').trim());
+  assert.ok(commands.includes('corepack pnpm dev'), commands.join(' | '));
+  assert.ok(commands.includes('corepack pnpm install'), commands.join(' | '));
+  assert.ok(!commands.some((c) => /^pnpm\b/.test(c)), `不应直接调用裸 pnpm：${commands.join(' | ')}`);
+});
