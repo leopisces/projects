@@ -74,7 +74,7 @@
           "shortLabel": "正式",
           "description": "config.prod.json · 正式连接配置（--env prod）",
           "command": "python run.py --env prod",
-          "port": 8000,
+          "port": 4568,
           "tone": "warn"
         }
       ]

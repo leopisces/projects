@@ -504,7 +504,7 @@ test('discoverProjects：归一化项目配置文件档位 profiles（数组 / �
               shortLabel: '正式',
               description: 'config.prod.json · 正式连接',
               command: 'python run.py --env prod',
-              port: 8000,
+              port: 4568,
               env: { APP_ENV: 'prod' },
               tone: 'warn',
             },
@@ -527,7 +527,7 @@ test('discoverProjects：归一化项目配置文件档位 profiles（数组 / �
   assert.equal(byId.eepro.profiles.length, 2);
   assert.equal(byId.eepro.profiles[1].key, 'prod');
   assert.equal(byId.eepro.profiles[1].label, '正式配置');
-  assert.equal(byId.eepro.profiles[1].port, 8000);
+  assert.equal(byId.eepro.profiles[1].port, 4568);
   assert.equal(byId.eepro.profiles[1].tone, 'warn');
 
   // defaultProfile 指向不存在的 key 时退回 default:true 的档位（再否则第一个）
@@ -721,4 +721,16 @@ test('projects.config.json：FortooSIS-EE 的 UI 走 corepack pnpm（裸 pnpm �
   assert.ok(commands.includes('corepack pnpm dev'), commands.join(' | '));
   assert.ok(commands.includes('corepack pnpm install'), commands.join(' | '));
   assert.ok(!commands.some((c) => /^pnpm\b/.test(c)), `不应直接调用裸 pnpm：${commands.join(' | ')}`);
+});
+
+test('projects.config.json：fortoosis-ee-pro 测试/正式配置端口都与项目配置一致（都是 4568，不再写死 8000）', () => {
+  const cfg = JSON.parse(fs.readFileSync(new URL('../projects.config.json', import.meta.url), 'utf8'));
+  const ov = cfg.overrides['fortoosis-ee-pro'];
+  assert.ok(ov);
+  const byKey = Object.fromEntries((ov.profiles || []).map((p) => [p.key, p]));
+  assert.equal(byKey.dev?.command, 'python run.py --env dev');
+  assert.equal(byKey.dev?.port, 4568);
+  assert.equal(byKey.prod?.command, 'python run.py --env prod');
+  assert.equal(byKey.prod?.port, 4568);
+  assert.equal(byKey.prod?.port, byKey.dev?.port);
 });

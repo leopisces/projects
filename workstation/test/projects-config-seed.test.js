@@ -14,7 +14,7 @@ const SEED = {
       defaultProfile: 'dev',
       profiles: [
         { key: 'dev', label: '测试配置', command: 'python run.py --env dev', port: 4568 },
-        { key: 'prod', label: '正式配置', command: 'python run.py --env prod', port: 8000, tone: 'warn' },
+        { key: 'prod', label: '正式配置', command: 'python run.py --env prod', port: 4568, tone: 'warn' },
       ],
     },
     huni: { port: 9890, command: 'node_modules\\.bin\\uni.cmd' },
