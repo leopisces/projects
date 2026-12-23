@@ -2139,12 +2139,16 @@ button:focus:not(:focus-visible) {
   color: var(--text-strong);
 }
 
-/* 主区：需求页（居中单列，行宽 < 80 字符） */
+/* 主区：需求页（居中单列，行宽 < 80 字符）
+   页面整体不滚：标题 / 输入区 / 暂存队列 / 筛选条固定在顶上，只有下面的任务列表区
+   （.task-scroll）在固定高度的窗口里自己滚。.tasks-view 用 clip → 不生成滚动容器。 */
 .tasks-view {
   flex: 1;
   min-width: 0;
   min-height: 0;
-  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: clip;
   background: var(--bg-main);
 }
 
@@ -2160,13 +2164,20 @@ button:focus:not(:focus-visible) {
 }
 
 .tasks-column {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
   width: 100%;
   max-width: 880px;
   margin: 0 auto;
-  padding: 22px 26px 44px;
+  padding: 22px 26px 0;
+  /* 窗口矮到连固定区都放不下时的兜底：整列可滚（.task-scroll 有 min-height，不会被压成 0） */
+  overflow-y: auto;
 }
 
 .tasks-head {
+  flex: none;
   margin-bottom: 14px;
 }
 
@@ -2187,6 +2198,7 @@ button:focus:not(:focus-visible) {
 
 /* 输入区 */
 .composer {
+  flex: none;
   border: 1px solid #2e3037;
   border-radius: var(--r-lg);
   background: linear-gradient(180deg, #1f2025, #191a1e);
@@ -2370,6 +2382,7 @@ button:focus:not(:focus-visible) {
 
 /* ---------- 暂存队列（排队中 = 暂存需求的池子，贴在输入区下方） ---------- */
 .queue-dock {
+  flex: none;
   margin-top: 10px;
   border: 1px solid #2e3037;
   border-radius: var(--r-lg);
@@ -2780,6 +2793,7 @@ button:focus:not(:focus-visible) {
 
 /* 筛选条 */
 .tasks-toolbar {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2864,6 +2878,19 @@ button:focus:not(:focus-visible) {
   background: rgba(227, 179, 65, 0.16);
   border-color: rgba(227, 179, 65, 0.55);
   color: #ffe2a0;
+}
+
+/* 任务列表的固定高度滚动窗口：占满筛选条以下的剩余高度，卡片再多也只在这里滚。
+   margin-right: -10px + scrollbar-gutter: stable 让「滚动条常驻占位」落在列右侧的 26px 内边距里，
+   卡片宽度和筛选条对齐、加载更多时不跳。 */
+.task-scroll {
+  flex: 1 1 auto;
+  min-height: 200px;
+  margin-right: -10px;
+  padding: 0 0 40px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 
 /* 任务卡片 */

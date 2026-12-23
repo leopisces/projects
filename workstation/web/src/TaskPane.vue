@@ -235,161 +235,163 @@
         </div>
       </div>
 
-      <div v-if="visibleTasks.length" class="task-list">
-        <article
-          v-for="t in visibleTasks"
-          :key="t.id"
-          class="task-card"
-          :class="['st-' + t.status, { attention: isAttention(t) }]"
-        >
-          <div class="task-top">
-            <span class="task-status"><i class="task-dot"></i>{{ statusLabel(t.status) }}</span>
-            <span class="task-target" :title="t.cwd">{{ projectLabel(t) }}</span>
-            <span class="task-time" :title="fullTime(t.createdAt)">{{ fmtClock(t.createdAt) }}</span>
-            <button
-              v-if="t.status !== 'running' && t.status !== 'waiting' && t.status !== 'committing'"
-              class="icon-btn task-del"
-              :title="t.status === 'queued' ? '从暂存队列移除' : '移除记录（不影响会话）'"
-              @click="dismissTask(t.id)"
-            >
-              <Icon name="close" :size="11" />
-            </button>
-          </div>
-
-          <p class="task-text" :class="{ 'clamp-3': !isExpanded(t.id) }" @click="toggleExpand(t.id)">{{ t.text }}</p>
-
-          <div v-if="resultBody(t)" class="task-block" :class="'blk-' + t.status" @click="toggleExpand(t.id)">
-            <div class="task-block-title">
-              <Icon :name="blockIcon(t.status)" :size="11" />{{ resultTitle(t) }}
-            </div>
-            <div class="task-block-body" :class="{ 'clamp-4': !isExpanded(t.id) }">{{ resultBody(t) }}</div>
-          </div>
-
-          <div v-if="t.evidence && t.evidence.length" class="task-evidence">
-            <div class="task-evidence-title"><Icon name="file" :size="11" />验收证据</div>
-            <div v-if="evidenceShots(t).length" class="evidence-shots">
-              <a
-                v-for="name in evidenceShots(t)"
-                :key="name"
-                class="evidence-shot"
-                :href="evidenceUrl(t.id, name)"
-                target="_blank"
-                rel="noopener"
-                :title="`点击查看大图：${name}`"
+      <div ref="scrollEl" class="task-scroll">
+        <div v-if="visibleTasks.length" class="task-list">
+          <article
+            v-for="t in visibleTasks"
+            :key="t.id"
+            class="task-card"
+            :class="['st-' + t.status, { attention: isAttention(t) }]"
+          >
+            <div class="task-top">
+              <span class="task-status"><i class="task-dot"></i>{{ statusLabel(t.status) }}</span>
+              <span class="task-target" :title="t.cwd">{{ projectLabel(t) }}</span>
+              <span class="task-time" :title="fullTime(t.createdAt)">{{ fmtClock(t.createdAt) }}</span>
+              <button
+                v-if="t.status !== 'running' && t.status !== 'waiting' && t.status !== 'committing'"
+                class="icon-btn task-del"
+                :title="t.status === 'queued' ? '从暂存队列移除' : '移除记录（不影响会话）'"
+                @click="dismissTask(t.id)"
               >
-                <img :src="evidenceUrl(t.id, name)" :alt="name" loading="lazy" />
-                <span class="evidence-shot-name">{{ name }}</span>
-              </a>
+                <Icon name="close" :size="11" />
+              </button>
             </div>
-            <div v-if="evidenceFiles(t).length" class="evidence-files">
-              <template v-for="name in evidenceFiles(t)" :key="name">
-                <button
-                  v-if="isMarkdownEvidence(name)"
-                  type="button"
-                  class="evidence-file evidence-md"
-                  :title="`在 Workstation 里预览 Markdown：${name}`"
-                  @click="openEvidencePreview(t.id, name)"
-                >
-                  <Icon name="file" :size="11" /><span>{{ name }}</span>
-                  <em class="evidence-md-tag">MD 预览</em>
-                </button>
+
+            <p class="task-text" :class="{ 'clamp-3': !isExpanded(t.id) }" @click="toggleExpand(t.id)">{{ t.text }}</p>
+
+            <div v-if="resultBody(t)" class="task-block" :class="'blk-' + t.status" @click="toggleExpand(t.id)">
+              <div class="task-block-title">
+                <Icon :name="blockIcon(t.status)" :size="11" />{{ resultTitle(t) }}
+              </div>
+              <div class="task-block-body" :class="{ 'clamp-4': !isExpanded(t.id) }">{{ resultBody(t) }}</div>
+            </div>
+
+            <div v-if="t.evidence && t.evidence.length" class="task-evidence">
+              <div class="task-evidence-title"><Icon name="file" :size="11" />验收证据</div>
+              <div v-if="evidenceShots(t).length" class="evidence-shots">
                 <a
-                  v-else
-                  class="evidence-file"
+                  v-for="name in evidenceShots(t)"
+                  :key="name"
+                  class="evidence-shot"
                   :href="evidenceUrl(t.id, name)"
                   target="_blank"
                   rel="noopener"
-                  :title="`打开证据文件：${name}`"
+                  :title="`点击查看大图：${name}`"
                 >
-                  <Icon name="file" :size="11" /><span>{{ name }}</span>
+                  <img :src="evidenceUrl(t.id, name)" :alt="name" loading="lazy" />
+                  <span class="evidence-shot-name">{{ name }}</span>
                 </a>
-              </template>
+              </div>
+              <div v-if="evidenceFiles(t).length" class="evidence-files">
+                <template v-for="name in evidenceFiles(t)" :key="name">
+                  <button
+                    v-if="isMarkdownEvidence(name)"
+                    type="button"
+                    class="evidence-file evidence-md"
+                    :title="`在 Workstation 里预览 Markdown：${name}`"
+                    @click="openEvidencePreview(t.id, name)"
+                  >
+                    <Icon name="file" :size="11" /><span>{{ name }}</span>
+                    <em class="evidence-md-tag">MD 预览</em>
+                  </button>
+                  <a
+                    v-else
+                    class="evidence-file"
+                    :href="evidenceUrl(t.id, name)"
+                    target="_blank"
+                    rel="noopener"
+                    :title="`打开证据文件：${name}`"
+                  >
+                    <Icon name="file" :size="11" /><span>{{ name }}</span>
+                  </a>
+                </template>
+              </div>
             </div>
-          </div>
-          <div v-if="reviewNote(t)" class="task-evidence-missing">
-            <Icon name="alert" :size="11" />{{ reviewNote(t) }}
-          </div>
+            <div v-if="reviewNote(t)" class="task-evidence-missing">
+              <Icon name="alert" :size="11" />{{ reviewNote(t) }}
+            </div>
 
-          <div v-if="t.git && t.git.isRepo" class="task-git" :class="{ warn: !t.git.clean }">
-            <Icon :name="t.git.clean ? 'check' : 'alert'" :size="11" />
-            <span>{{ gitText(t) }}</span>
-          </div>
+            <div v-if="t.git && t.git.isRepo" class="task-git" :class="{ warn: !t.git.clean }">
+              <Icon :name="t.git.clean ? 'check' : 'alert'" :size="11" />
+              <span>{{ gitText(t) }}</span>
+            </div>
 
-          <div
-            v-if="t.status === 'done' && t.archive"
-            class="task-archive"
-            :class="{ warn: t.archive.status === 'failed' }"
-            :title="archiveTitle(t)"
+            <div
+              v-if="t.status === 'done' && t.archive"
+              class="task-archive"
+              :class="{ warn: t.archive.status === 'failed' }"
+              :title="archiveTitle(t)"
+            >
+              <Icon :name="t.archive.status === 'failed' ? 'alert' : 'check'" :size="11" />
+              <span>{{ archiveText(t) }}</span>
+            </div>
+
+            <div v-if="t.status === 'review' && !needsCommit(t)" class="task-nochange">
+              <Icon name="check" :size="11" />本次未修改项目文件，无需提交推送
+            </div>
+
+            <div v-if="t.sessionId || t.status === 'queued' || t.status === 'waiting' || t.status === 'review' || durationLabel(t)" class="task-foot">
+              <template v-if="t.status === 'queued'">
+                <button
+                  class="btn task-open is-run"
+                  :disabled="!state.connected"
+                  title="开始执行这条暂存的需求"
+                  @click="runOne(t.id)"
+                >
+                  <Icon name="play" :size="11" />执行
+                </button>
+                <button class="btn task-open" title="取回输入框编辑（从队列移除）" @click="editQueued(t)">
+                  <Icon name="edit" :size="11" />编辑
+                </button>
+                <span class="task-note">{{ queuedNote }}</span>
+              </template>
+              <template v-else>
+                <button
+                  v-if="t.status === 'review' && (needsCommit(t) ? t.sessionId && sessionExists(t.sessionId) : true)"
+                  class="btn primary task-open"
+                  :disabled="!state.connected"
+                  :title="needsCommit(t) ? '确认验收通过；子会话会收到确认消息并执行 git pull + git commit + push' : '确认验收通过（本次没有修改项目文件，无需提交推送）'"
+                  @click="confirmTask(t.id)"
+                >
+                  <Icon name="check" :size="12" />{{ needsCommit(t) ? '确认并提交推送' : '确认验收' }}
+                </button>
+                <button
+                  v-if="t.sessionId && sessionExists(t.sessionId)"
+                  class="btn task-open"
+                  @click="openTaskSession(t)"
+                >
+                  <Icon name="terminal" :size="12" />打开会话
+                </button>
+                <span v-else-if="t.sessionId" class="task-note">会话已删除</span>
+                <span v-else-if="t.status === 'waiting'" class="task-note">
+                  等待空位：已达并行上限（最多 {{ state.taskMax }} 条），空出后自动开始
+                </span>
+              </template>
+              <span class="task-dur">{{ durationLabel(t) }}</span>
+            </div>
+          </article>
+        </div>
+
+        <div v-else class="task-empty">
+          <div class="task-empty-badge"><Icon name="list" :size="22" /></div>
+          <div class="task-empty-title">{{ emptyTitle }}</div>
+          <p class="task-empty-sub">{{ emptySub }}</p>
+        </div>
+
+        <!-- 历史需求懒加载：首屏只渲染一页，滚到底或点按钮再取下一页（避免一次渲染几百张卡片卡顿） -->
+        <div v-if="hasMore" ref="moreEl" class="task-more">
+          <button
+            type="button"
+            class="btn task-more-btn"
+            :disabled="state.taskFetching || !state.connected"
+            :title="moreTitle"
+            @click="loadMore"
           >
-            <Icon :name="t.archive.status === 'failed' ? 'alert' : 'check'" :size="11" />
-            <span>{{ archiveText(t) }}</span>
-          </div>
-
-          <div v-if="t.status === 'review' && !needsCommit(t)" class="task-nochange">
-            <Icon name="check" :size="11" />本次未修改项目文件，无需提交推送
-          </div>
-
-          <div v-if="t.sessionId || t.status === 'queued' || t.status === 'waiting' || t.status === 'review' || durationLabel(t)" class="task-foot">
-            <template v-if="t.status === 'queued'">
-              <button
-                class="btn task-open is-run"
-                :disabled="!state.connected"
-                title="开始执行这条暂存的需求"
-                @click="runOne(t.id)"
-              >
-                <Icon name="play" :size="11" />执行
-              </button>
-              <button class="btn task-open" title="取回输入框编辑（从队列移除）" @click="editQueued(t)">
-                <Icon name="edit" :size="11" />编辑
-              </button>
-              <span class="task-note">{{ queuedNote }}</span>
-            </template>
-            <template v-else>
-              <button
-                v-if="t.status === 'review' && (needsCommit(t) ? t.sessionId && sessionExists(t.sessionId) : true)"
-                class="btn primary task-open"
-                :disabled="!state.connected"
-                :title="needsCommit(t) ? '确认验收通过；子会话会收到确认消息并执行 git pull + git commit + push' : '确认验收通过（本次没有修改项目文件，无需提交推送）'"
-                @click="confirmTask(t.id)"
-              >
-                <Icon name="check" :size="12" />{{ needsCommit(t) ? '确认并提交推送' : '确认验收' }}
-              </button>
-              <button
-                v-if="t.sessionId && sessionExists(t.sessionId)"
-                class="btn task-open"
-                @click="openTaskSession(t)"
-              >
-                <Icon name="terminal" :size="12" />打开会话
-              </button>
-              <span v-else-if="t.sessionId" class="task-note">会话已删除</span>
-              <span v-else-if="t.status === 'waiting'" class="task-note">
-                等待空位：已达并行上限（最多 {{ state.taskMax }} 条），空出后自动开始
-              </span>
-            </template>
-            <span class="task-dur">{{ durationLabel(t) }}</span>
-          </div>
-        </article>
-      </div>
-
-      <div v-else class="task-empty">
-        <div class="task-empty-badge"><Icon name="list" :size="22" /></div>
-        <div class="task-empty-title">{{ emptyTitle }}</div>
-        <p class="task-empty-sub">{{ emptySub }}</p>
-      </div>
-
-      <!-- 历史需求懒加载：首屏只渲染一页，滚到底或点按钮再取下一页（避免一次渲染几百张卡片卡顿） -->
-      <div v-if="hasMore" ref="moreEl" class="task-more">
-        <button
-          type="button"
-          class="btn task-more-btn"
-          :disabled="state.taskFetching || !state.connected"
-          :title="moreTitle"
-          @click="loadMore"
-        >
-          <Icon name="chevron" :size="12" />
-          {{ state.taskFetching ? '加载中…' : `加载更多（已加载 ${visibleTasks.length} / 共 ${filterTotal}）` }}
-        </button>
-        <span class="task-more-hint">历史记录按需加载 · 滚动到底自动加载</span>
+            <Icon name="chevron" :size="12" />
+            {{ state.taskFetching ? '加载中…' : `加载更多（已加载 ${visibleTasks.length} / 共 ${filterTotal}）` }}
+          </button>
+          <span class="task-more-hint">历史记录按需加载 · 滚动到底自动加载</span>
+        </div>
       </div>
     </div>
 
@@ -1016,6 +1018,8 @@ const emptySub = computed(() => {
 
 /* ---------- 历史需求懒加载（按需分页） ---------- */
 
+// 任务卡片区的固定高度滚动窗口（页面本身不滚，只有这里滚）—— 懒加载观察器要用它当 root
+const scrollEl = ref(null);
 const moreEl = ref(null);
 const moreVisible = ref(false);
 let moreObserver = null;
@@ -1196,12 +1200,13 @@ onMounted(() => {
     if (state.tasks.some((t) => t.status === 'running' || t.status === 'committing')) nowTick.value = Date.now();
   }, 10000);
   // 滚到底自动加载下一页（moreEl 在 v-if 里，出现时由 watch(moreEl) 挂上）
+  // 滚动容器是 .task-scroll（不是视口 / 页面），root 必须指向它，否则滚到列表底部不会触发
   if (typeof IntersectionObserver !== 'undefined') {
     moreObserver = new IntersectionObserver(
       (entries) => {
         moreVisible.value = entries.some((e) => e.isIntersecting);
       },
-      { root: null, rootMargin: '240px 0px' }
+      { root: scrollEl.value, rootMargin: '200px 0px' }
     );
     if (moreEl.value) moreObserver.observe(moreEl.value);
   }
