@@ -17,6 +17,7 @@ import {
   findPiSessionFileById,
 } from './pi-sessions.js';
 import { summarizeTitle, cleanTitle } from './pi-title.js';
+import { ensureWheelKeybindings } from './pi-keybindings.js';
 import { createProjectManager, resolveNodeBinDir, gitStatusAsync, gitDiffAsync, gitPrefixAsync } from './projects.js';
 import { TaskStore, TASK_PAGE_SIZE } from './tasks.js';
 import { TaskQueue, DEFAULT_MAX_CONCURRENT } from './task-queue.js';
@@ -224,6 +225,10 @@ export async function startServer(options = {}) {
   const distDir = path.resolve(options.distDir ?? DEFAULT_DIST_DIR);
   const token = options.token ?? crypto.randomBytes(16).toString('hex');
   const homeDir = options.homeDir ?? os.homedir();
+  // 终端滚轮（pi fullscreen）走 F9/F10 逐行滚动：保证用户 pi keybindings 里这两个动作有绑定（幂等合并，不覆盖自定义）
+  try {
+    ensureWheelKeybindings(homeDir);
+  } catch {}
   const piLaunchCommand = options.piLaunchCommand ?? 'pi';
   const titlePollMs = options.titlePollMs ?? 2000;
   const summarize = options.summarizeTitle ?? summarizeTitle;

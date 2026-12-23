@@ -9,7 +9,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { registerPane, unregisterPane, attach, sendInput, sendResize, state } from './client.js';
 import { stripTerminalColorReplies } from './terminal-replies.js';
-import { cellOfPoint, wheelInputs } from './terminal-wheel.js';
+import { wheelInputs } from './terminal-wheel.js';
 import { createFileLinkProvider } from './file-links.js';
 import { XTERM_THEME, XTERM_FONT_FAMILY } from './xterm-theme.js';
 
@@ -105,13 +105,12 @@ function openFilePath(rawPath) {
 /* ---------- 滚轮 ----------
  * pi 在 Workstation 里跑 fullscreen（见 server/pty.js piCommandLine）——它写 `?1049h` 让 xterm 进备用屏，
  * 滚动是它自己在备用屏视口里做的（xterm 备用屏没有滚动历史、baseY 永远是 0）。
- * 但 ConPTY 会把 pi 输出的鼠标上报开关（`?1000h/?1002h/?1003h/?1006h`）吃掉 → xterm 的
- * mouseTrackingMode 是 none，不会把滚轮当鼠标事件报给 pi；结果 xterm 默认把备用屏里的滚轮
- * 转成上/下方向键（`\x1b[A` / `\x1b[B`）发给 pi，pi 的视口根本不滚，反而会拿这些方向键做别的事。
- * 所以对 pi 会话（且 xterm 没开鼠标上报）：拦 wheel，改发 pi 自己能解析的 SGR 1006 滚轮序列
- * （见 terminal-wheel.js）：`\x1b[<64;col;rowM` 上滚 / `\x1b[<65;col;rowM` 下滚，每格（100px）3 行。
- * **不再依赖 pi 的 keybindings.json**（旧方案发 F9/F10，pi 默认键位里 lineUp/lineDown 是空的，
- * 用户配置一被改回去滚轮就整条失效）；也不再假设“ConPTY 把 ?1049h 浇掉了所以 xterm 在普通屏”。
+ * ConPTY 会吃掉 pi 输出的鼠标上报开关（`?1000h/?1002h/?1003h/?1006h`）→ xterm 的 mouseTrackingMode 是 none，
+ * 不会把滚轮当鼠标事件报给 pi；xterm 默认把备用屏里的滚轮转成方向键发给 pi，pi 视口根本不滚。
+ * 2026-12-23 实测：ConPTY 输入侧还会丢弃 SGR 鼠标滚轮序列（`\x1b[<64;c;rM` 0 响应），
+ * 而 F9/F10 能触发 pi 的 `tui.altScreen.lineUp/lineDown` 逐行滚动（服务端启动时会把这两个绑定
+ * 幂等补进 `~/.pi/agent/keybindings.json`，见 server/pi-keybindings.js）。
+ * 所以对 pi 会话（且 xterm 没开鼠标上报）：拦 wheel，改发 F9/F10，每格（100px）3 行。
  * 非 pi 会话 / pi 在普通屏且有 scrollback（baseY>0，如 regular TUI 模式）保持 xterm 原生滚轮；
  * 其它「备用屏 + 鼠标上报」场景仍兜底转 PageUp/PageDown。 */
 const wheelState = { acc: 0, lastAt: 0 };
@@ -138,9 +137,6 @@ function onWheel(ev) {
   ev.preventDefault();
   ev.stopPropagation();
   if (!ev.deltaY) return;
-  const el = term.element || host.value;
-  const rect = el ? el.getBoundingClientRect() : null;
-  const { col, row } = cellOfPoint(rect, ev.clientX, ev.clientY, term.cols, term.rows);
   const res = wheelInputs({
     acc: wheelState.acc,
     lastAt: wheelState.lastAt,
@@ -148,10 +144,6 @@ function onWheel(ev) {
     deltaY: ev.deltaY,
     deltaMode: ev.deltaMode,
     piScreen,
-    cols: term.cols,
-    rows: term.rows,
-    col,
-    row,
   });
   wheelState.acc = res.acc;
   wheelState.lastAt = res.lastAt;
