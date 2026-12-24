@@ -7,6 +7,7 @@
 **把 Markdown 文件夹原样变成网站**的个人知识库：`notes/` 里怎么建文件夹，页面就怎么显示；
 文件增删改**实时生效**（服务端扫盘 + SSE 推送，不用重启、不用重新 build）。
 定位是长期积累知识的地方 —— 纯前端 + 一个极小的 Node 服务，**无数据库、无账号、无登录**，内容就是磁盘上的 `.md`。
+**`notes/` 是用户从 2026-12-24 起的长期笔记本**（真实内容目录，不是演示项目）：新笔记直接放进对应的主题文件夹（如 `SaaS/`）。
 
 - 目录结构 = 页面导航（左侧目录树 / 文件夹页 / 面包屑全部由 `notes/` 真实结构生成）
 - 每篇文章可写 `[[文档名]]` 双向链接，被引用方自动出现「反向链接」
@@ -17,11 +18,8 @@
 ```text
 blog/
 ├── notes/                       # ★ 内容目录（唯一事实来源）：文件夹=分类，.md=文章
-│   ├── 说明/开始使用.md          # 用法说明（frontmatter / 双链 / 图片 / 命令）
-│   ├── 技术/
-│   │   ├── Markdown 语法速查.md
-│   │   └── 前端/Vite 笔记.md     # 演示多级文件夹
-│   └── 读书笔记/人月神话.md
+│   └── SaaS/                    # 用户自己的笔记（按主题建文件夹，可多级）
+│       └── SaaS期初期末数据5张表逻辑说明.md
 ├── server/
 │   ├── content.mjs              # scanNotesDir（递归扫盘）/ readSiteContent（两遍解析+双链索引+反向链接+图片改写）/ watchNotesDir
 │   ├── api.mjs                  # /api/site、/api/events(SSE)、/api/asset?path=；createSiteApi 中间件（dev/preview/prod 共用）
@@ -70,6 +68,7 @@ App.vue → hash 路由切换 Doc / Dir / Home / Tag；SSE change → refreshSit
 - **实时性不能退化**：`/api/site` 不缓存；SSE 断线由 EventSource 自动重连，重连 `ready` 时补拉一次。
 - **`.gitignore` 里的 `notes/` 不要加忽略规则**（只忽略 `~` / `~$` 临时文件）。
 - **不改用户原有笔记文件名**：文章 slug = 相对 `notes/` 的路径去掉 `.md`，改名会让旧链接/双链失效。
+- **`notes/` 是用户真实笔记**（2026-12-24 起）：不再放演示/示例文章；用户说「记到笔记里 / 写份 markdown 记录在笔记中」时写到 `notes/`（按主题选文件夹，frontmatter 见 README）。
 - **字体只用本地打包**：`@fontsource-variable/newsreader`（拉丁/标题衬线，由 `main.js` import），中文走系统字体栈；**禁止 Google Fonts CDN**（国内不可达，页面会卡住）。
 - **图标用内联 SVG**（stroke 1.7，随文字色），不用 emoji / 字符画当图标。
 
@@ -98,8 +97,8 @@ npm run new -- "我的新文章" --tags 随笔,技术 --dir 技术/前端
 | `src/App.vue` | `expandPath` 保证当前文档/目录所在分支自动展开；搜索框在 doc/dir 页输入会跳回 `#/`；`document.title` 跟随路由 |
 | `vite.config.js` | `blogContentPlugin`：`configureServer` / `configurePreviewServer` 挂 `createSiteApi`；`generateBundle` emit `content.json`（静态托管的离线快照） |
 | `src/components/PostView.vue` | TOC 锚点用 `@click.prevent` + `scrollIntoView`（不能改 location.hash，否则会触发路由）；`scrollTo` 在 `nextTick` 后滚动；**宽屏（≥1240px）目录固定在右侧 sticky 栏**（`.toc-rail`），滚动用 rAF 节流的 scroll-spy 高亮当前章节（`activeId`，滚到底兜底最后一条），窄屏回退到折叠式 `<details class="toc-inline">` |
-| 视觉主题 | 纸墨书桌：暖白纸底 + 墨色文字 + 黛青点缀；衬线 `Newsreader Variable` 只作用于拉丁字母（中文逐字回退系统无衬线），文章列表用细线分隔的编辑式行而不是卡片堆；`body::before` 有一层很淡的纸面颗粒 |
-| `notes/` 示例 | 4 篇示例同时兼做渲染样例：`开始使用`（用法）、`Markdown 语法速查`（语法/代码块/表格/任务列表）、`Vite 笔记`（多级目录 + order）、`人月神话`（跨年日期/引用） |
+| 视觉主题 | 纸墨书桌：暖白纸底 + 墨色文字 + 黛青点缀；衬线 `Newsreader Variable` 只作用于拉丁字母（中文逐字回退系统无衬线），文章列表用细线分隔的编辑式行而不是卡片堆；`body::before` 有一层很淡的纸面颗粒；**内容区铺满视口宽度**（2026-12-24：去掉 `--maxw:1320px` / `.content` 860·980 / `.post-view` 760·980 限制，宽屏为左树 250px + 正文 + 右侧 208px sticky 目录） |
+| `notes/` | 用户自己的笔记（2026-12-24 起，示例文章已移除）：文件夹=分类；笔记用 frontmatter（`title/date/tags/summary/order`），文件名尽量与标题一致方便 `[[双链]]` 按文件名解析 |
 
 ## ANTI-PATTERNS
 - 把文章内容 import 进 bundle（旧做法 `import.meta.glob`）—— 那就不是实时读取了，必须走 `/api/site`。

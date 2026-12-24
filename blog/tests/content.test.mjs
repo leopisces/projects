@@ -6,6 +6,7 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { createSiteApi } from '../server/api.mjs'
+import { parsePost } from '../src/lib/posts.js'
 import {
   readSiteContent,
   resolveRelPath,
@@ -156,17 +157,41 @@ test('resolveRelPath / rewriteAssetUrls: 相对路径解析与越界拦截', () 
   assert.equal(rewriteAssetUrls('<img src="../../逃出去.png">', '技术/doc.md'), '<img src="../../逃出去.png">')
 })
 
-test('真实 notes/ 目录：包含示例文档与反向链接', () => {
-  const content = readSiteContent(path.join(projectRoot, 'notes'))
-  assert.equal(content.total >= 4, true)
-  const hello = content.docs['说明/开始使用']
-  assert.ok(hello)
-  assert.match(hello.html, /class="wikilink"/)
-  assert.ok(content.docs['技术/Markdown 语法速查'].backlinks.length >= 1)
-  assert.ok(content.docs['技术/前端/Vite 笔记'].backlinks.length >= 1)
-  // 树里应该能看到多级文件夹
-  const tech = content.tree.children.find((child) => child.name === '技术')
-  assert.ok(tech.children.some((child) => child.type === 'dir' && child.name === '前端'))
+test('真实 notes/ 目录：页面数据与磁盘上的笔记一一对应（不依赖示例文章）', () => {
+  const notesDir = path.join(projectRoot, 'notes')
+  const { files, dirs } = scanNotesDir(notesDir)
+  const content = readSiteContent(notesDir)
+
+  assert.equal(content.rootName, 'notes')
+
+  // 磁盘上每个非 draft 的 .md 都成为一篇文档，slug = 相对路径去掉 .md
+  const expectedSlugs = files
+    .map((file) => parsePost(file.path, file.raw))
+    .filter((post) => !post.draft)
+    .map((post) => post.slug)
+  assert.deepEqual(Object.keys(content.docs).sort(), [...expectedSlugs].sort())
+  assert.equal(content.total, expectedSlugs.length)
+
+  // 目录结构 = 磁盘结构：所有子文件夹（含空文件夹）都出现在目录树里
+  const collectDirPaths = (node, base = '') => {
+    const out = []
+    for (const child of node.children || []) {
+      if (child.type !== 'dir') continue
+      const rel = base ? `${base}/${child.name}` : child.name
+      out.push(rel)
+      out.push(...collectDirPaths(child, rel))
+    }
+    return out
+  }
+  const treeDirs = collectDirPaths(content.tree).sort()
+  assert.deepEqual(treeDirs, [...dirs].sort())
+
+  // 文档标题 / 摘要都应来自文件内容（有则用 frontmatter，缺省用文件名 / 正文）
+  for (const post of files.map((file) => parsePost(file.path, file.raw)).filter((p) => !p.draft)) {
+    const doc = content.docs[post.slug]
+    assert.equal(doc.title, post.title)
+    assert.ok(doc.html.length > 0)
+  }
 })
 
 /* ---------------- API：/api/site、/api/asset、SSE ---------------- */

@@ -14,7 +14,7 @@
 | `xw/` | 小歪机器人 v2：ESP32-S3 固件成品 + 3D 模型（纯交付物，无源码） | 二进制交付物 | 固件 0.0.56 | `xw/AGENTS.md` |
 | `rea/` | 逆向分析工作区：NES ROM 逆向 + Python 复刻版（Battle City） | Python 3.12 + pygame + numpy，自写 6502 反汇编器 | — | `rea/battle-city/REPORT.md`、`sound/README.md` |
 | `self-growth/` | 成长账本 PWA：一句话记成长，AI 判维度打分 + 等级 | Vue 3 + Vite 6，**纯前端无后端**，数据 localStorage | 0.1.0 | `self-growth/AGENTS.md`、`self-growth/docs/体系设计.md` |
-| `blog/` | 个人知识库 / 博客：`notes/` 文件夹怎么建页面就怎么显示（实时读取 Markdown 目录树） | Vue 3 + Vite 6 + Node http（无框架） | 0.1.0 | `blog/AGENTS.md`、`blog/README.md` |
+| `blog/` | 个人知识库 / 博客（**用户的长期笔记目录：`blog/notes/`**，2026-12-24 起）：`notes/` 文件夹怎么建页面就怎么显示（实时读取 Markdown 目录树） | Vue 3 + Vite 6 + Node http（无框架） | 0.1.0 | `blog/AGENTS.md`、`blog/README.md` |
 
 ## STRUCTURE
 ```text
@@ -189,5 +189,5 @@ python python/battle_city.py --rom battle_city.nes --scale 1 --top --borderless
 - `translator` 的 `bridge.js` 以 `world: "MAIN"` 注入，需要 Chrome 111+；Ark Base URL 必须 `/api/coding/v3`。
 - `rea/battle-city` 的 ROM 是 Namco《Battle City》(1985)，NROM-128 / mapper 0，24,592 字节，md5 `cd4fe2e78df0696dbe652f02c19541a1`；**ROM 本体不入库**，克隆后自行放入并跑 `tools/` 脚本重新生成产物。
 - `rea` 的分析立场：结论要能追溯到地址或代码字节；未验证的推断必须在文档里标 ⚠️（当前音效槽 7/14/9/6/10/16/17 的语义仍是推断）。
-- **`blog/`（2026-12-24 新增）**：个人知识库 —— `notes/` 里文件夹怎么建、页面就怎么显示（递归扫盘 + `fs.watch` + SSE 实时刷新）；`[[双链]]` + 反向链接、全文搜索高亮、图片随笔记实时读取；浅色纸墨主题（本地打包 Newsreader 衬线，无 CDN）。**内容只认 `notes/`，`node_modules/` 与 `dist/` 不入库。**
+- **`blog/`（2026-12-24 新增）**：个人知识库 —— `notes/` 里文件夹怎么建、页面就怎么显示（递归扫盘 + `fs.watch` + SSE 实时刷新）；`[[双链]]` + 反向链接、全文搜索高亮、图片随笔记实时读取；浅色纸墨主题（本地打包 Newsreader 衬线，无 CDN）。**`blog/notes/` 是用户的长期笔记目录（2026-12-24 起）：用户说「记笔记 / 写份 markdown 记录在笔记中」就写到 `D:\Codes\projects\blog\notes\<主题>/`（文件头带 frontmatter，不改已有笔记文件名）；内容只认 `notes/`，`node_modules/` 与 `dist/` 不入库。**
 - 最近工作区状态（2026-11-08）：新增 `self-growth/`（成长账本 PWA，规则文档外置到 `public/rulebook.md`，统计含能力雷达 + 月度账本）；此前 2026-10-30 新增 `rea/`（`88fa5f3`）；ompcb 备份三写落地（`0df1669` 起）；translator 停在 v1.14.4（DeepSeek 模型白名单，默认 `deepseek-flash`）。

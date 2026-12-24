@@ -27,7 +27,8 @@
 
   --radius: 12px;
   --radius-sm: 8px;
-  --maxw: 1320px;
+  /* 内容区铺满视口宽度（不再限制 1320px）；只在窄屏保留边距 */
+  --maxw: none;
 
   --font-ui:
     -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB',
@@ -313,11 +314,10 @@ svg {
 
 .content {
   min-width: 0;
-  max-width: 860px;
 }
-/* 文章页要放下右侧固定目录栏，放宽一些 */
+/* 文章页要放下右侧固定目录栏（内容区已铺满，不再限宽） */
 .content-wide {
-  max-width: 980px;
+  max-width: none;
 }
 
 /* ---------------- 侧栏：目录卡片 ---------------- */
@@ -885,7 +885,7 @@ svg {
 /* ---------------- 文章页 ---------------- */
 .post-view {
   display: block;
-  max-width: 760px;
+  max-width: none;
 }
 
 .post-main {
@@ -1063,7 +1063,7 @@ svg {
     display: grid;
     grid-template-columns: minmax(0, 1fr) 208px;
     column-gap: 32px;
-    max-width: 980px;
+    max-width: none;
     align-items: start;
   }
   .toc-inline {

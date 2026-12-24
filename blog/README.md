@@ -20,12 +20,12 @@ npm run dev        # http://localhost:5179   开发预览（实时读 notes/）
 npm run build      # → dist/（含 content.json 快照）
 npm start          # http://localhost:5180   生产：静态站 + 实时 API
 npm test           # node:test 单元测试
-npm run new -- "我的新文章" --tags 随笔,技术 --dir 技术/前端   # 生成一篇新笔记
+npm run new -- "我的新文章" --tags 随笔,技术 --dir SaaS   # 生成一篇新笔记
 ```
 
 ## 写一篇笔记
 
-在 `notes/` 里任意建文件夹、放 `.md` 即可：
+`notes/` 是长期记笔记的地方：在里任意建文件夹（主题），再把 `.md` 放进去即可（也可以直接 `npm run new` 生成）：
 
 ```markdown
 ---
@@ -36,7 +36,7 @@ summary: 列表里显示的一句话摘要
 order: 1
 ---
 
-正文用 Markdown 写，可以引用其它笔记：[[Markdown 语法速查]]、[[技术/前端/Vite 笔记|Vite 笔记]]。
+正文用 Markdown 写，可以引用其它笔记：[[另一篇笔记]]、[[SaaS/SaaS期初期末数据5张表逻辑说明|别名]]。
 ```
 
 | frontmatter | 说明 |
