@@ -97,7 +97,7 @@ npm run new -- "我的新文章" --tags 随笔,技术 --dir 技术/前端
 | `src/App.vue` | `expandPath` 保证当前文档/目录所在分支自动展开；搜索框在 doc/dir 页输入会跳回 `#/`；`document.title` 跟随路由 |
 | `vite.config.js` | `blogContentPlugin`：`configureServer` / `configurePreviewServer` 挂 `createSiteApi`；`generateBundle` emit `content.json`（静态托管的离线快照） |
 | `src/components/PostView.vue` | TOC 锚点用 `@click.prevent` + `scrollIntoView`（不能改 location.hash，否则会触发路由）；`scrollTo` 在 `nextTick` 后滚动；**宽屏（≥1240px）目录固定在右侧 sticky 栏**（`.toc-rail`），滚动用 rAF 节流的 scroll-spy 高亮当前章节（`activeId`，滚到底兜底最后一条），窄屏回退到折叠式 `<details class="toc-inline">` |
-| 视觉主题 | 纸墨书桌：暖白纸底 + 墨色文字 + 黛青点缀；衬线 `Newsreader Variable` 只作用于拉丁字母（中文逐字回退系统无衬线），文章列表用细线分隔的编辑式行而不是卡片堆；`body::before` 有一层很淡的纸面颗粒；**内容区铺满视口宽度**（2026-12-24：去掉 `--maxw:1320px` / `.content` 860·980 / `.post-view` 760·980 限制，宽屏为左树 250px + 正文 + 右侧 208px sticky 目录） |
+| 视觉主题 | 纸墨书桌：暖白纸底 + 墨色文字 + 黛青点缀；衬线 `Newsreader Variable` 只作用于拉丁字母（中文逐字回退系统无衬线），文章列表用细线分隔的编辑式行而不是卡片堆；`body::before` 有一层很淡的纸面颗粒；**内容区铺满视口宽度**（2026-12-24：去掉 `--maxw:1320px` / `.content` 860·980 / `.post-view` 760·980 限制，宽屏为左树 250px + 正文 + 右侧 sticky 目录卡片 `clamp(238px, 16.5vw, 286px)`，卡片带边框/圆角/半透明白底，当前章节为黛青浅底 + 左侧竖条） |
 | `notes/` | 用户自己的笔记（2026-12-24 起，示例文章已移除）：文件夹=分类；笔记用 frontmatter（`title/date/tags/summary/order`），文件名尽量与标题一致方便 `[[双链]]` 按文件名解析 |
 
 ## ANTI-PATTERNS
