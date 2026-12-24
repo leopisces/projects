@@ -9,6 +9,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { registerPane, unregisterPane, attach, sendInput, sendResize, state } from './client.js';
 import { stripTerminalColorReplies } from './terminal-replies.js';
+import { terminalClipboardKey } from './terminal-clipboard.js';
 import { wheelInputs } from './terminal-wheel.js';
 import { createFileLinkProvider } from './file-links.js';
 import { XTERM_THEME, XTERM_FONT_FAMILY } from './xterm-theme.js';
@@ -48,17 +49,21 @@ function activate() {
 function installClipboard() {
   term.attachCustomKeyEventHandler((ev) => {
     if (ev.type !== 'keydown') return true;
-    const mod = ev.ctrlKey || ev.metaKey;
-    const key = ev.key.toLowerCase();
-    if (mod && key === 'c') {
-      if (ev.shiftKey || term.hasSelection()) {
-        const sel = term.getSelection();
-        if (sel) navigator.clipboard?.writeText(sel).catch(() => {});
-        return false;
-      }
-      return true; // 没有选中时 Ctrl+C 照常发给终端
+    const action = terminalClipboardKey(ev, term.hasSelection());
+    if (action === 'pass') return true; // 其它键 / 无选区 Ctrl+C（^C）交 xterm 默认处理
+    if (action === 'copy') {
+      // Ctrl+C 有选区 / Ctrl+Shift+C：把选区写进剪贴板
+      const sel = term.getSelection();
+      if (sel) navigator.clipboard?.writeText(sel).catch(() => {});
+      return false;
     }
-    if (mod && key === 'v') {
+    if (action === 'paste') {
+      // Ctrl+V：自己读剪贴板发给 PTY。
+      // 必须 preventDefault：xterm 的 custom key handler 返回 false 只是「xterm 不处理这个键」，不会阻止
+      // 浏览器默认动作；不拦的话原生 paste 事件照样落到 xterm 的隐藏 textarea 上、xterm 再发一遍 → 粘两份。
+      // 也不交给 xterm 原生 paste：它把换行统一成 \r，而 ConPTY 会吃掉 bracketed paste 标记，
+      // pi 拿到 \r 会当成回车 → 多行粘贴被提交。原样发剪贴板文本（保留 \n）才行。
+      ev.preventDefault();
       navigator.clipboard
         ?.readText()
         .then((text) => {

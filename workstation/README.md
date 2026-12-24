@@ -68,7 +68,7 @@ npm run serve            # 只起服务（node server/index.js，默认 127.0.0.
 - **左侧会话列表按创建日期分组**：`今天 / 昨天 / MM-DD`（跨年 `YYYY-MM-DD`），组内创建时间倒序；**今天的分组默认展开，其它日期默认折叠**，点组标题可展开/收起（显式状态存 localStorage `workstation.dayCollapsed`，旧版 `workstation.collapsedDays` 自动迁移）。
 - **真 PTY**：`pi`、`vim` 等交互程序可用；窗口大小自适应（FitAddon + resize）；256K 字符输出缓冲，切换会话不丢 scrollback，重连后回放。
 - **拖文件到窗口主区**：从资源管理器拖一个或多个文件到窗口主区（终端/顶栏/空白处，整块主区会亮蓝色虚线框），自动把文件完整路径插入当前会话的终端输入行；含空格的路径自动加双引号，多个用空格连接；没打开会话时提示先开会话。Electron 端由 `electron/preload.cjs` 用 `webUtils.getPathForFile` 取真实路径（Electron 32+ 已无 `File.path`），浏览器模式回退用文件名；拖到侧栏/窗口外沿会被拦下，不会让窗口导航到文件。
-- **终端**：xterm.js 深色主题；`Ctrl+Shift+C/V` 复制粘贴，选中时 `Ctrl+C` 复制；F12/Ctrl+Shift+I 开发者工具，Ctrl+R/F5 刷新。
+- **终端**：xterm.js 深色主题；`Ctrl+Shift+C/V` 复制粘贴，选中时 `Ctrl+C` 复制；`Ctrl+V` 粘一次（`TerminalPane.vue` 的 `installClipboard` 先 `preventDefault` 再自己 `readText` 发 input——不拦原生 paste 会粘两份，交回 xterm 原生 paste 会把换行改成 `\r` 且 ConPTY 吃掉 bracketed paste 标记导致 pi 把多行粘贴当回车提交）；F12/Ctrl+Shift+I 开发者工具，Ctrl+R/F5 刷新。
 - **滚轮**：pi 会话里滚轮 = 逐行滚动（每格 3 行，VSCode 手感）：pi 跑 fullscreen，滚轮转成 F9/F10 按键（`tui.altScreen.lineUp: f9` / `lineDown: f10`，服务端启动时由 `server/pi-keybindings.js` 幂等合并进 `~/.pi/agent/keybindings.json`；SGR 鼠标滚轮序列会被 ConPTY 输入侧丢弃，不要用）；普通 cmd 输出、项目日志仍走终端自带的滚动历史。
 - **终端里的链接可点击**：pi 输出里的本地路径（`D:/…` / `C:\…` / `~\…`，允许空格与中文）左键点一下用系统默认程序打开（Windows 10 的 ConPTY 会把 OSC 8 链接属性浇掉，所以按文本扫描识别，`file-links.js`）；`http(s)://` 链接同样点开走系统浏览器；文件不存在时不动作。
 - **pi 用默认 fullscreen + `--use-theme dark`**：Workstation 终端是固定深色，`--use-theme dark` 不依赖终端颜色查询（ConPTY 会吃掉 OSC 回复，`theme: system` 会退化成灰白、`$` 块背景消失）；不用 `--tui-mode regular`——regular 在长会话时偶发整篇重印（清屏+清滚动历史），会看到内容突然跳回最前面、疯狂往下翻页。
@@ -116,6 +116,7 @@ workstation/
 │       ├── syntax.js               # 代码语法着色（highlight.js + 行切分 + 彩虹括号，纯函数）
 │       ├── FilePreviewPane.vue / DiffPane.vue  # 文件预览 / 改动 diff（v-html 上色）
 │       ├── terminal-replies.js     # 过滤 xterm 自动回复的 OSC 颜色查询
+│       ├── terminal-clipboard.js   # 终端剪贴板快捷键判定（Ctrl+V 粘一次 / Ctrl+C 复制，纯函数）
 │       ├── RenameDialog.vue / style.css
 ├── test/              # node --test
 ├── scripts/{start.bat, build-exe.mjs}
