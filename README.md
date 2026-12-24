@@ -1,11 +1,13 @@
 # Projects
 
-个人项目仓库，目前包含四个相互独立的项目（无 workspace，各自有 `.gitignore` 与 `AGENTS.md`）：
+个人项目仓库，包含若干相互独立的项目（无 workspace，各自有 `.gitignore` 与 `AGENTS.md`）：
 
 - **Inline Web Translator**：Chrome 扩展，把网页正文与视频字幕逐句翻译成简体中文，支持 Google、DeepSeek、火山方舟三种引擎。
 - **OMPCB**：PCB 打样物料管理工具，BOM 清单与库存台账按制造商料号自动关联。
 - **xw**：小歪机器人 v2 的交付物仓库（ESP32-S3 固件成品 + 3D 模型），无源码。
 - **rea**：逆向分析工作区。对 NES ROM（Battle City）做完整逆向，带一个图形/地图/音频全部取自 ROM 的 Python 复刻版。
+- **self-growth**：成长账本 PWA，一句话记成长，AI 判维度打分 + 等级。
+- **blog**：个人知识库，`notes/` 文件夹怎么建页面就怎么显示（实时读取 Markdown 目录树，支持 `[[双链]]` / 反向链接 / 搜索高亮）。
 
 ## 项目列表
 
@@ -15,6 +17,8 @@
 | [ompcb](./ompcb/) | PCB 打样物料管理：BOM 清单 + 库存台账 | Vue 3 + Element Plus + Vite 6 / Express 4 + SQLite | 1.0.0 | [项目 README](./ompcb/README.md) |
 | [xw](./xw/) | 小歪机器人 v2：固件成品 + 3D 模型（纯交付物） | ESP32-S3 固件 / STP 模型 | 固件 0.0.56 | [说明](./xw/AGENTS.md) |
 | [rea](./rea/) | 逆向分析工作区：NES ROM 逆向 + Python 复刻版 | Python + pygame | — | [逆向报告](./rea/battle-city/REPORT.md) |
+| [self-growth](./self-growth/) | 成长账本 PWA：一句话记成长，AI 判维度打分 | Vue 3 + Vite 6（纯前端） | 0.1.0 | [项目说明](./self-growth/AGENTS.md) |
+| [blog](./blog/) | 个人知识库：notes/ 文件夹实时变成网站 | Vue 3 + Vite 6 + Node http | 0.1.0 | [项目说明](./blog/README.md) |
 
 > 各项目的开发规则在各自目录的 `AGENTS.md`（ompcb 另有 `CLAUDE.md` 与 `docs/开发规范.md`）；仓库级交叉规则见根 [`AGENTS.md`](./AGENTS.md)。
 

@@ -1,0 +1,26 @@
+{
+  "name": "blog",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "个人博客：notes/ 文件夹怎么建，网站就怎么显示（实时读取 Markdown 目录结构）",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "start": "node server/index.mjs",
+    "preview": "vite preview",
+    "new": "node scripts/new-post.mjs",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "@fontsource-variable/newsreader": "^5.3.1",
+    "highlight.js": "^11.11.1",
+    "markdown-it": "^14.1.0",
+    "markdown-it-task-lists": "^2.1.1",
+    "vue": "^3.5.13"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^5.2.1",
+    "vite": "^6.0.7"
+  }
+}
