@@ -6,15 +6,15 @@
 :root {
   color-scheme: light;
 
-  --paper: #faf8f3;
-  --paper-deep: #f3efe5;
+  --paper: #f4f1e9;
+  --paper-deep: #ebe6da;
   --sheet: #ffffff;
   --ink: #1f2630;
   --ink-body: #2c3644;
   --ink-soft: #525d6b;
   --ink-faint: #6b7482;
-  --line: #e5dfd2;
-  --line-strong: #cfc6b4;
+  --line: #e3dccb;
+  --line-strong: #cdc4b1;
   --accent: #1b6b5a;
   --accent-strong: #124e41;
   --accent-wash: rgba(27, 107, 90, 0.08);
@@ -106,7 +106,7 @@ svg {
   position: sticky;
   top: 0;
   z-index: 20;
-  background: rgba(250, 248, 243, 0.88);
+  background: rgba(244, 241, 233, 0.92);
   backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--line);
 }
@@ -698,6 +698,11 @@ svg {
 /* ---------------- 文章列表（编辑式行，不用卡片堆） ---------------- */
 .post-list {
   display: block;
+  padding: 4px 22px 6px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--sheet);
+  box-shadow: 0 1px 2px rgba(31, 38, 48, 0.025);
 }
 
 .post-card {
@@ -709,8 +714,8 @@ svg {
 
 .post-link {
   display: block;
-  padding: 18px 12px 17px;
-  margin: 0 -12px;
+  padding: 17px 14px 16px;
+  margin: 0 -14px;
   border-radius: 10px;
   color: inherit;
   transition: background 0.18s var(--ease);
@@ -885,6 +890,11 @@ svg {
 
 .post-main {
   min-width: 0;
+  padding: 28px 40px 34px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--sheet);
+  box-shadow: 0 1px 2px rgba(31, 38, 48, 0.03);
 }
 
 .post-header {
@@ -1556,6 +1566,17 @@ mark {
   }
   .post-view {
     max-width: none;
+  }
+  .post-main {
+    padding: 20px 18px 24px;
+    border-radius: 14px;
+  }
+  .post-list {
+    padding: 2px 14px 4px;
+  }
+  .post-link {
+    padding: 15px 10px 14px;
+    margin: 0 -10px;
   }
   .toc-list {
     columns: 1;
