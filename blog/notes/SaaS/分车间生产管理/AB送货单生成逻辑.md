@@ -219,17 +219,33 @@ ORDER BY sc.scantime DESC, c.fid DESC
 
 ### 3.0 分工厂下拉 & 列表查询（按 AB / 分厂分开查）
 
-- **分工厂下拉** `GetFcyscjFacListAsync`：原 `fid>4` 的分厂 + **AB 车间（2 海拓B车间 / 3 海拓A车间，显示 `a_factory.realname` 中文名）**：
+- **分工厂下拉** `GetFcyscjFacListAsync`：原 `fid>4` 的分厂 + **AB 车间（2=HT-B01 海拓B / 3=HT-A01 海拓A），统一显示 `a_factory.fname`**（不用 realname 中文名）：
   ```sql
-  SELECT fid, CASE WHEN fid IN (2,3) THEN COALESCE(NULLIF(realname,''), fname) ELSE fname END AS fname
+  SELECT fid, fname
   FROM a_factory WHERE fislock=0 AND typeid=0 AND (fid>4 OR fid IN (2,3)) ORDER BY fid
   ```
-  前端下拉：`全部(0)` + `海拓B车间` + `海拓A车间` + 各分厂。
-- **列表** `GetFcyscjListAsync`：`isAbList = facid != null && AbFactoryIds.Contains(facid)`
-  - **选 AB 车间（2/3）→ 走「成品检查扫码」数据源**（同 AB送货单生成 口径）：主表 `c_drawdetail`（`c_draw` 按 fcode 去重）+ `INNER JOIN` 成品检查扫码汇总子查询 `sc`（`fstatus=11`、`ewm.factoryid IN (2,3)`、`DISTINCT ON (fcode)` 去重、`NOT EXISTS c_factorydetail(ewm=流转单号)` 排除历史自动验收、`GROUP BY fpid` 出 `jcsl`）；过滤 `c.sl-getsl>0 AND jcsl>0`；
-    **待验收量 `wwc = LEAST(sl - getsl, GREATEST(jcsl - getsl, 0))`**（只算成品检查过、还没验收的数量；前端「本次数量 ≤ 未验收」校验因此自动被成品检查数兜住）；
-  - **选分厂（fid>4）/ 不选 → 原逻辑**：`c_drawdetail` 未验收 `sl-getsl>0`（不选时 `d.traderid>4`，不含 AB 车间）。
+  前端下拉：`全部(0)` + `HT-B01`（fid=2 海拓B）+ `HT-A01`（fid=3 海拓A）+ 各分厂（`FC-xxx`）—— **统一显示 `a_factory.fname`，不用 realname 中文名**。
+- **列表** `GetFcyscjListAsync`：两个 SQL 各抽一个静态方法（`BuildFcyscjFcListSql` / `BuildFcyscjAbListSql`，入参 `facCond` + `commonFilter`=合同号/客户/规格/交货日期公共过滤）
+  - **选 AB 车间（2/3）→ 只查 AB 侧 SQL**（`BuildFcyscjAbListSql`，同 AB送货单生成 口径）：主表 `c_drawdetail`（`c_draw` 按 fcode 去重）+ `INNER JOIN` 成品检查扫码汇总子查询 `sc`（`fstatus=11`、`ewm.factoryid IN (2,3)`、`DISTINCT ON (fcode)` 去重、`NOT EXISTS c_factorydetail(ewm=流转单号)` 排除历史自动验收、`GROUP BY fpid` 出 `jcsl`）；过滤 `c.sl-getsl>0 AND jcsl>0`；`facCond = AND d.traderid=@facid`；
+    **待验收量 `wwc = LEAST(sl - getsl, GREATEST(jcsl - getsl, 0))`**；带出 `CAST(COALESCE(sc.jcsl,0) AS double precision) AS jcsl`（成品检查数）；
+  - **选分厂（fid>4）→ 只查分厂侧 SQL**（`BuildFcyscjFcListSql`，原逻辑 `c_drawdetail` 未验收 `sl-getsl>0`）：`facCond = AND d.traderid=@facid`；`jcsl` 固定 `CAST(NULL AS double precision)`；
+  - **全部（0/null）→ 两路都查再合并**（不是只查分厂）：`SELECT * FROM ( 分厂侧(facCond=" AND d.traderid>4") UNION ALL AB侧(facCond=" AND d.traderid IN (2,3)") ) u ORDER BY fid`。
+    （原因：两路口径不同 —— AB 走成品检查扫码数据源，不能只靠 `d.traderid>4` 一条件；2026-12-25 用户反馈「全部」检索不到 AB 的成品检查记录 → 改合并。合并时两 SELECT 列顺序/类型必须一致，`jcsl` 都放在 `wwc` 之后；`@facid` 参数只在非全部时加）
 - **AB 列表验收后也不跳转打印流转单**：`fcyscjnew` 的 `isInternalDeliveryCode()`：有 `scanCode` 时看 `/^NB/i`；没扫码（列表查询）时看 `form.facid ∈ {2,3}`。
+
+### 3.0.1 本次数量两级校验：① ≤ 成品检查数（AB）② ≤ 未验收
+
+**规则**（用户口径 2026-12-25）：① 首先不能超过**成品检查数**（`jcsl`，AB 车间行）；② 其次不能超过**未验收**（`wwc`，所有行）。
+> 注意两条都要有：例：分配 40 / 已验收 30 / 未验收 10 / 成品检查数 40 → 本次填 40 **不超成品检查数、但超未验收 10** → 提示「验收数量不能大于未验收，请检查！」；填 60 → 提示「本次数量不能大于成品检查数，请检查！」。
+
+- `FcyscjListVO` 新增 **`jcsl`（成品检查数）**：AB 侧 SQL `CAST(COALESCE(sc.jcsl,0) AS double precision) AS jcsl`；分厂侧 SQL 固定 NULL；扫送货单分支（`IsDeliveryBillScanCode`，FC/FCBL/NB 共用）同一子查询按 `c.fid` 带出 `jcsl`（fstatus=11 / ewm.factoryid IN (2,3) / DISTINCT ON (fcode) 去重 / NOT EXISTS c_factorydetail(ewm)）。
+- 前端 `fcyscjnew/index.vue`：
+  - 表格加「**成品检查数**」列（prop `jcsl`，位置：未验收 之后、本次数量 之前；分厂行空）；
+  - 统一校验方法 **`validateLzdsl(row)`**（返回提示文案，''=通过）：`isAbRow = row.traderid ∈ {2,3}`（按行判断，扫 NB / 选 AB 车间 / **选「全部」合并出来的 AB 行** 都校验）→ 先 `n > jcsl` 返回「本次数量不能大于成品检查数，请检查！」，再 `n > wwc` 返回「验收数量不能大于未验收，请检查！」；
+  - 超限时输入框**标红**：`el-input` 加 `:class="{ 'qty-invalid': !!validateLzdsl(scope.data) }"` + `:title`（hover 显示原因），scoped 样式 `.qty-invalid /deep/ .el-input__inner, .qty-invalid /deep/ .el-input__inner:focus { border-color:#f56c6c !important; background-color:#fef0f0 !important; color:#f56c6c !important; }`，值改合法后自动恢复；
+  - 三处调用：**输入即时**（`onLzdslInput`，@input，`$message.closeAll()` 后提示，输入 40 当场提示超未验收）、**扫码预填**（`onScan` 拿到行后若送货单数量超限当场提示）、**提交**（`onSubmitAcceptance` 逐行 validateLzdsl，不通过则中止不弹确认框）。
+- 后端 `SubmitFcyscjAsync` 阶段一兜底：① 原有 `num > item.wwc` → 「验收数量不能大于未验收，请检查！」；② `item.traderid ∈ AbFactoryIds(2,3)` 时查该分配行成品检查数（同口径 SQL）→ `num > jcsl` 抛 **「本次数量不能大于成品检查数，请检查！」**。
+- 注：AB 侧 `wwc = LEAST(sl−getsl, GREATEST(jcsl−getsl,0))` 本身就 ≤ jcsl；主要拦的是**扫 NB 送货单**（wwc = sl−getsl，可能 > 成品检查数）时超成品检查数的情况；而「超未验收」在所有行都可能发生（分配 40、已验收 30、成品检查 40、填 40）。
 
 ### 3.1 扫码分流（`CDrawdetailRepo.GetFcyscjScanAsync`）
 
@@ -346,6 +362,7 @@ if (ewms.length && !this.isInternalDeliveryCode()) {
   2. **列表主表改为 `c_drawdetail`**（原先是 `a_codescanrecord` ⋈ `a_contractorderewm` 当主表）：扫码记录同一流转单号可多条、流转单同 fcode 可多条、一个分配行可多张流转单 → 原写法会放大行（并顺带发现原写法**漏了 `fstatus=11` 过滤**，把导通等其它工序扫码也捞进来了）。现在扫码记录按 `fpid` 汇总成子查询（先 `DISTINCT ON (fcode)` 去重、再排除历史自动验收、再 `SUM(num)`/最新扫码/`STRING_AGG(fcode)`）；生成提交从「流转单号 `lzdh`」改为「分配明细 `fid`」；明细 `remark` 从「流转单号」改回「订单明细备注」；`c_draw` 也按 fcode 去重。
 - **2026-12-25 坑（已修）**：混客户 AB 送货单主表 `TraderName` 写成 `''` → 已生成AB送货单列表 / 编辑弹窗的「客户名称」空白。改为 `ResolveAbDeliveryTraderName`（客户名去重「、」拼接，截 200；`TraderID` 仍为空）；测试库那张已生成的混客户单（`NB26122510502169639`）已回填 `上海机床电器厂有限公司、北京众仁智杰科技发展有限公司`（带备份/回滚）。
 - **2026-12-25 坑（已修）**：`AbDeliverySelectSql` 里 `d.traderid` / `o.traderid` 最初没写别名 → SqlSugar 按列名映射，`factoryid`（车间）映射不到 = null（`traderid` 还会被两列互相覆盖）→ 前端「请选择同一分车间的记录」校验、后端 `factoryIds.Count > 1` 校验全部形同虚设（选 A+B 车间也能建单），主表 `FactoryID` 也会是 null。修法：`d.traderid AS factoryid`、`o.traderid AS traderid`（VO 属性名就是靠列名映射）；并加了护栏断言别名存在 + 连库断言列表行 `factoryid ∈ {2,3}` / `traderid > 0` + 混车间生成抛「请选择同一分车间的记录生成送货单！」。
+- **2026-12-25 返工（按用户反馈）**：AB 验收校验「本次数量 ≤ 成品检查数」（VO `jcsl`、AB 列表/扫 NB 带出 jcsl、前端表格「成品检查数」列 + 超限提示、后端 Submit 兜底拦截）。
 - **2026-12-25 返工（按用户反馈）**：分车间验收(新) **分工厂下拉加 AB 车间（2/3）**；列表 `facid=AB` 走成品检查扫码数据源（`wwc = LEAST(sl-getsl, GREATEST(jcsl-getsl,0))`）、`facid=分厂/空` 走原未验收查询；AB 列表验收后也不跳转打印流转单。
 - **2026-12-25 返工（按用户反馈）**：分车间验收(新) 扫 NB 内部送货单验收后**不再跳转打印流转单**（`fcyscjnew`：`scanCode` + `isInternalDeliveryCode()`；FC/FCBL 仍照旧打印）。
 - **2026-12-25 返工（按用户反馈）**：去掉「同一家客户」限制——只限制同一个分车间，客户可混（后端删 `请选择同一家客户的记录生成送货单！` 校验、主表客户改 `singleTrader` 逻辑，前端删 traders 校验）。
