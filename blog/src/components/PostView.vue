@@ -90,7 +90,7 @@ watch(
 
 <template>
   <article class="post-view">
-    <div class="post-main">
+    <div class="post-main glass-specular">
       <nav class="breadcrumb" aria-label="路径">
         <a :href="buildDirHref('')">{{ rootName }}</a>
         <template v-for="crumb in crumbs" :key="crumb.path">
@@ -165,7 +165,7 @@ watch(
     </div>
 
     <!-- 宽屏：右侧固定目录（sticky），滚动时高亮当前章节 -->
-    <aside v-if="tocItems.length >= 2" class="toc-rail" aria-label="本页目录">
+    <aside v-if="tocItems.length >= 2" class="toc-rail glass-specular" aria-label="本页目录">
       <p class="toc-rail-title">本页目录</p>
       <ul class="toc-list">
         <li

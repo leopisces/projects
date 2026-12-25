@@ -165,6 +165,9 @@ watch(
 
 <template>
   <div class="app">
+    <!-- 四色光学弥散底板：玻璃后面必须有光，玻璃才有折射 -->
+    <div class="ambient-mesh" aria-hidden="true" />
+
     <header class="site-header">
       <div class="header-inner">
         <button
@@ -276,7 +279,7 @@ watch(
         </section>
 
         <template v-else>
-          <section v-if="route.name === 'home' && !query.trim()" class="hero">
+          <section v-if="route.name === 'home' && !query.trim()" class="hero glass-specular">
             <h1>{{ SITE.title }}</h1>
             <p class="hero-tagline">{{ SITE.tagline }}</p>
             <p class="hero-meta">

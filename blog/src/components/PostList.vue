@@ -19,7 +19,7 @@ const groups = computed(() => {
 </script>
 
 <template>
-  <section class="post-list" aria-label="文章列表">
+  <section class="post-list glass-specular" aria-label="文章列表">
     <div v-if="posts.length === 0" class="empty-state">
       <p class="empty-title">这里还没有文章</p>
       <p class="empty-hint">往 <code>notes/</code> 里放一个 <code>.md</code> 文件，页面会自动出现。</p>

@@ -9,7 +9,7 @@
 - **知识库**：`[[文档名]]` 双向链接 + 反向链接；全文搜索高亮；标签筛选；目录（TOC）；代码高亮；任务列表
 - **图片**：可直接放 md 旁边，自动走 `/api/asset` 实时读取
 - **零数据库 / 零账号**：内容就是磁盘上的 `.md`；`dist/` 打包后还能当静态站用（构建时快照）
-- **纸墨浅色主题**：暖白纸底 + 墨字 + 黛青点缀，标题衬线（Newsreader，本地打包）+ 中文系统字体，编辑式文章列表
+- **纸墨 × 苹果液态玻璃**：反泛白纸底 + 四色光学弥散光场，顶栏 / 侧栏 / 正文 / 目录都是半透玻璃（`backdrop-filter` 折射 + 镜面光泽 + 指针光斑）；标题衬线（Newsreader，本地打包）+ 中文系统字体，编辑式文章列表与横线表
 
 ## 快速开始
 
@@ -54,8 +54,8 @@ order: 1
 notes/      内容目录（文件夹=分类，.md=文章，全部入库）
 server/     扫盘 / API（/api/site、/api/events、/api/asset）/ 生产静态服务器
 src/lib/    纯函数：frontmatter、markdown、posts、tree、wiki、naming、highlight、router
-src/        Vue 3 界面（App + FolderTree / DirView / PostView / PostList）
-tests/      node:test（68 条）
+src/        Vue 3 界面（App + FolderTree / DirView / PostView / PostList）+ glass.js（指针镜面光斑）
+tests/      node:test（75 条）
 ```
 
 开发约定与坑见 [`AGENTS.md`](./AGENTS.md)。
