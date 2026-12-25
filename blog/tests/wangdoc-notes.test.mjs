@@ -7,38 +7,42 @@ import { readSiteContent, scanNotesDir } from '../server/content.mjs'
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const notesDir = path.join(projectRoot, 'notes')
-const ROOT = '王道教程/'
 
-/** wangdoc.com 8 本教材 → [笔记里的书目录名, 原站链接片段] */
-const BOOKS = [
-  ['HTML', '/html/'],
-  ['JavaScript', '/javascript/'],
-  ['ES6', '/es6/'],
-  ['TypeScript', '/typescript/'],
-  ['Web API', '/webapi/'],
-  ['C 语言', '/c/'],
-  ['Bash', '/bash/'],
-  ['SSH', '/ssh/'],
+/**
+ * wangdoc.com 8 本教材按主题归到三个分类目录（2026-12-25 重排后的布局）：
+ *   Web/      HTML · JavaScript · ES6 · TypeScript · Web API
+ *   Server/   C 语言
+ *   操作系统/  Bash · SSH
+ */
+const CATEGORIES = [
+  ['Web', [['HTML', '/html/'], ['JavaScript', '/javascript/'], ['ES6', '/es6/'], ['TypeScript', '/typescript/'], ['Web API', '/webapi/']]],
+  ['Server', [['C 语言', '/c/']]],
+  ['操作系统', [['Bash', '/bash/'], ['SSH', '/ssh/']]],
 ]
+const BOOK_DIRS = CATEGORIES.flatMap(([category, books]) => books.map(([book]) => `${category}/${book}`))
 
-// 真实 notes/ 目录扫一遍就够（整个文件的 3 条测试共用），别每条都重扫 256 篇
+// 真实 notes/ 目录扫一遍就够（整个文件的 3 条测试共用），别每条都重扫两百多篇
 const { files, dirs } = scanNotesDir(notesDir)
 const content = readSiteContent(notesDir)
-const bookFiles = files.filter((file) => file.path.startsWith(ROOT))
+const bookFiles = files.filter((file) => BOOK_DIRS.some((dir) => file.path.startsWith(`${dir}/`)))
 
-test('notes/王道教程：8 本教材都在，且每本书章节不为空', () => {
-  assert.ok(bookFiles.length > 0, 'notes/王道教程/ 下应该有笔记')
+test('notes 的 8 本教材归在 Web / Server / 操作系统 下，每本 ≥10 章', () => {
+  assert.ok(!dirs.includes('王道教程'), '旧的 notes/王道教程/ 应该已经拆掉')
 
-  for (const [book] of BOOKS) {
-    const bookDir = `${ROOT}${book}`
-    assert.ok(dirs.includes(bookDir), `缺少书目录：${bookDir}`)
-    const chapters = bookFiles.filter((file) => file.path.startsWith(`${bookDir}/`))
-    // 每本书至少 10 章（真实体量：HTML 16 / JS 81 / ES6 32 / TS 26 / Web API 22 / C 39 / Bash 21 / SSH 11）
-    assert.ok(chapters.length >= 10, `${book} 章节太少：${chapters.length}`)
+  for (const dir of BOOK_DIRS) {
+    assert.ok(dirs.includes(dir), `缺少书目录：notes/${dir}`)
+    const chapters = bookFiles.filter((file) => file.path.startsWith(`${dir}/`))
+    // 真实体量：HTML 16 / JS 81 / ES6 32 / TS 26 / Web API 22 / C 39 / Bash 21 / SSH 11
+    assert.ok(chapters.length >= 10, `${dir} 章节太少：${chapters.length}`)
   }
+  assert.equal(
+    bookFiles.length,
+    BOOK_DIRS.reduce((sum, dir) => sum + bookFiles.filter((f) => f.path.startsWith(`${dir}/`)).length, 0),
+    '有章节落在了这三类外',
+  )
 })
 
-test('notes/王道教程：每篇笔记 frontmatter 齐、渲染正常、有来源标注', () => {
+test('搬运来的每篇笔记 frontmatter 齐、渲染正常、有来源标注', () => {
   for (const file of bookFiles) {
     const post = parsePost(file.path, file.raw)
     const doc = content.docs[post.slug]
@@ -52,31 +56,23 @@ test('notes/王道教程：每篇笔记 frontmatter 齐、渲染正常、有来�
     assert.ok(!doc.html.includes('wikilink-missing'), `出现死链：${file.path}`)
     // 标题已提到 frontmatter，正文首行不该还留着一级标题
     assert.ok(!file.raw.startsWith('# '), `正文首行不该有一级标题：${file.path}`)
-    // 来源标注：总览指回 wangdoc.com / github.com/wangdoc，章节统一是 `> 搬运自 https://wangdoc.com/…`
-    if (file.path === `${ROOT}王道教程总览.md`) {
-      assert.ok(file.raw.includes('wangdoc.com'), `缺来源标注：${file.path}`)
-    } else {
-      assert.match(file.raw, /> 搬运自 \[https:\/\/wangdoc\.com\//, `来源标注格式不对：${file.path}`)
-    }
+    // 统一一行 `> 搬运自 https://wangdoc.com/…` 来源标注
+    assert.match(file.raw, /> 搬运自 \[https:\/\/wangdoc\.com\//, `来源标注格式不对：${file.path}`)
   }
 })
 
-test('notes/王道教程：总览一篇 + 目录树里 8 本书齐', () => {
-  const overview = content.docs[`${ROOT}王道教程总览`]
-  assert.ok(overview, '缺少总览笔记 notes/王道教程/王道教程总览.md')
+test('目录树里三个分类 + 8 本书齐，章节按 order 排', () => {
+  const findDir = (node, name) => (node.children || []).find((c) => c.type === 'dir' && c.name === name)
 
-  for (const [, sitePath] of BOOKS) {
-    assert.ok(
-      overview.html.includes(`https://wangdoc.com${sitePath}`),
-      `总览没列到原站链接：${sitePath}`,
-    )
+  for (const [category, books] of CATEGORIES) {
+    const catNode = findDir(content.tree, category)
+    assert.ok(catNode, `目录树里没有分类：${category}`)
+    for (const [book] of books) {
+      assert.ok(findDir(catNode, book), `目录树里 ${category} 下没有：${book}`)
+    }
   }
 
-  const node = content.tree.children.find((child) => child.type === 'dir' && child.name === '王道教程')
-  assert.ok(node, '目录树里没有「王道教程」')
-  const dirNames = node.children.filter((child) => child.type === 'dir').map((child) => child.name)
-  for (const [book] of BOOKS) assert.ok(dirNames.includes(book), `目录树缺少：${book}`)
-  // 章节按 order 排（HTML 第一本的第一章 = HTML 语言简介）
-  const htmlBook = node.children.find((child) => child.name === 'HTML')
+  // 章节按 order 排（HTML 第一本第一章 = HTML 语言简介）
+  const htmlBook = findDir(findDir(content.tree, 'Web'), 'HTML')
   assert.equal(htmlBook.children[0].title, 'HTML 语言简介')
 })
