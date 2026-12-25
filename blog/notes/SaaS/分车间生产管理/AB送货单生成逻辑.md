@@ -31,7 +31,7 @@ order: 4
 - 原自动逻辑的两块写入，**分车间验收(新) 提交本来就会做**（`ShouldCountStockBook(kc,xzs)` → `a_stock` 账面+流水；`c_factorydetail`；`c_drawdetail.getsl`），所以新流程不改验收口径，只改「谁触发」。
 - **列表主表 = `c_drawdetail`（分配明细）**，一行一个分配行（`fid` 唯一）。原因：扫码记录（同一流转单号可因重复扫/端位不同多条）与流转单（同 fcode 理论上可多行）都可能有「多条」，且**一个分配行本来就可能对应多张流转单**（正式库 12 月 A/B：5,100 个分配行里 4,320 个只有 1 张流转单，其余 2~23 张）——拿扫码记录/流转单当主表直接 JOIN 会把行放大、同一分配行重复展示、可送数量重复计，**必须用分配明细当主表**，扫码记录按 `ewm.fpid` 汇总成子查询。
 - AB 送货单 **单号 = `NB` + `yyMMddHHmmssfff` + 2 位随机数**（如 `NB26122510153012345`，与分厂单号 `FC…`/`FCBL…` 同编法）；主表 `type='ab'`。
-- **AB 车间 = 海拓A车间(3)、海拓B车间(2)**（原自动验收还含 47 海拓DY车间产品，本次按需求只做 A/B；量：正式库 2026-01~12 成品检查扫码 A=88,411 条 / B=11,648 条 / DY=58 条）。
+- **AB 车间 = HT-A01 海拓A(3)、HT-B01 海拓B(2)**（页面/列表/送货单主表 `FactoryName` 统一显示 `a_factory.fname`；原自动验收还含 47 海拓DY车间产品，本次按需求只做 A/B；量：正式库 2026-01~12 成品检查扫码 A=88,411 条 / B=11,648 条 / DY=58 条）。
 - 列表**不分页、一次全载**（要跨行勾选多张记录生成同一张送货单）。
 
 ### 菜单 / 入口
@@ -56,9 +56,9 @@ order: 4
 
 ```sql
 SELECT c.fid,                                              -- 分配明细主键（列表行唯一键，写送货单明细 DrawDetailID）
-       d.traderid,                                         -- 车间ID（2=海拓B车间 / 3=海拓A车间）
-       COALESCE(NULLIF(f.realname, ''), f.fname) AS fcname, -- 分车间名称（海拓A车间 / 海拓B车间）
-       f.fname AS factoryfname,                            -- a_factory.fname（HT-A01 / HT-B01）
+       d.traderid,                                         -- 车间ID（2=HT-B01 海拓B / 3=HT-A01 海拓A）
+       f.fname AS fcname,                                  -- 分车间名称 = a_factory.fname（HT-A01 / HT-B01，不用 realname 中文名）
+       f.fname AS factoryfname,                            -- 同 f.fname（HT-A01 / HT-B01）
        a.fid AS cid, a.sorderid, a.goodsid,                -- 订单明细 / 订单 / 货品
        o.fcode AS hth,                                     -- 合同号
        o.traderid, t.tradername,                           -- 客户ID / 客户名称
@@ -83,7 +83,7 @@ INNER JOIN (SELECT DISTINCT ON (fcode) fcode, traderid, createtime FROM c_draw O
 LEFT JOIN a_contractorderdetail a ON a.fid = c.cid  -- 料号/名称/规格/备注/交期/sorderid/goodsid
 LEFT JOIN a_contractorder o ON o.orderid = a.sorderid   -- 合同号/客户ID
 LEFT JOIN a_trader t ON t.traderid = o.traderid     -- 客户名称
-LEFT JOIN a_factory f ON f.fid = d.traderid         -- 车间名（realname 优先，如「海拓A车间」）
+LEFT JOIN a_factory f ON f.fid = d.traderid         -- 车间名 = f.fname（HT-A01 / HT-B01；不用 realname 中文名）
 INNER JOIN (
     -- 成品检查(FStatus=11)扫码记录：按分配明细 fpid 汇总成一个子查询
     SELECT sc1.fpid AS fid,
@@ -142,9 +142,9 @@ ORDER BY sc.scantime DESC, c.fid DESC
 
 ### 1.3 列表字段（前端）
 
-- 查询栏：**流转单号（`sc.lzdh ILIKE`，按汇总的流转单号串模糊匹配）、合同号、客户名称、货品规格（展开区）、分车间（全部 / 海拓A车间=3 / 海拓B车间=2）、扫码日期（起止，比 `sc.scantime`）** + 查询 / 重置 / 生成AB送货单（3 个按钮走 `$isPowerShow('query'|'reset'|'generate')`）。
+- 查询栏：**流转单号（`sc.lzdh ILIKE`，按汇总的流转单号串模糊匹配）、合同号、客户名称、货品规格（展开区）、分车间（全部 / HT-A01=3 / HT-B01=2，显示 a_factory.fname）、扫码日期（起止，比 `sc.scantime`）** + 查询 / 重置 / 生成AB送货单（3 个按钮走 `$isPowerShow('query'|'reset'|'generate')`）。
 - 表格：统一用项目里的 **`tr-table`**（`components/tableHeadercustomSetting/TrTable.vue`，蓝底表头 `#E0F3FF` / 16px 加粗 / 13px 单元格 / `#` 序号列，和分车间其他页面同一套样式）；外面套 **`VirtualScroll`**（`@/components/el-table-virtual-scroll`）只渲染可视区切片（约 25 行），数据 300+ 条也不卡。
-- 表格列：勾选、#、分车间名称（`fcname` = `a_factory.realname` 优先，如「海拓A车间」）、流转单号（扫码的流转单号，多个逗号分隔，tooltip）、合同号、客户名称、料号、货品名称、规格、分配数量、已验收、未验收、**成品检查数**、已建数量、可送数量、**本次送货数量（可编辑，默认 = 可送数量）**、扫码时间（最近一次，`MAX(creatime)`）、扫码人（最近一次扫码的人）。列配置在 `recordHeaderList`，表头允许两行（与 fcyscjnew 一致）。
+- 表格列：勾选、#、分车间名称（`fcname` = `a_factory.fname`，如 HT-A01 / HT-B01）、流转单号（扫码的流转单号，多个逗号分隔，tooltip）、合同号、客户名称、料号、货品名称、规格、分配数量、已验收、未验收、**成品检查数**、已建数量、可送数量、**本次送货数量（可编辑，默认 = 可送数量）**、扫码时间（最近一次，`MAX(creatime)`）、扫码人（最近一次扫码的人）。列配置在 `recordHeaderList`，表头允许两行（与 fcyscjnew 一致）。
 - 页脚：`共 N 条（不分页一次全载，虚拟滚动渲染，可跳行勾选后一起生成送货单）｜已选 N 条` + 按钮 **全选全部 N 条** / **清空已选**（全选是把 `this.data` 全量勾上，不只当前可视区）。
 - 表格行唯一键 = `c_drawdetail.fid`（`VirtualScroll key-prop="fid"`、`tr-table row-key = row.id || row.fid`）。
 - ⚠️ **虚拟滚动 + 勾选**：`VirtualScroll` 会把传给 `tr-table` 的 `data` 换成可视区切片，el-table 在 data 引用变化时默认 `clearSelection()` → 一滚勾选就没了。所以给 `TrTable.vue` 的 selection 列加了可选 prop **`reserveSelection`**（`:reserve-selection="reserveSelection"`，默认 false 不影响其它页面），本页传 `:reserveSelection="true"` → el-table 按 row-key 跨切片保留勾选（`store.updateSelectionByRowKey`）。刷新列表 / 生成成功后要 `recordTable.clearSelectonChange()` + `virtualscroll.reset()` 清勾选回到顶部。
@@ -157,7 +157,7 @@ ORDER BY sc.scantime DESC, c.fid DESC
 { "facid": 0, "lzdh": "", "hth": "", "khmc": "", "hpgg": "", "scantime_begin": "", "scantime_end": "" }
 ```
 
-- `facid` 只允许 `2/3` 或空；传其它车间直接报「只能查询AB车间（海拓A车间/海拓B车间）的成品检查扫码记录！」
+- `facid` 只允许 `2/3` 或空；传其它车间直接报「只能查询AB车间（海拓A车间/海拓B车间）的成品检查扫码记录！」（报错文案沿用旧称；页面/数据里车间名一律 `a_factory.fname`：HT-A01 / HT-B01）
 - 时间过滤是字符串比较：`sc.scantime >= begin`、`<= end + ' 23:59:59'`（`creatime` 是 varchar `yyyy-MM-dd HH:mm:ss`）
 - 返回：`{ code:200, data: [ { fid, factoryid, fcname, factoryfname, cid, sorderid, goodsid, hth, traderid, tradername, code, name, specs, bz, sl, ywc, wwc, jcsl, jdsl, kssl, lzdh, scantime, scancreater, fpsj, xdrq, jhrq, lasttime } ] }`
   - `factoryid` = 车间（`c_draw.traderid`）；`traderid/tradername` = 客户（`a_contractorder.traderid`）
@@ -192,7 +192,7 @@ ORDER BY sc.scantime DESC, c.fid DESC
 | 字段 | 写入值 |
 |---|---|
 | `FCode` | `NB` + `yyMMddHHmmssfff` + 2 位随机（`BuildAbDeliveryFCode`） |
-| `FactoryID` / `FactoryName` | 车间 id (`c_draw.traderid`) / `fcname`（`a_factory.realname` 优先，如「海拓A车间」） |
+| `FactoryID` / `FactoryName` | 车间 id (`c_draw.traderid`) / `fcname` = `a_factory.fname`（HT-A01 / HT-B01，不用 realname 中文名） |
 | `TraderID` / `TraderName` | 选中行**全部同客户** → `TraderID` + 客户名；**混多家客户** → `TraderID` 置空（`singleTrader = traderIds.Count <= 1`），`TraderName = ResolveAbDeliveryTraderName(选中行客户名)`：去重后按出现顺序用「、」拼接、截到 200 字（`varchar(200)`；列表/编辑弹窗的「客户名称」不能空——曾因混客户写空串导致 客户名称 不显示） |
 | `Creater` / `CreateTime` | 当前登录人 / now |
 | `FStatus` / `Remark` / `Wldh` | 0 / `''` / 请求 `Wldh ?? ''`（本次前端不填物流单号） |
