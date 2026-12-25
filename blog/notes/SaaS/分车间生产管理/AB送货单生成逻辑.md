@@ -240,7 +240,7 @@ ORDER BY sc.scantime DESC, c.fid DESC
 
 - `FcyscjListVO` 新增 **`jcsl`（成品检查数）**：AB 侧 SQL `CAST(COALESCE(sc.jcsl,0) AS double precision) AS jcsl`；分厂侧 SQL 固定 NULL；扫送货单分支（`IsDeliveryBillScanCode`，FC/FCBL/NB 共用）同一子查询按 `c.fid` 带出 `jcsl`（fstatus=11 / ewm.factoryid IN (2,3) / DISTINCT ON (fcode) 去重 / NOT EXISTS c_factorydetail(ewm)）。
 - 前端 `fcyscjnew/index.vue`：
-  - 表格加「**成品检查数**」列（prop `jcsl`，位置：未验收 之后、本次数量 之前；分厂行空）；
+  - 表格「成品检查数」列（prop `jcsl`）**已按用户要求隐藏（2026-12-25）**——不显示，`jcsl` 仍随行数据返回、只参与 `validateLzdsl` 校验；
   - 统一校验方法 **`validateLzdsl(row)`**（返回提示文案，''=通过）：`isAbRow = row.traderid ∈ {2,3}`（按行判断，扫 NB / 选 AB 车间 / **选「全部」合并出来的 AB 行** 都校验）→ 先 `n > jcsl` 返回「本次数量不能大于成品检查数，请检查！」，再 `n > wwc` 返回「验收数量不能大于未验收，请检查！」；
   - 超限时输入框**标红**：`el-input` 加 `:class="{ 'qty-invalid': !!validateLzdsl(scope.data) }"` + `:title`（hover 显示原因），scoped 样式 `.qty-invalid /deep/ .el-input__inner, .qty-invalid /deep/ .el-input__inner:focus { border-color:#f56c6c !important; background-color:#fef0f0 !important; color:#f56c6c !important; }`，值改合法后自动恢复；
   - 三处调用：**输入即时**（`onLzdslInput`，@input，`$message.closeAll()` 后提示，输入 40 当场提示超未验收）、**扫码预填**（`onScan` 拿到行后若送货单数量超限当场提示）、**提交**（`onSubmitAcceptance` 逐行 validateLzdsl，不通过则中止不弹确认框）。
