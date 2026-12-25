@@ -1,5 +1,5 @@
 ---
-title: "<img> 元素"
+title: img 元素
 date: 2019-01-03
 tags: [王道教程, JavaScript]
 summary: 元素用于插入图片，主要继承了 HTMLImageElement 接口。

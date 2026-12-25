@@ -1,5 +1,5 @@
 ---
-title: "<link>"
+title: link 标签
 date: 2023-12-05
 tags: [王道教程, HTML]
 summary: 标签主要用于将当前网页与相关的外部资源联系起来，通常放在元素里面。最常见的用途就是加载 CSS 样式表。

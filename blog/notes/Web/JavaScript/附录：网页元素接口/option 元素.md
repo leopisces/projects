@@ -1,5 +1,5 @@
 ---
-title: "<option> 元素"
+title: option 元素
 date: 2019-01-03
 tags: [王道教程, JavaScript]
 summary: 元素表示下拉框（，或）里面的一个选项。它是 HTMLOptionElement 接口的实例。

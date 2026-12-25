@@ -1,5 +1,5 @@
 ---
-title: "<button> 元素"
+title: button 元素
 date: 2019-01-03
 tags: [王道教程, JavaScript]
 summary: 元素继承了HTMLButtonElement接口。它有以下的实例属性。

@@ -1,5 +1,5 @@
 ---
-title: "<video>，<audio>"
+title: video 与 audio 标签
 date: 2021-09-01
 tags: [王道教程, JavaScript]
 summary: 元素用来加载视频，是HTMLVideoElement对象的实例。元素用来加载音频，是HTMLAudioElement对象…

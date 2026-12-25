@@ -1,5 +1,5 @@
 ---
-title: "<input> 元素"
+title: input 元素
 date: 2022-04-07
 tags: [王道教程, JavaScript]
 summary: 元素主要用于表单组件，它继承了 HTMLInputElement 接口。

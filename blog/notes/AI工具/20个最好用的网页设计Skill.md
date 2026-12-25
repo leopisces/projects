@@ -1,5 +1,5 @@
 ---
-title: 20 个最好用的网页设计 Skill：从定方向到去 AI 味
+title: 20个最好用的网页设计Skill
 date: 2026-12-25
 tags: [AI, 前端, 设计, Skill, 工具]
 summary: 社区里 20 个网页设计方向的 Agent Skill，按「定方向 → 搭页面 → 审细节 → 去 AI 味 → 进阶」分组，附仓库地址、星标与组合建议。

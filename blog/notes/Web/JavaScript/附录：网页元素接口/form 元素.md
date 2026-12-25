@@ -1,5 +1,5 @@
 ---
-title: "<form> 元素"
+title: form 元素
 date: 2019-01-03
 tags: [王道教程, JavaScript]
 summary: 元素代表了表单，继承了 HTMLFormElement 接口。

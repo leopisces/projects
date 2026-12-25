@@ -1,5 +1,5 @@
 ---
-title: "<script>，<noscript>"
+title: script 与 noscript 标签
 date: 2023-12-05
 tags: [王道教程, HTML]
 summary: 标签用于在网页插入脚本，标签用于指定浏览器不支持脚本时的显示内容。

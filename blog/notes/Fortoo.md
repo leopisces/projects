@@ -1,5 +1,5 @@
 ---
-title: 公司使命愿景价值观
+title: Fortoo
 date: 2026-12-25
 tags: [公司, 企业文化, 海拓]
 summary: 杭州海拓电子有限公司的愿景、使命、价值观，摘自公司官网仓库首页 MonitorManager/Index.aspx。
