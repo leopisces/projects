@@ -38,10 +38,9 @@ blog/
 │   ├── site.js                  # 站点标题 / 标语 / 作者
 │   ├── App.vue                  # 壳：顶栏 + 目录树侧栏 + 路由视图 + 实时状态灯
 │   ├── components/              # FolderTree（递归树）/ DirView（文件夹页）/ PostView（文章页+TOC+反向链接）/ PostList
-│   ├── glass.js                 # 液态玻璃：指针镜面光斑（specularSpot / attachGlassSpecular）
-│   └── styles.css               # 单文件样式：纸墨 × 苹果液态玻璃（:root 令牌 + .ambient-mesh + .glass-specular）
+│   └── styles.css               # 单文件样式：纸墨 × 索引卡（:root 纸墨令牌 + 发丝线 + 版心刻度尺）
 ├── scripts/new-post.mjs         # npm run new -- "标题" [--tags a,b] [--dir 技术/前端]
-├── tests/                       # node:test，9 个文件 75 条（含临时目录扫描、API、SSE 实时推送、液态玻璃令牌守卫）
+├── tests/                       # node:test，8 个文件 78 条（含临时目录扫描、API、SSE 实时推送、纸墨主题守卫）
 ├── vite.config.js               # blogContentPlugin：dev/preview 挂 API 中间件；build 产出 dist/content.json 快照
 └── .gitignore                   # node_modules/ dist/ 不入库；notes/ 全部入库
 ```
@@ -72,14 +71,14 @@ App.vue → hash 路由切换 Doc / Dir / Home / Tag；SSE change → refreshSit
 - **`notes/` 是用户真实笔记**（2026-12-24 起）：不再放演示/示例文章；用户说「记到笔记里 / 写份 markdown 记录在笔记中」时写到 `notes/`（按主题选文件夹，frontmatter 见 README）。
 - **字体只用本地打包**：`@fontsource-variable/newsreader`（拉丁/标题衬线，由 `main.js` import），中文走系统字体栈；**禁止 Google Fonts CDN**（国内不可达，页面会卡住）。
 - **图标用内联 SVG**（stroke 1.7，随文字色），不用 emoji / 字符画当图标。
-- **视觉只改令牌**：材质/颜色/圆角一律走 `:root` 的 `--glass-*` / `--mesh-*` 令牌，禁止在组件里写死新的玻璃色；`tests/glass.test.mjs` 会守卫（令牌齐全、骨架面板都有 `backdrop-filter`、sticky 不被 `.glass-specular` 顶掉、降级与 reduced-motion 都在）。
+- **视觉只改令牌**：纸/墨/发丝线/印泥红/圆角一律走 `:root` 的 `--paper-*` / `--ink-*` / `--rule*` / `--accent*` / `--r-*` 令牌，组件里不写死新色；`tests/theme.test.mjs` 会守卫（令牌齐全、对比度 ≥ 4.5:1、没有 `backdrop-filter` 玻璃残留、圆角只用 `--r-*`/50%/0、`overflow-x: clip`、focus-visible、reduced-motion、index.html 底色一致）。
 
 ## COMMANDS
 ```powershell
 cd blog
 npm install
 npm run dev      # :5179  开发预览（Vite dev + /api/site 实时扫盘 + SSE）
-npm test         # node --test tests/*.test.mjs（75 条）
+npm test         # node --test tests/*.test.mjs（78 条）
 npm run build    # → dist/（含 content.json 快照）
 npm start        # :5180  生产：dist/ 静态托管 + 实时 API（PORT 可改）
 npm run preview  # 预览 dist/（也挂了 API 中间件）
@@ -99,7 +98,7 @@ npm run new -- "我的新文章" --tags 随笔,技术 --dir 技术/前端
 | `src/App.vue` | `expandPath` 保证当前文档/目录所在分支自动展开；搜索框在 doc/dir 页输入会跳回 `#/`；`document.title` 跟随路由 |
 | `vite.config.js` | `blogContentPlugin`：`configureServer` / `configurePreviewServer` 挂 `createSiteApi`；`generateBundle` emit `content.json`（静态托管的离线快照） |
 | `src/components/PostView.vue` | TOC 锚点用 `@click.prevent` + `scrollIntoView`（不能改 location.hash，否则会触发路由）；`scrollTo` 在 `nextTick` 后滚动；**宽屏（≥1240px）目录固定在右侧 sticky 栏**（`.toc-rail`），滚动用 rAF 节流的 scroll-spy 高亮当前章节（`activeId`，滚到底兜底最后一条），窄屏回退到折叠式 `<details class="toc-inline">` |
-| 视觉主题 | 纸墨 × 苹果液态玻璃（2026-12-25）：墨字 + 黛青 + 反泛白纸底 `#E6E3D9`；四色光学弥散光场 `.ambient-mesh`（fixed / z-index -1 / blur 44px / 52s 极慢漂移）铺在 `html` 底色上，`body` 必须透明；骨架面板（顶栏 / 侧栏 / 正文卡 / 列表 / 右侧目录 / hero / 文件夹卡 / 标签）都是玻璃材质：`--glass-fill(-strong/-lite)` + `--glass-sheen`(132°) + `backdrop-filter: var(--glass-blur)` + `--glass-stroke` 白边 + 内外双层高光阴影；20% 宝石色场只给品牌标（`--gem-emerald`）与 hero 内的翡翠/琥珀柔光；宽玻璃卡挂 `.glass-specular`（`src/glass.js` 跟指针写 `--gx/--gy`，`::after` 径向光斑，`.glass-specular` 本身不写 `position` 以免顶掉 `.toc-rail` 的 sticky）。衬线 `Newsreader Variable` 只作用于拉丁字母；表格为无竖线的编辑式横线表；**内容区铺满视口宽度**（左树 250px + 正文 + 右侧 sticky 目录卡片 `clamp(238px, 16.5vw, 286px)`）；不支持 `backdrop-filter` 时 `@supports not` 回退不透明纸白，`prefers-reduced-motion` 关动效与光斑 |
+| 视觉主题 | 纸墨 × 索引卡（2026-12-25 改造，替换液态玻璃；同日二次换色为冷白纸 + 墨蓝）：冷白纸底 `#F5F6F4` + 纸面卡 `#FFFFFF` + 墨 `#16181D` + 单一墨蓝 `#1F5F8B`（2026-12-25 二次换色，原暖米纸+砖红）；**无玻璃 / 无光斑 / 无浮动阴影**，层级只靠 1px 发丝线（`--rule`/`--rule-strong`）与字阶；圆角只有 `--r-xs`(2px) / `--r-sm`(4px)；正文版心 `--measure: 50em`（表格/图片/代码块不受限）；**签名细节 = 版心刻度尺**（`.hero-rule, .post-header::after` 共用的 repeating-linear-gradient 刻度线，只出现这两处）；文章列表日期进页边 92px 列（`.post-link` 两列栅格，窄屏堆叠）；标签不再是胶囊（等宽小字 + 下划线）；侧栏是带右发丝线的索引列不是卡片；宽度布局不变（左树 236px + 正文 + ≥1240px 右侧 sticky 目录 `clamp(212px, 14.5vw, 250px)`）；衬线 `Newsreader Variable` 只作用于拉丁字母，中文走宋体栈；`prefers-reduced-motion` 关动效 |
 | `notes/` | 用户自己的笔记（2026-12-24 起，示例文章已移除）：文件夹=分类；笔记用 frontmatter（`title/date/tags/summary/order`），文件名尽量与标题一致方便 `[[双链]]` 按文件名解析 |
 
 ## ANTI-PATTERNS

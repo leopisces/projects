@@ -19,7 +19,7 @@ const groups = computed(() => {
 </script>
 
 <template>
-  <section class="post-list glass-specular" aria-label="文章列表">
+  <section class="post-list" aria-label="文章列表">
     <div v-if="posts.length === 0" class="empty-state">
       <p class="empty-title">这里还没有文章</p>
       <p class="empty-hint">往 <code>notes/</code> 里放一个 <code>.md</code> 文件，页面会自动出现。</p>
@@ -33,14 +33,17 @@ const groups = computed(() => {
         </h2>
         <article v-for="post in group.posts" :key="post.slug" class="post-card">
           <a class="post-link" :href="buildDocHref(post.slug)">
-            <div class="post-head">
-              <h3 class="post-title" v-html="highlightHtml(post.title, query)" />
-              <time v-if="post.date" class="post-date" :datetime="post.date">{{ post.date }}</time>
-            </div>
-            <p v-if="post.summary" class="post-summary" v-html="highlightHtml(post.summary, query)" />
-            <div class="post-foot">
-              <span class="post-reading">{{ post.readingMinutes }} 分钟</span>
-              <span v-for="tag in post.tags" :key="tag" class="tag tag-small">{{ tag }}</span>
+            <time v-if="post.date" class="post-date" :datetime="post.date">{{ post.date }}</time>
+            <span v-else class="post-date" />
+            <div class="post-body">
+              <div class="post-head">
+                <h3 class="post-title" v-html="highlightHtml(post.title, query)" />
+              </div>
+              <p v-if="post.summary" class="post-summary" v-html="highlightHtml(post.summary, query)" />
+              <div class="post-foot">
+                <span class="post-reading">{{ post.readingMinutes }} 分钟</span>
+                <span v-for="tag in post.tags" :key="tag" class="tag tag-small">{{ tag }}</span>
+              </div>
             </div>
           </a>
         </article>
@@ -49,14 +52,17 @@ const groups = computed(() => {
       <div v-else class="flat-group">
         <article v-for="post in group.posts" :key="post.slug" class="post-card">
           <a class="post-link" :href="buildDocHref(post.slug)">
-            <div class="post-head">
-              <h3 class="post-title" v-html="highlightHtml(post.title, query)" />
-              <time v-if="post.date" class="post-date" :datetime="post.date">{{ post.date }}</time>
-            </div>
-            <p v-if="post.summary" class="post-summary" v-html="highlightHtml(post.summary, query)" />
-            <div class="post-foot">
-              <span class="post-reading">{{ post.readingMinutes }} 分钟</span>
-              <span v-for="tag in post.tags" :key="tag" class="tag tag-small">{{ tag }}</span>
+            <time v-if="post.date" class="post-date" :datetime="post.date">{{ post.date }}</time>
+            <span v-else class="post-date" />
+            <div class="post-body">
+              <div class="post-head">
+                <h3 class="post-title" v-html="highlightHtml(post.title, query)" />
+              </div>
+              <p v-if="post.summary" class="post-summary" v-html="highlightHtml(post.summary, query)" />
+              <div class="post-foot">
+                <span class="post-reading">{{ post.readingMinutes }} 分钟</span>
+                <span v-for="tag in post.tags" :key="tag" class="tag tag-small">{{ tag }}</span>
+              </div>
             </div>
           </a>
         </article>
