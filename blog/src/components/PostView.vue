@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { buildDirHref, buildDocHref, buildTagHref } from '../lib/router.js'
+import { toneOf } from '../lib/palette.js'
 
 const props = defineProps({
   doc: { type: Object, required: true },
@@ -16,6 +17,8 @@ const props = defineProps({
 const tocItems = computed(() => props.doc.toc.filter((item) => item.level >= 2 && item.level <= 3))
 const activeId = ref('')
 const tocOpen = ref(false)
+/** 阅读进度 0~1（顶部细线） */
+const progress = ref(0)
 
 function jumpTo(id) {
   const el = document.getElementById(id)
@@ -50,13 +53,24 @@ function onScroll() {
   requestAnimationFrame(() => {
     ticking = false
     updateActive()
+    updateProgress()
   })
+}
+
+/** 阅读进度：已滚距离 / 可滚总距离（页面不够长时恒为 0） */
+function updateProgress() {
+  const max = document.documentElement.scrollHeight - window.innerHeight
+  const ratio = max > 0 ? window.scrollY / max : 0
+  progress.value = Math.min(1, Math.max(0, ratio))
 }
 
 onMounted(() => {
   window.addEventListener('scroll', onScroll, { passive: true })
   window.addEventListener('resize', onScroll)
-  nextTick(updateActive)
+  nextTick(() => {
+    updateActive()
+    updateProgress()
+  })
 })
 
 onBeforeUnmount(() => {
@@ -68,8 +82,10 @@ watch(
   () => props.doc.slug,
   async () => {
     activeId.value = ''
+    progress.value = 0
     await nextTick()
     updateActive()
+    updateProgress()
   },
 )
 
@@ -90,6 +106,11 @@ watch(
 
 <template>
   <article class="post-view">
+    <!-- 顶部阅读进度：随滚动拉长的墨蓝细线 -->
+    <div class="read-progress" aria-hidden="true">
+      <span class="read-progress-bar" :style="{ transform: `scaleX(${progress})` }" />
+    </div>
+
     <div class="post-main">
       <nav class="breadcrumb" aria-label="路径">
         <a :href="buildDirHref('')">{{ rootName }}</a>
@@ -105,13 +126,31 @@ watch(
         <h1 class="post-title">{{ doc.title }}</h1>
         <div class="post-meta">
           <template v-if="doc.date">
-            <time :datetime="doc.date">{{ doc.date }}</time>
+            <span class="meta-item">
+              <svg class="meta-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="5" width="18" height="16" rx="2" />
+                <path d="M3 10h18M8 3v4M16 3v4" />
+              </svg>
+              <time :datetime="doc.date">{{ doc.date }}</time>
+            </span>
             <span class="dot">·</span>
           </template>
-          <span>约 {{ doc.readingMinutes }} 分钟</span>
+          <span class="meta-item">
+            <svg class="meta-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M12 7.5V12l3 1.8" />
+            </svg>
+            约 {{ doc.readingMinutes }} 分钟
+          </span>
           <template v-if="doc.tags.length">
             <span class="dot">·</span>
-            <a v-for="tag in doc.tags" :key="tag" class="tag tag-small" :href="buildTagHref(tag)">{{ tag }}</a>
+            <span class="meta-item meta-tags">
+              <svg class="meta-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M20.5 13.5L12 22l-9-9V4a1 1 0 0 1 1-1h9z" />
+                <circle cx="7.5" cy="7.5" r="1.2" />
+              </svg>
+              <a v-for="tag in doc.tags" :key="tag" class="tag tag-small" :class="`tone-${toneOf(tag)}`" :href="buildTagHref(tag)">{{ tag }}</a>
+            </span>
           </template>
         </div>
       </header>
@@ -131,6 +170,10 @@ watch(
 
       <section v-if="doc.backlinks && doc.backlinks.length" class="backlinks">
         <h2 class="backlinks-title">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1" />
+            <path d="M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1" />
+          </svg>
           反向链接
           <span class="backlinks-count">{{ doc.backlinks.length }}</span>
         </h2>
@@ -166,7 +209,12 @@ watch(
 
     <!-- 宽屏：右侧固定目录（sticky），滚动时高亮当前章节 -->
     <aside v-if="tocItems.length >= 2" class="toc-rail" aria-label="本页目录">
-      <p class="toc-rail-title">本页目录</p>
+      <p class="toc-rail-title">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+          <path d="M4 6h16M4 12h16M4 18h10" />
+        </svg>
+        本页目录
+      </p>
       <ul class="toc-list">
         <li
           v-for="item in tocItems"

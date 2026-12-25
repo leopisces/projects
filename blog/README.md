@@ -55,7 +55,7 @@ notes/      内容目录（文件夹=分类，.md=文章，全部入库）
 server/     扫盘 / API（/api/site、/api/events、/api/asset）/ 生产静态服务器
 src/lib/    纯函数：frontmatter、markdown、posts、tree、wiki、naming、highlight、router
 src/        Vue 3 界面（App + FolderTree / DirView / PostView / PostList）+ styles.css（纸墨令牌）
-tests/      node:test（78 条）
+tests/      node:test
 ```
 
 开发约定与坑见 [`AGENTS.md`](./AGENTS.md)。

@@ -2,6 +2,7 @@
 import { ref, watch } from 'vue'
 import { buildDirHref, buildDocHref } from '../lib/router.js'
 import { countFiles } from '../lib/tree.js'
+import { toneOf } from '../lib/palette.js'
 
 const props = defineProps({
   node: { type: Object, required: true },
@@ -11,7 +12,8 @@ const props = defineProps({
   expandPath: { type: String, default: '' },
 })
 
-const open = ref(true)
+// 目录默认匐叠：只展开当前文章 / 目录所在的那条分支（由 expandPath 自动打开）
+const open = ref(false)
 
 watch(
   () => props.expandPath,
@@ -39,7 +41,7 @@ watch(
     </a>
   </li>
 
-  <li v-else class="tree-item">
+  <li v-else class="tree-item" :class="`tone-${toneOf(node.name)}`">
     <div class="tree-row">
       <button
         class="tree-toggle"

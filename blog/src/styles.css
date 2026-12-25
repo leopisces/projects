@@ -28,6 +28,26 @@
   --ok: #2a7a4f;
   --danger: #b03a2e;
 
+  /* ---- 色签令牌：六种低饱和印泥色（文件夹 / 标签 / 年份的小色标，白底对比度均 ≥ 4.5） ---- */
+  --c-blue: #1f5f8b;
+  --c-blue-wash: rgba(31, 95, 139, 0.08);
+  --c-blue-line: rgba(31, 95, 139, 0.36);
+  --c-teal: #17616b;
+  --c-teal-wash: rgba(23, 97, 107, 0.08);
+  --c-teal-line: rgba(23, 97, 107, 0.36);
+  --c-green: #2a6b4a;
+  --c-green-wash: rgba(42, 107, 74, 0.08);
+  --c-green-line: rgba(42, 107, 74, 0.36);
+  --c-ochre: #8a5a12;
+  --c-ochre-wash: rgba(138, 90, 18, 0.08);
+  --c-ochre-line: rgba(138, 90, 18, 0.36);
+  --c-red: #a13d2f;
+  --c-red-wash: rgba(161, 61, 47, 0.08);
+  --c-red-line: rgba(161, 61, 47, 0.36);
+  --c-plum: #7a3e6d;
+  --c-plum-wash: rgba(122, 62, 109, 0.08);
+  --c-plum-line: rgba(122, 62, 109, 0.36);
+
   /* 圆角：纸是方的，只留一点印刷切边 */
   --r-xs: 2px;
   --r-sm: 4px;
@@ -45,10 +65,49 @@
   --font-mono: ui-monospace, 'Cascadia Code', 'SF Mono', Consolas, 'Courier New', monospace;
 
   --ease: cubic-bezier(0.22, 0.61, 0.36, 1);
+
+  /* ---- 动效令牌：换场 / 入场 / 微交互 ---- */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --dur-quick: 0.15s;
+  --dur-base: 0.22s;
+  --dur-slow: 0.42s;
+  --dur-leave: 0.12s;
 }
 
 * {
   box-sizing: border-box;
+}
+
+/* 色签类：元素挂 .tone-<名> 就能用 var(--tone) / --tone-wash / --tone-line（名字 → 色签见 src/lib/palette.js） */
+.tone-blue {
+  --tone: var(--c-blue);
+  --tone-wash: var(--c-blue-wash);
+  --tone-line: var(--c-blue-line);
+}
+.tone-teal {
+  --tone: var(--c-teal);
+  --tone-wash: var(--c-teal-wash);
+  --tone-line: var(--c-teal-line);
+}
+.tone-green {
+  --tone: var(--c-green);
+  --tone-wash: var(--c-green-wash);
+  --tone-line: var(--c-green-line);
+}
+.tone-ochre {
+  --tone: var(--c-ochre);
+  --tone-wash: var(--c-ochre-wash);
+  --tone-line: var(--c-ochre-line);
+}
+.tone-red {
+  --tone: var(--c-red);
+  --tone-wash: var(--c-red-wash);
+  --tone-line: var(--c-red-line);
+}
+.tone-plum {
+  --tone: var(--c-plum);
+  --tone-wash: var(--c-plum-wash);
+  --tone-line: var(--c-plum-line);
 }
 
 html {
@@ -117,6 +176,27 @@ kbd {
   border-bottom: 1px solid var(--rule);
 }
 
+/* 顶栏底边：六个色签的一道发丝渐变线 */
+.site-header::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  background: linear-gradient(
+    90deg,
+    var(--c-blue),
+    var(--c-teal) 22%,
+    var(--c-green) 44%,
+    var(--c-ochre) 64%,
+    var(--c-red) 82%,
+    var(--c-plum)
+  );
+  opacity: 0.62;
+  pointer-events: none;
+}
+
 .header-inner {
   max-width: var(--maxw);
   margin: 0 auto;
@@ -155,14 +235,14 @@ kbd {
   color: var(--ink);
 }
 
-/* 印章方块：全站唯一的满色块 */
+/* 印章方块：全站唯一的满色块（墨蓝 → 青） */
 .brand-mark {
   display: inline-grid;
   place-items: center;
   width: 26px;
   height: 26px;
   border-radius: var(--r-xs);
-  background: var(--accent);
+  background: linear-gradient(140deg, var(--c-blue), var(--c-teal));
   color: var(--paper);
 }
 
@@ -357,11 +437,7 @@ kbd {
 }
 
 .sidebar-hint {
-  display: block;
-  margin: 4px 0 0 22px;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--ink-faint);
+  display: none;
 }
 
 .tree,
@@ -374,6 +450,8 @@ kbd {
   margin-left: 12px;
   padding-left: 9px;
   border-left: 1px solid var(--rule);
+  /* v-show 从 display:none 恢复时重放一次展开动画 */
+  animation: tree-open var(--dur-base) var(--ease-out);
 }
 .tree-item {
   margin: 1px 0;
@@ -405,7 +483,7 @@ kbd {
   transform: rotate(90deg);
 }
 .tree-toggle:hover {
-  color: var(--accent-strong);
+  color: var(--tone, var(--accent-strong));
 }
 
 .tree-link {
@@ -425,14 +503,14 @@ kbd {
 .tree-link:hover {
   text-decoration: none;
   color: var(--ink);
-  background: rgba(22, 24, 29, 0.05);
+  background: var(--tone-wash, rgba(22, 24, 29, 0.05));
 }
 .tree-link.active {
-  color: var(--accent-strong);
-  background: var(--accent-wash);
+  color: var(--tone, var(--accent-strong));
+  background: var(--tone-wash, var(--accent-wash));
   font-weight: 600;
 }
-/* 选中项：版心左侧的一道印泥红竖线 */
+/* 选中项：版心左侧的一道色签竖线 */
 .tree-link.active::before {
   content: '';
   position: absolute;
@@ -440,7 +518,7 @@ kbd {
   top: 5px;
   bottom: 5px;
   width: 2px;
-  background: var(--accent);
+  background: var(--tone, var(--accent));
 }
 
 .tree-label {
@@ -450,18 +528,20 @@ kbd {
 }
 
 .tree-folder {
-  color: var(--ink-faint);
+  color: var(--tone, var(--ink-faint));
   flex: none;
 }
 .tree-file .tree-icon {
-  color: var(--ink-faint);
+  color: var(--tone, var(--ink-faint));
   flex: none;
+  opacity: 0.72;
 }
 .tree-link:hover .tree-folder,
 .tree-link:hover .tree-icon,
 .tree-link.active .tree-folder,
 .tree-link.active .tree-icon {
-  color: var(--accent);
+  color: var(--tone, var(--accent));
+  opacity: 1;
 }
 
 .tree-count {
@@ -526,15 +606,8 @@ kbd {
   color: var(--ink);
 }
 
-.hero-tagline {
-  margin: 14px 0 0;
-  color: var(--ink-soft);
-  font-size: 16.5px;
-  text-wrap: pretty;
-}
-
 .hero-meta {
-  margin: 16px 0 0;
+  margin: 18px 0 0;
   font-family: var(--font-mono);
   font-size: 12px;
   color: var(--ink-faint);
@@ -550,6 +623,22 @@ kbd {
   border: 1px solid var(--rule);
   background: var(--paper-sunk);
   color: var(--accent-strong);
+}
+
+/* 刊头统计：每项一个小图标（图标用自己的色签） */
+.hero-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: color var(--dur-quick) var(--ease);
+}
+.meta-icon {
+  color: var(--tone, var(--ink-faint));
+  flex: none;
+  transition: color var(--dur-quick) var(--ease);
+}
+.hero-stat:hover .meta-icon {
+  color: var(--tone, var(--accent));
 }
 
 /* 签名细节：版心刻度尺（只在首页刊头与文章刊头出现） */
@@ -568,6 +657,12 @@ kbd {
   background-repeat: no-repeat;
   background-size: 100% 5px;
   background-position: 0 100%;
+  /* 入场：刻度尺从左向右展开（共用这一条，只写一次） */
+  transform-origin: 0 50%;
+  animation: rule-draw var(--dur-slow) var(--ease-out) both;
+}
+.hero-rule {
+  animation-delay: 160ms;
 }
 
 .list-head {
@@ -608,6 +703,9 @@ kbd {
   height: 1px;
   background: var(--rule);
 }
+.section-title svg {
+  color: var(--tone, var(--ink-faint));
+}
 
 .folder-section {
   margin-bottom: 4px;
@@ -628,24 +726,25 @@ kbd {
   gap: 10px;
   padding: 12px 14px;
   border: 1px solid var(--rule);
+  border-left: 2px solid var(--tone, var(--rule-strong));
   border-radius: var(--r-sm);
   background: var(--paper);
   color: var(--ink);
   font-size: 13.5px;
-  transition: border-color 0.15s var(--ease), background-color 0.15s var(--ease);
+  transition: border-color var(--dur-quick) var(--ease), background-color var(--dur-quick) var(--ease);
 }
 .dir-card:hover {
   text-decoration: none;
   color: var(--ink);
-  border-color: var(--accent-line);
-  background: var(--paper);
+  border-color: var(--tone-line, var(--accent-line));
+  background: var(--tone-wash, var(--paper));
 }
 .dir-card-icon {
-  color: var(--ink-faint);
-  transition: color 0.15s var(--ease);
+  color: var(--tone, var(--ink-faint));
+  transition: color var(--dur-quick) var(--ease);
 }
 .dir-card:hover .dir-card-icon {
-  color: var(--accent);
+  color: var(--tone, var(--accent));
 }
 .dir-card-name {
   overflow: hidden;
@@ -660,6 +759,21 @@ kbd {
   font-size: 11px;
   color: var(--ink-faint);
   font-variant-numeric: tabular-nums;
+}
+/* 悬停时右移的尾箭头 */
+.dir-card-arrow {
+  flex: none;
+  margin-left: -4px;
+  color: var(--ink-faint);
+  opacity: 0.55;
+  transition: transform var(--dur-quick) var(--ease-out), opacity var(--dur-quick) var(--ease),
+    color var(--dur-quick) var(--ease);
+}
+.dir-card:hover .dir-card-arrow,
+.dir-card:focus-visible .dir-card-arrow {
+  color: var(--tone, var(--accent));
+  opacity: 1;
+  transform: translateX(2px);
 }
 
 .dir-empty {
@@ -695,19 +809,19 @@ kbd {
   border-bottom: 1px solid transparent;
   border-radius: 0;
   background: none;
-  color: var(--ink-soft);
+  color: var(--tone, var(--ink-soft));
   font-size: 12.5px;
   line-height: 1.7;
   transition: color 0.15s var(--ease), border-color 0.15s var(--ease);
 }
 .tag:hover {
   text-decoration: none;
-  color: var(--accent-strong);
-  border-bottom-color: var(--accent-line);
+  color: var(--tone, var(--accent-strong));
+  border-bottom-color: var(--tone-line, var(--accent-line));
 }
 .tag.active {
-  color: var(--accent-strong);
-  border-bottom-color: var(--accent);
+  color: var(--tone, var(--accent-strong));
+  border-bottom-color: var(--tone, var(--accent));
   font-weight: 600;
 }
 .tag-count {
@@ -721,10 +835,10 @@ kbd {
   border-bottom: none;
   font-family: var(--font-mono);
   font-size: 11px;
-  color: var(--ink-faint);
+  color: var(--tone, var(--ink-faint));
 }
 .tag-small:hover {
-  color: var(--accent-strong);
+  color: var(--tone, var(--accent-strong));
 }
 
 /* ---------------- 文章列表：编辑式清单（日期在页边） ---------------- */
@@ -737,6 +851,27 @@ kbd {
 .post-card {
   border-bottom: 1px solid var(--rule);
 }
+/* 列表错落入场（只在非搜索态；序号由 --i 传入，封顶 14） */
+.post-card-in {
+  animation: rise-in var(--dur-slow) var(--ease-out) both;
+  animation-delay: calc(var(--i, 0) * 34ms);
+}
+
+/* 悬停时出现的尾箭头 */
+.post-arrow {
+  align-self: center;
+  flex: none;
+  color: var(--ink-faint);
+  opacity: 0.4;
+  transition: transform var(--dur-quick) var(--ease-out), opacity var(--dur-quick) var(--ease),
+    color var(--dur-quick) var(--ease);
+}
+.post-link:hover .post-arrow,
+.post-link:focus-visible .post-arrow {
+  color: var(--tone, var(--accent));
+  opacity: 1;
+  transform: translateX(3px);
+}
 
 .post-link {
   position: relative;
@@ -745,11 +880,11 @@ kbd {
   column-gap: 24px;
   padding: 18px 14px 18px 0;
   color: inherit;
-  transition: background-color 0.15s var(--ease);
+  transition: background-color var(--dur-quick) var(--ease);
 }
 .post-link:hover {
   text-decoration: none;
-  background: rgba(22, 24, 29, 0.03);
+  background: var(--tone-wash, rgba(22, 24, 29, 0.03));
 }
 
 .post-body {
@@ -770,10 +905,11 @@ kbd {
   font-weight: 600;
   line-height: 1.42;
   color: var(--ink);
-  transition: color 0.15s var(--ease);
+  transition: color var(--dur-quick) var(--ease), transform var(--dur-quick) var(--ease-out);
 }
 .post-link:hover .post-title {
-  color: var(--accent-strong);
+  color: var(--tone, var(--accent-strong));
+  transform: translateX(2px);
 }
 
 .post-date {
@@ -810,9 +946,19 @@ kbd {
 }
 
 .post-reading {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-family: var(--font-mono);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
+}
+.post-reading svg {
+  color: var(--ink-faint);
+  transition: color var(--dur-quick) var(--ease);
+}
+.post-link:hover .post-reading svg {
+  color: var(--tone, var(--accent));
 }
 
 .year-group + .year-group {
@@ -829,6 +975,15 @@ kbd {
   font-weight: 400;
   letter-spacing: 0.06em;
   color: var(--ink-faint);
+}
+/* 年份前面一枚色签小方块 */
+.year-title::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--r-xs);
+  background: var(--tone, var(--accent));
 }
 .year-title::after {
   content: '';
@@ -966,6 +1121,15 @@ kbd {
 .post-meta time {
   font-family: var(--font-mono);
 }
+.meta-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.meta-tags {
+  flex-wrap: wrap;
+  gap: 0 10px;
+}
 .dot {
   color: var(--rule-strong);
 }
@@ -1062,6 +1226,9 @@ kbd {
 }
 
 .toc-rail-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   margin: 0 0 10px;
   font-family: var(--font-mono);
   font-size: 11px;
@@ -1535,7 +1702,7 @@ mark {
   color: var(--ink);
 }
 .dir-icon {
-  color: var(--ink-faint);
+  color: var(--tone, var(--ink-faint));
 }
 .dir-meta {
   margin: 0;
@@ -1577,6 +1744,125 @@ mark {
 .site-footer code {
   font-size: 11px;
   color: var(--accent-strong);
+}
+
+/* ---------------- 阅读进度 / 回到顶部 ---------------- */
+.read-progress {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  z-index: 30;
+  pointer-events: none;
+}
+.read-progress-bar {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, var(--c-blue), var(--c-teal) 55%, var(--c-green));
+  transform-origin: 0 50%;
+  transform: scaleX(0);
+  transition: transform var(--dur-leave) linear;
+}
+
+.to-top {
+  position: fixed;
+  right: 26px;
+  bottom: 30px;
+  z-index: 25;
+  display: inline-grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-sm);
+  background: var(--paper);
+  color: var(--ink-soft);
+  transition: color var(--dur-quick) var(--ease), border-color var(--dur-quick) var(--ease),
+    transform var(--dur-quick) var(--ease-out);
+}
+.to-top:hover {
+  color: var(--accent-strong);
+  border-color: var(--accent-line);
+  transform: translateY(-2px);
+}
+.to-top:active {
+  transform: translateY(0);
+}
+
+/* ---------------- 动效：换场 / 入场 ---------------- */
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes rule-draw {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+@keyframes tree-open {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* 路由换场：App.vue 的 <Transition name="page" mode="out-in"> */
+.view {
+  min-width: 0;
+}
+.page-enter-active {
+  transition: opacity var(--dur-base) var(--ease-out), transform var(--dur-base) var(--ease-out);
+}
+.page-leave-active {
+  transition: opacity var(--dur-leave) var(--ease), transform var(--dur-leave) var(--ease);
+}
+.page-enter-from {
+  opacity: 0;
+  transform: translate3d(0, 12px, 0);
+}
+.page-leave-to {
+  opacity: 0;
+  transform: translate3d(0, -6px, 0);
+}
+
+/* 回到顶部按钮的浮现 / 隐去 */
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity var(--dur-base) var(--ease-out), transform var(--dur-base) var(--ease-out);
+}
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
+  transform: translate3d(0, 8px, 0);
+}
+
+/* 刊头 / 文章页头的依次入场 */
+.hero h1 {
+  animation: rise-in var(--dur-slow) var(--ease-out) both;
+}
+.hero-meta {
+  animation: rise-in var(--dur-slow) var(--ease-out) 110ms both;
+}
+.post-view .post-header .post-title {
+  animation: rise-in var(--dur-slow) var(--ease-out) both;
+}
+.post-view .post-meta {
+  animation: rise-in var(--dur-slow) var(--ease-out) 70ms both;
 }
 
 /* ---------------- 响应式 ---------------- */
@@ -1670,6 +1956,15 @@ mark {
   .post-head {
     flex-direction: column;
     gap: 5px;
+  }
+  .post-arrow {
+    display: none;
+  }
+  .to-top {
+    right: 14px;
+    bottom: 16px;
+    width: 34px;
+    height: 34px;
   }
   .markdown-body {
     font-size: 16px;
