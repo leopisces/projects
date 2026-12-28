@@ -66,6 +66,11 @@ function onWindowScroll() {
   showTop.value = window.scrollY > 520
 }
 
+/** 文件夹卡的错落入场序号（封顶 8，长列表不再一直等） */
+function stagger(index) {
+  return Math.min(index, 8)
+}
+
 /** 回到顶部：交给 CSS 的 scroll-behavior（reduced-motion 下自动变成立即跳转） */
 function toTop() {
   window.scrollTo({ top: 0 })
@@ -341,7 +346,7 @@ watch(
                   文件夹
                 </h2>
                 <div class="dir-cards">
-                  <a v-for="dir in rootDirs" :key="dir.path" class="dir-card" :class="`tone-${toneOf(dir.name)}`" :href="buildDirHref(dir.path)">
+                  <a v-for="(dir, index) in rootDirs" :key="dir.path" class="dir-card dir-card-in" :class="`tone-${toneOf(dir.name)}`" :style="{ '--i': stagger(index) }" :href="buildDirHref(dir.path)">
                     <svg class="dir-card-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true">
                       <path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
                     </svg>

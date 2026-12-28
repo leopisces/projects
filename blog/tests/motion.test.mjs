@@ -238,3 +238,105 @@ test('reduced-motion：动画与过渡都关掉', () => {
   assert.match(block[0], /animation: none !important/)
   assert.match(block[0], /scroll-behavior: auto/)
 })
+
+/* ---------- 2026-12-28 补的一批动效（滚动入场见 tests/reveal.test.mjs） ---------- */
+
+test('刊头六色发丝线：载入时从左向右画出来（复用 rule-draw）', () => {
+  const head = ruleBody('.site-header::after')
+  assert.match(head, /animation:\s*rule-draw var\(--dur-slow\) var\(--ease-out\)/)
+  assert.match(head, /transform-origin:\s*0 50%/)
+  assertNoLayoutMotion('.site-header::after', head)
+})
+
+test('文件夹卡：首页 / 文件夹页错落入场，悬停轻抬 1px', () => {
+  assert.match(app, /v-for="\(dir, index\) in rootDirs"/)
+  assert.match(app, /class="dir-card dir-card-in"/)
+  assert.match(app, /:style="\{ '--i': stagger\(index\) \}"/)
+  assert.match(app, /function stagger\(index\) \{\s*\n?\s*return Math\.min\(index, 8\)/)
+  assert.match(dirView, /v-for="\(child, index\) in subDirs"/)
+  assert.match(dirView, /class="dir-card dir-card-in"/)
+  assert.match(dirView, /function stagger\(index\)/)
+
+  const body = ruleBody('.dir-card-in')
+  // backwards 而非 both：动画放完不再占着 transform，悬停位移才能生效
+  assert.match(body, /animation:\s*rise-in var\(--dur-slow\) var\(--ease-out\) backwards/)
+  assert.match(body, /animation-delay:\s*calc\(var\(--i, 0\) \* \d+ms\)/)
+  assertNoLayoutMotion('.dir-card-in', body)
+
+  assert.match(ruleBody('.dir-card'), /transform var\(--dur-quick\) var\(--ease-out\)/)
+  assert.match(ruleBody('.dir-card:hover'), /transform:\s*translateY\(-1px\)/)
+})
+
+test('目录：右侧竖进度条随阅读进度长下去，选中项描边过渡，窄屏展开有入场', () => {
+  assert.match(postView, /class="toc-rail-bar"/)
+  assert.match(postView, /class="toc-rail-bar"[^>]*:style="\{ transform: `scaleY\(\$\{progress\}\)` \}"/)
+  const bar = ruleBody('.toc-rail-bar')
+  assert.match(bar, /position:\s*absolute/)
+  assert.match(bar, /transform-origin:\s*50% 0/)
+  assert.match(bar, /transform:\s*scaleY\(0\)/)
+  assert.match(bar, /transition:\s*transform var\(--dur-leave\) linear/)
+  assertNoLayoutMotion('.toc-rail-bar', bar)
+  // 目录容器仍是 sticky（竖进度条靠它定位）
+  assert.match(ruleBody('.toc-rail'), /position:\s*sticky/)
+
+  assert.match(ruleBody('.toc-rail .toc-list li'), /transition:\s*border-color var\(--dur-quick\) var\(--ease\)/)
+  assert.match(allBodies('.toc[open] .toc-list').join('\n'), /animation:\s*tree-open var\(--dur-base\) var\(--ease-out\)/)
+})
+
+test('目录树选中竖线：切换时从中间长出来（bar-grow 只动 transform）', () => {
+  const bar = ruleBody('.tree-link.active::before')
+  assert.match(bar, /background:\s*var\(--tone, var\(--accent\)\)/)
+  assert.match(bar, /animation:\s*bar-grow var\(--dur-base\) var\(--ease-out\)/)
+  assertNoLayoutMotion('.tree-link.active::before', bar)
+  const text = keyframes('bar-grow')
+  const props = [...text.matchAll(/([a-z-]+)\s*:/g)].map((m) => m[1])
+  for (const prop of props) {
+    assert.ok(['opacity', 'transform'].includes(prop), `@keyframes bar-grow 动了非合成属性 ${prop}`)
+  }
+})
+
+test('文章行：悬停时行首色签竖线长出来（scaleY 0 → 1）', () => {
+  const tick = ruleBody('.post-link::before')
+  assert.match(tick, /background:\s*var\(--tone, var\(--accent\)\)/)
+  assert.match(tick, /transform:\s*scaleY\(0\)/)
+  assert.match(tick, /transition:\s*transform var\(--dur-quick\) var\(--ease-out\)/)
+  assertNoLayoutMotion('.post-link::before', tick)
+  const hover = ruleBody('.post-link:hover::before')
+  assert.match(hover, /transform:\s*scaleY\(1\)/)
+})
+
+test('上一篇 / 下一篇：悬停时箭头往前推（左 / 右各一指）', () => {
+  assert.match(ruleBody('.post-nav-label svg'), /transition:\s*transform var\(--dur-quick\) var\(--ease-out\)/)
+  assert.match(ruleBody('.post-nav-item:hover .post-nav-label svg'), /transform:\s*translateX\(-3px\)/)
+  assert.match(ruleBody('.post-nav-next:hover .post-nav-label svg'), /transform:\s*translateX\(3px\)/)
+})
+
+test('代码块复制：右上角交叉淡入的「复制」按钮，点了变「已复制」', () => {
+  assert.match(postView, /button\.className = 'code-copy'/)
+  assert.match(postView, /button\.textContent = COPY_LABEL/)
+  assert.match(postView, /navigator\.clipboard\.writeText/)
+  assert.match(postView, /document\.execCommand\('copy'\)/, '非安全上下文要有兜底')
+  assert.match(postView, /classList\.toggle\('is-copied', ok\)/)
+  assert.match(postView, /const COPIED_LABEL = '已复制'/)
+  assert.match(postView, /if \(block\.querySelector\('\.code-copy'\)\) continue/, '挂按钮要幂等')
+
+  const lang = ruleBody('.code-lang')
+  assert.match(lang, /transition:\s*opacity var\(--dur-quick\) var\(--ease\)/)
+  const btn = ruleBody('.code-copy')
+  assert.match(btn, /opacity:\s*0/)
+  assert.match(btn, /border-radius:\s*var\(--r-xs\)/)
+  assertNoLayoutMotion('.code-copy', btn)
+  assert.match(ruleBody('.code-block:hover .code-copy'), /opacity:\s*1/)
+  assert.match(ruleBody('.code-block:hover .code-lang'), /opacity:\s*0/)
+  assert.match(allBodies('.code-copy.is-copied').join('\n'), /color:\s*var\(--ok\)/)
+  // 触屏没有悬停：按钮常显、语言标签让位
+  assert.match(styles, /@media \(hover: none\)\s*\{[\s\S]*?\.code-copy\s*\{[^}]*opacity:\s*1/)
+})
+
+test('文章收尾方印：只占位不挡内容，颜色走色签令牌', () => {
+  assert.match(postView, /<span class="article-end" aria-hidden="true" \/>/)
+  const end = ruleBody('.article-end')
+  assert.match(end, /width:\s*9px/)
+  assert.match(end, /height:\s*9px/)
+  assert.match(end, /background:\s*linear-gradient\(140deg, var\(--c-blue\), var\(--c-teal\)\)/)
+})

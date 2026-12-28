@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { buildDirHref, buildDocHref, buildTagHref } from '../lib/router.js'
 import { toneOf } from '../lib/palette.js'
+import { setupReveal } from '../reveal.js'
 
 const props = defineProps({
   doc: { type: Object, required: true },
@@ -17,8 +18,75 @@ const props = defineProps({
 const tocItems = computed(() => props.doc.toc.filter((item) => item.level >= 2 && item.level <= 3))
 const activeId = ref('')
 const tocOpen = ref(false)
-/** 阅读进度 0~1（顶部细线） */
+/** 阅读进度 0~1（顶部细线 + 右侧目录的竖进度） */
 const progress = ref(0)
+
+/* ---------- 正文增强：滚动入场 + 代码块复制（都在渲染好的 DOM 上做，不改 markdown 输出） ---------- */
+const bodyEl = ref(null)
+let stopReveal = () => {}
+let copyTimers = []
+const COPY_LABEL = '复制'
+const COPIED_LABEL = '已复制'
+
+function enhanceBody() {
+  stopReveal()
+  stopReveal = setupReveal(bodyEl.value)
+  attachCodeCopy()
+}
+
+/** 每个代码块右上角挂一枚「复制」按钮（v-html 重渲染后要重挂） */
+function attachCodeCopy() {
+  const blocks = bodyEl.value ? bodyEl.value.querySelectorAll('.code-block') : []
+  for (const block of blocks) {
+    if (block.querySelector('.code-copy')) continue
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = 'code-copy'
+    button.textContent = COPY_LABEL
+    button.setAttribute('aria-label', '复制代码')
+    button.addEventListener('click', () => copyBlock(block, button))
+    block.appendChild(button)
+  }
+}
+
+async function copyBlock(block, button) {
+  const code = block.querySelector('pre code')
+  const ok = await writeClipboard(code ? code.textContent : '')
+  button.textContent = ok ? COPIED_LABEL : '复制失败'
+  button.classList.toggle('is-copied', ok)
+  const timer = setTimeout(() => {
+    button.textContent = COPY_LABEL
+    button.classList.remove('is-copied')
+    copyTimers = copyTimers.filter((item) => item !== timer)
+  }, 1600)
+  copyTimers.push(timer)
+}
+
+/** 剪贴板：优先 navigator.clipboard（https / localhost），不行再退回 execCommand */
+async function writeClipboard(text) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch {
+    /* 没权限 / 非安全上下文 → 走下面的兜底 */
+  }
+  try {
+    const area = document.createElement('textarea')
+    area.value = text
+    area.setAttribute('readonly', '')
+    area.style.position = 'fixed'
+    area.style.opacity = '0'
+    document.body.appendChild(area)
+    area.select()
+    const ok = document.execCommand('copy')
+    document.body.removeChild(area)
+    return ok
+  } catch {
+    return false
+  }
+}
 
 function jumpTo(id) {
   const el = document.getElementById(id)
@@ -70,13 +138,26 @@ onMounted(() => {
   nextTick(() => {
     updateActive()
     updateProgress()
+    enhanceBody()
   })
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('scroll', onScroll)
   window.removeEventListener('resize', onScroll)
+  stopReveal()
+  for (const timer of copyTimers) clearTimeout(timer)
+  copyTimers = []
 })
+
+// 实时同步（SSE）后 v-html 会整块重渲染 → 复制按钮与滚动入场要重挂
+watch(
+  () => [props.doc.slug, props.doc.html],
+  async () => {
+    await nextTick()
+    enhanceBody()
+  },
+)
 
 watch(
   () => props.doc.slug,
@@ -166,7 +247,9 @@ watch(
       </details>
 
       <!-- 渲染结果来自 src/lib/markdown.js（html:false，原文里的 HTML 已被转义） -->
-      <div class="markdown-body" v-html="doc.html" />
+      <div ref="bodyEl" class="markdown-body" v-html="doc.html" />
+      <!-- 收尾方印（印刷上的 end mark） -->
+      <span class="article-end" aria-hidden="true" />
 
       <section v-if="doc.backlinks && doc.backlinks.length" class="backlinks">
         <h2 class="backlinks-title">
@@ -209,6 +292,8 @@ watch(
 
     <!-- 宽屏：右侧固定目录（sticky），滚动时高亮当前章节 -->
     <aside v-if="tocItems.length >= 2" class="toc-rail" aria-label="本页目录">
+      <!-- 竖进度：随阅读进度向下长的墨线 -->
+      <span class="toc-rail-bar" aria-hidden="true" :style="{ transform: `scaleY(${progress})` }" />
       <p class="toc-rail-title">
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
           <path d="M4 6h16M4 12h16M4 18h10" />

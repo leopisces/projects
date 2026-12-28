@@ -14,6 +14,11 @@ const props = defineProps({
 
 const subDirs = computed(() => props.dir.children.filter((child) => child.type === 'dir'))
 const files = computed(() => props.dir.children.filter((child) => child.type === 'file'))
+
+/** 子文件夹卡的错落入场序号（封顶 8） */
+function stagger(index) {
+  return Math.min(index, 8)
+}
 </script>
 
 <template>
@@ -41,7 +46,7 @@ const files = computed(() => props.dir.children.filter((child) => child.type ===
     </header>
 
     <div v-if="subDirs.length" class="dir-cards">
-      <a v-for="child in subDirs" :key="child.path" class="dir-card" :class="`tone-${toneOf(child.name)}`" :href="buildDirHref(child.path)">
+      <a v-for="(child, index) in subDirs" :key="child.path" class="dir-card dir-card-in" :class="`tone-${toneOf(child.name)}`" :style="{ '--i': stagger(index) }" :href="buildDirHref(child.path)">
         <svg class="dir-card-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true">
           <path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
         </svg>

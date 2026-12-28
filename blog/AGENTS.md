@@ -36,6 +36,7 @@ blog/
 │   │   ├── palette.js           # toneOf / toneOfPath：名字 → 六色色签（blue/teal/green/ochre/red/plum）
 │   │   └── router.js            # hash 路由：#/、#/doc/<slug>[?to=锚点]、#/dir/<path>、#/tag/<tag>
 │   ├── content.js               # 加载：/api/site → 退回 ./content.json 快照；subscribeSiteChanges(SSE)
+│   ├── reveal.js                # 滚动入场 setupReveal：IntersectionObserver，类名自己加（JS 没跑 / 减弱动效就不藏内容）
 │   ├── site.js                  # 站点标题 / 标语 / 作者
 │   ├── App.vue                  # 壳：顶栏 + 目录树侧栏 + 路由视图 + 实时状态灯
 │   ├── components/              # FolderTree（递归树）/ DirView（文件夹页）/ PostView（文章页+TOC+反向链接）/ PostList
@@ -107,7 +108,7 @@ npm run new -- "我的新文章" --tags 随笔,技术 --dir 技术/前端
 | `src/App.vue` | `expandPath` 保证当前文档/目录所在分支自动展开；**目录树默认折叠**（`FolderTree` 的 `open = ref(false)`，只有 expandPath 上的分支会被打开）；路由视图包在 `<Transition name="page" mode="out-in">` 里，`:key="viewKey"` 变了才换场（搜索输入不换场）；搜索框在 doc/dir 页输入会跳回 `#/`；`document.title` 跟随路由 |
 | `vite.config.js` | `blogContentPlugin`：`configureServer` / `configurePreviewServer` 挂 `createSiteApi`；`generateBundle` emit `content.json`（静态托管的离线快照） |
 | `src/components/PostView.vue` | TOC 锚点用 `@click.prevent` + `scrollIntoView`（不能改 location.hash，否则会触发路由）；`scrollTo` 在 `nextTick` 后滚动；**宽屏（≥1240px）目录固定在右侧 sticky 栏**（`.toc-rail`），滚动用 rAF 节流的 scroll-spy 高亮当前章节（`activeId`，滚到底兜底最后一条），窄屏回退到折叠式 `<details class="toc-inline">` |
-| 视觉主题 | 纸墨 × 索引卡（2026-12-25 改造，替换液态玻璃；同日二次换色为冷白纸 + 墨蓝）：冷白纸底 `#F5F6F4` + 纸面卡 `#FFFFFF` + 墨 `#16181D` + 单一墨蓝 `#1F5F8B`（2026-12-25 二次换色，原暖米纸+砖红）；**无玻璃 / 无光斑 / 无浮动阴影**，层级只靠 1px 发丝线（`--rule`/`--rule-strong`）与字阶；圆角只有 `--r-xs`(2px) / `--r-sm`(4px)；正文版心 `--measure: 50em`（表格/图片/代码块不受限）；**签名细节 = 版心刻度尺**（`.hero-rule, .post-header::after` 共用的 repeating-linear-gradient 刻度线，只出现这两处）；文章列表日期进页边 92px 列（`.post-link` 两列栅格，窄屏堆叠）；标签不再是胶囊（等宽小字 + 下划线）；侧栏是带右发丝线的索引列不是卡片；宽度布局不变（左树 236px + 正文 + ≥1240px 右侧 sticky 目录 `clamp(212px, 14.5vw, 250px)`）；衬线 `Newsreader Variable` 只作用于拉丁字母，中文走宋体栈；`prefers-reduced-motion` 关动效；**2026-12-26 起加色 + 动效**：六色色签 `--c-{blue,teal,green,ochre,red,plum}`（文件夹 / 标签 / 年份按名字取色，见 palette.js）、顶栏一道六色渐变发丝线、阅读进度条渐变、换场 / 入场 / 悬停动效（令牌 `--dur-*` / `--ease-out`，只动 opacity·transform） |
+| 视觉主题 | 纸墨 × 索引卡（2026-12-25 改造，替换液态玻璃；同日二次换色为冷白纸 + 墨蓝）：冷白纸底 `#F5F6F4` + 纸面卡 `#FFFFFF` + 墨 `#16181D` + 单一墨蓝 `#1F5F8B`（2026-12-25 二次换色，原暖米纸+砖红）；**无玻璃 / 无光斑 / 无浮动阴影**，层级只靠 1px 发丝线（`--rule`/`--rule-strong`）与字阶；圆角只有 `--r-xs`(2px) / `--r-sm`(4px)；正文版心 `--measure: 50em`（表格/图片/代码块不受限）；**签名细节 = 版心刻度尺**（`.hero-rule, .post-header::after` 共用的 repeating-linear-gradient 刻度线，只出现这两处）；文章列表日期进页边 92px 列（`.post-link` 两列栅格，窄屏堆叠）；标签不再是胶囊（等宽小字 + 下划线）；侧栏是带右发丝线的索引列不是卡片；宽度布局不变（左树 236px + 正文 + ≥1240px 右侧 sticky 目录 `clamp(212px, 14.5vw, 250px)`）；衬线 `Newsreader Variable` 只作用于拉丁字母，中文走宋体栈；`prefers-reduced-motion` 关动效；**2026-12-26 起加色 + 动效**：六色色签 `--c-{blue,teal,green,ochre,red,plum}`（文件夹 / 标签 / 年份按名字取色，见 palette.js）、顶栏一道六色渐变发丝线、阅读进度条渐变、换场 / 入场 / 悬停动效（令牌 `--dur-*` / `--ease-out`，只动 opacity·transform）；**2026-12-28 补动效**：正文块滚动入场（`src/reveal.js` 加 `.reveal` / `.is-visible`）、顶栏六色线载入画入、文件夹卡错落入场、文章行悬停色签竖线、右侧目录竖进度条、代码块悬停「复制」交叉淡入、文章收尾方印；reduced-motion 下 `.reveal` 必须显式解除隐藏 |
 | `notes/` | 用户自己的笔记（2026-12-24 起，示例文章已移除）：文件夹=分类；笔记用 frontmatter（`title/date/tags/summary/order`），文件名尽量与标题一致方便 `[[双链]]` 按文件名解析 |
 
 ## ANTI-PATTERNS
