@@ -175,7 +175,7 @@ test('阅读进度条：滚动驱动 scaleX，只过渡 transform', () => {
   assert.match(postView, /window\.addEventListener\('scroll', onScroll/)
   const rail = ruleBody('.read-progress')
   assert.match(rail, /position:\s*fixed/)
-  assert.match(rail, /height:\s*2px/)
+  assert.match(rail, /height:\s*3px/)
   const bar = ruleBody('.read-progress-bar')
   assert.match(bar, /transform-origin:\s*0 50%/)
   assert.match(bar, /transform:\s*scaleX\(0\)/)
@@ -185,7 +185,8 @@ test('阅读进度条：滚动驱动 scaleX，只过渡 transform', () => {
 
 test('回到顶部：滚过阈值才浮现，点击回顶', () => {
   assert.match(app, /const showTop = ref\(false\)/)
-  assert.match(app, /window\.scrollY > 520/)
+  assert.match(app, /const y = window\.scrollY/)
+  assert.match(app, /showTop\.value = y > 520/)
   assert.match(app, /function toTop\(\)/)
   assert.match(app, /class="to-top"/)
   assert.match(app, /<Transition name="fade">/)
@@ -207,12 +208,11 @@ test('入场动画：keyframes 只动 opacity / transform，刻度尺与目录�
   // 版心刻度尺从左向右展开（与 post-header::after 共用一处）
   const ruler = ruleBodyInList('.hero-rule')
   assert.match(ruler, /animation:\s*rule-draw/)
-  assert.match(css, /\.hero-rule\s*\{\s*animation-delay:\s*160ms;/)
+  assert.match(css, /\.hero-rule\s*\{\s*animation-delay:\s*760ms;/)
   // 侧栏目录展开（v-show 恢复时重放）
   assert.match(allBodies('.tree-children').join('\n'), /animation:\s*tree-open/)
-  // 刊头 / 文章页头依次入场
+  // 刊头（刊名逐字揭幕另见“特效套装”那几条）/ 文章页头依次入场
   for (const selector of [
-    '.hero h1',
     '.hero-meta',
     '.post-view .post-header .post-title',
     '.post-view .post-meta',
@@ -248,7 +248,7 @@ test('刊头六色发丝线：载入时从左向右画出来（复用 rule-draw�
   assertNoLayoutMotion('.site-header::after', head)
 })
 
-test('文件夹卡：首页 / 文件夹页错落入场，悬停轻抬 1px', () => {
+test('文件夹卡：首页 / 文件夹页错落入场，悬停抬起 + 硬边墨影', () => {
   assert.match(app, /v-for="\(dir, index\) in rootDirs"/)
   assert.match(app, /class="dir-card dir-card-in"/)
   assert.match(app, /:style="\{ '--i': stagger\(index\) \}"/)
@@ -264,7 +264,10 @@ test('文件夹卡：首页 / 文件夹页错落入场，悬停轻抬 1px', () =
   assertNoLayoutMotion('.dir-card-in', body)
 
   assert.match(ruleBody('.dir-card'), /transform var\(--dur-quick\) var\(--ease-out\)/)
-  assert.match(ruleBody('.dir-card:hover'), /transform:\s*translateY\(-1px\)/)
+  assert.match(ruleBody('.dir-card'), /box-shadow var\(--dur-quick\) var\(--ease-out\)/)
+  // 悬停：3D 歪一下 + 向左上抬 2px + 硬边墨影 + 一圈彩色辉光
+  assert.match(ruleBody('.dir-card:hover'), /transform:\s*translate\(-2px, -2px\)/, '只做整数位移，不做 3D 倾斜')
+  assert.match(ruleBody('.dir-card:hover'), /box-shadow:\s*6px 6px 0 var\(--tone-line, var\(--rule-strong\)\), 0 0 26px 0/)
 })
 
 test('目录：右侧竖进度条随阅读进度长下去，选中项描边过渡，窄屏展开有入场', () => {
@@ -338,5 +341,291 @@ test('文章收尾方印：只占位不挡内容，颜色走色签令牌', () =>
   const end = ruleBody('.article-end')
   assert.match(end, /width:\s*9px/)
   assert.match(end, /height:\s*9px/)
-  assert.match(end, /background:\s*linear-gradient\(140deg, var\(--c-blue\), var\(--c-teal\)\)/)
+  assert.match(end, /background:\s*linear-gradient\(140deg, var\(--c-blue\), var\(--c-violet\)\)/)
+})
+
+/* ============================================================
+   第二轮大特效（2026-12-28 晚）：墨幕揭幕 / 刊名逐字揭幕 / 手绘墨线 /
+   巨型水印视差 / 跑马灯 / 鼠标墨晕 / 数字滚动 / 章节墨线
+   ============================================================ */
+
+test('首屏墨幕：整幅纸面往上揭起（一次性，放完停在屏外）', () => {
+  assert.match(app, /<div class="curtain" aria-hidden="true">/)
+  assert.match(app, /class="curtain-title">\{\{ SITE\.title \}\}/)
+  assert.match(app, /class="curtain-rule"/)
+  const curtain = ruleBody('.curtain')
+  assert.match(curtain, /position:\s*fixed/)
+  assert.match(curtain, /inset:\s*0/)
+  assert.match(curtain, /z-index:\s*100/)
+  assert.match(curtain, /pointer-events:\s*none/)
+  assert.match(curtain, /animation:\s*curtain-lift var\(--dur-curtain\) var\(--ease-in-out\) forwards/)
+  assertNoLayoutMotion('.curtain', curtain)
+  const lift = keyframes('curtain-lift')
+  for (const m of lift.matchAll(/([a-z-]+)\s*:/g)) {
+    assert.ok(['opacity', 'transform'].includes(m[1]), `@keyframes curtain-lift 动了非合成属性 ${m[1]}`)
+  }
+  assert.match(lift, /translate3d\(0, -101%, 0\)/)
+  // 减弱动效：墨幕不能把页面一直盖着
+  const reduced = styles.match(/@media \(prefers-reduced-motion: reduce\)\s*\{([\s\S]*?)\n\}/)
+  assert.ok(reduced)
+  assert.match(reduced[0], /\.curtain\s*\{\s*display:\s*none;/)
+})
+
+test('刊名逐字揭幕 + 六色逐个上色：一个字一个遮罩盒，从下方滑上来，悬停会跳', () => {
+  assert.match(app, /const TONE_ORDER = \['blue', 'indigo', 'violet', 'plum', 'rose', 'ochre'\]/)
+  assert.match(app, /const heroChars = computed\(\(\) =>/)
+  assert.match(app, /tone: TONE_ORDER\[i % TONE_ORDER\.length\]/)
+  assert.match(app, /v-for="\(item, i\) in heroChars"/)
+  assert.match(app, /class="hero-char"/)
+  assert.match(app, /:class="`tone-\$\{item\.tone\}`"/)
+  assert.match(app, /:style="\{ '--ci': i \}"/)
+  assert.match(app, /class="hero-char-inner"/)
+  assert.match(app, /<h1 class="hero-title" :aria-label="SITE\.title">/)
+  const box = ruleBody('.hero-char')
+  assert.match(box, /overflow:\s*hidden/)
+  assert.match(box, /transition:\s*transform var\(--dur-quick\) var\(--ease-out\)/)
+  // 悬停单字：按自己的色签跳起来并歪一点
+  assert.match(ruleBody('.hero-char:hover'), /transform:\s*translateY\(-5px\)/, '只往上跳，不转（转了就糊）')
+  const inner = ruleBody('.hero-char-inner')
+  assert.match(inner, /color:\s*var\(--tone, var\(--ink\)\)/, '每个字用自己的色签上色')
+  assert.match(inner, /animation:\s*char-rise 0\.56s var\(--ease-out\) both/)
+  assert.match(inner, /animation-delay:\s*calc\(620ms \+ var\(--ci, 0\) \* 22ms\)/)
+  // 垫底态不写 transform：reduced-motion 把 animation 关掉时字也得看得见
+  assert.doesNotMatch(inner, /transform:/)
+  const rise = keyframes('char-rise')
+  for (const m of rise.matchAll(/([a-z-]+)\s*:/g)) {
+    assert.ok(['opacity', 'transform'].includes(m[1]), `@keyframes char-rise 动了非合成属性 ${m[1]}`)
+  }
+})
+
+test('刊名下一笔手绘墨线：六色渐变笔触 + pathLength=1 的描边动画（唯一碰非合成属性的 keyframes）', () => {
+  assert.match(app, /class="hero-swash"/)
+  assert.match(app, /<linearGradient id="swash-ink"/)
+  assert.equal((app.match(/stop-color="var\(--c-/g) || []).length, 6, '渐变要六色色签齐全')
+  assert.match(app, /<path pathLength="1" d="M3 11 C/)
+  const swash = ruleBody('.hero-swash path')
+  assert.match(swash, /stroke:\s*url\(#swash-ink\)/)
+  assert.match(swash, /stroke-dasharray:\s*1/)
+  assert.match(swash, /stroke-dashoffset:\s*1/)
+  assert.match(swash, /animation:\s*ink-draw 0\.7s var\(--ease-out\) 1020ms forwards/)
+  const draw = keyframes('ink-draw')
+  const props = [...new Set([...draw.matchAll(/([a-z-]+)\s*:/g)].map((m) => m[1]))]
+  assert.deepEqual(props, ['stroke-dashoffset'], 'ink-draw 只该动描边偏移（一小段 SVG 路径）')
+})
+
+test('刊头巨型水印 + 滚动视差：transform 直接写 DOM，不走响应式', () => {
+  assert.match(
+    app,
+    /<span ref="watermarkEl" class="hero-watermark" aria-hidden="true">\{\{ site\.rootName \}\}<\/span>/,
+  )
+  assert.match(app, /const watermarkEl = ref\(null\)/)
+  assert.match(
+    app,
+    /function onWindowScroll\(\)[\s\S]*const el = watermarkEl\.value[\s\S]*el\.style\.transform = `translate3d\(0, \$\{Math\.min\(y, 1200\) \* 0\.18\}px, 0\)`/s,
+  )
+  const wm = ruleBody('.hero-watermark')
+  assert.match(wm, /position:\s*absolute/)
+  assert.match(wm, /font-family:\s*var\(--font-serif\)/)
+  assert.match(wm, /font-size:\s*clamp\(/)
+  assert.match(wm, /-webkit-text-stroke:\s*1px var\(--rule-strong\)/)
+  assert.match(wm, /color:\s*transparent/)
+  assert.match(wm, /pointer-events:\s*none/)
+  assert.match(ruleBody('.hero'), /isolation:\s*isolate/)
+})
+
+test('刊头跑马灯：常用标签横着走，两遍无缝循环，悬停暂停，两侧渐隐', () => {
+  assert.match(app, /const tickerTags = computed\(/)
+  assert.match(app, /tags\.value\.slice\(0, 22\)/)
+  assert.match(app, /return \[\.\.\.half, \.\.\.half\]/)
+  assert.match(app, /class="ticker" aria-hidden="true"/)
+  assert.match(app, /class="ticker-track"/)
+  assert.match(app, /class="ticker-item"/)
+  const ticker = ruleBody('.ticker')
+  assert.match(ticker, /overflow:\s*hidden/)
+  assert.match(ticker, /mask-image:\s*linear-gradient\(90deg, transparent 0, #000 7%/)
+  const track = ruleBody('.ticker-track')
+  assert.match(track, /width:\s*max-content/)
+  assert.match(track, /animation:\s*ticker-run 64s linear infinite/)
+  assertNoLayoutMotion('.ticker-track', track)
+  assert.match(ruleBody('.ticker:hover .ticker-track'), /animation-play-state:\s*paused/)
+  const run = keyframes('ticker-run')
+  assert.match(run, /translate3d\(-50%, 0, 0\)/)
+  for (const m of run.matchAll(/([a-z-]+)\s*:/g)) {
+    assert.ok(['opacity', 'transform'].includes(m[1]), `@keyframes ticker-run 动了非合成属性 ${m[1]}`)
+  }
+})
+
+test('鼠标墨晕：跟着指针晕开、颜色随横向位置在六色里走（触屏不响应）', () => {
+  assert.match(app, /@pointermove="onHeroMove"/)
+  assert.match(app, /@pointerleave="onHeroLeave"/)
+  assert.match(app, /function onHeroMove\(event\)/)
+  assert.match(app, /if \(event\.pointerType === 'touch'\) return/)
+  assert.match(app, /class="hero-ink-wash"/)
+  assert.match(app, /const washTone = ref\(TONE_ORDER\[0\]\)/)
+  assert.match(app, /:class="\[`tone-\$\{washTone\}`, \{ on: washOn \}\]"/)
+  assert.match(app, /washTone\.value = TONE_ORDER\[Math\.min\(TONE_ORDER\.length - 1/)
+  const wash = ruleBody('.hero-ink-wash')
+  assert.match(wash, /border-radius:\s*50%/)
+  assert.match(wash, /background:\s*radial-gradient\(circle, var\(--tone-line, var\(--ink-wash\)\) 0, transparent 62%\)/)
+  assert.match(wash, /opacity:\s*0/)
+  assert.match(wash, /pointer-events:\s*none/)
+  assertNoLayoutMotion('.hero-ink-wash', wash)
+  assert.match(ruleBody('.hero-ink-wash.on'), /opacity:\s*1/)
+  assert.notEqual(token('ink-wash'), '', '缺少 --ink-wash 令牌（做降级底色）')
+})
+
+test('数字滚动：刊头统计从 0 数到目标值（减弱动效直接给结果）', () => {
+  assert.match(app, /import CountUp from '\.\/components\/CountUp\.vue'/)
+  assert.match(app, /<CountUp :value="site\.total" :delay="820" \/> 篇文章/)
+  assert.match(app, /<CountUp :value="countDirs\(tree\)" :delay="900" \/> 个文件夹/)
+  const countUp = read('src/components/CountUp.vue')
+  assert.match(countUp, /countAt\(from, to, t\)/)
+  assert.match(countUp, /matchMedia\('\(prefers-reduced-motion: reduce\)'\)/)
+  assert.match(countUp, /if \(typeof requestAnimationFrame !== 'function' \|\| reduced\(\)\)/)
+  assert.match(ruleBody('.count-up'), /font-variant-numeric:\s*tabular-nums/)
+})
+
+test('不再有首字下沉：文章第一段首字和正文一样大（用户说字变大难看）', () => {
+  assert.equal(ruleBody('.markdown-body > p:first-of-type::first-letter'), '')
+  assert.doesNotMatch(css, /first-letter/)
+})
+
+test('章节墨线：h2 下划线入场时从左画出来（默认就在，只有还没入场的才收起来）', () => {
+  const line = ruleBody('.markdown-body h2::after')
+  assert.match(line, /position:\s*absolute/)
+  assert.match(line, /height:\s*2px/)
+  assert.match(line, /linear-gradient\(/)
+  assert.match(line, /transform-origin:\s*0 50%/)
+  assert.match(line, /transition:\s*transform 0\.62s var\(--ease-out\)/)
+  assertNoLayoutMotion('.markdown-body h2::after', line)
+  assert.match(ruleBody('.markdown-body h2.reveal:not(.is-visible)::after'), /transform:\s*scaleX\(0\)/)
+})
+
+test('目录当前章节：左侧竖条从头长下来', () => {
+  const bar = ruleBody('.toc-rail .toc-list li.active::before')
+  assert.match(bar, /position:\s*absolute/)
+  assert.match(bar, /background:\s*var\(--accent\)/)
+  assert.match(bar, /animation:\s*bar-grow var\(--dur-base\) var\(--ease-out\)/)
+  assertNoLayoutMotion('.toc-rail .toc-list li.active::before', bar)
+  assert.match(ruleBody('.toc-rail .toc-list li'), /position:\s*relative/)
+})
+
+test('换场更大：进入上浮 26px + 缩放，离开反向', () => {
+  assert.match(ruleBody('.page-enter-from'), /translate3d\(0, 26px, 0\) scale\(0\.985\)/)
+  assert.match(ruleBody('.page-leave-to'), /translate3d\(0, -10px, 0\) scale\(0\.992\)/)
+})
+
+/* ============================================================
+   第三轮（2026-12-28 夜）：多加点色彩 + 常驻动效 + 灵动微交互
+   顶栏/页脚六色流线、刊头三团彩墨、六色笔触与墨晕、页脚色标、
+   进度条流动、引文六色竖条、年份/日期/图标按色签上色
+   ============================================================ */
+
+test('顶栏六色发丝线：两遍循环的渐变，画完后背景一直往左流', () => {
+  const head = ruleBody('.site-header::after')
+  assert.match(head, /background-size:\s*200% 100%/)
+  // 两遍循环：0% / 50% / 100% 都是蓝色 → 循环点看不出来
+  assert.match(head, /var\(--c-blue\) 0%,/)
+  assert.match(head, /var\(--c-blue\) 50%,/)
+  assert.match(head, /var\(--c-blue\) 100%/)
+  assert.match(head, /animation:\s*rule-draw var\(--dur-slow\) var\(--ease-out\) both, header-flow 18s linear infinite/)
+  const flow = keyframes('header-flow')
+  const props = [...new Set([...flow.matchAll(/([a-z-]+)\s*:/g)].map((m) => m[1]))]
+  assert.deepEqual(props, ['background-position'], 'header-flow 只该动背景位置')
+  assert.match(flow, /background-position:\s*100% 0/)
+})
+
+test('刊头三团彩色墨晕：蓝 / 赭 / 紫缓慢漂移（只动 transform）', () => {
+  assert.equal((app.match(/class="hero-blob /g) || []).length, 3)
+  assert.match(app, /class="hero-blob hero-blob-a tone-blue"/)
+  assert.match(app, /class="hero-blob hero-blob-b tone-ochre"/)
+  assert.match(app, /class="hero-blob hero-blob-c tone-plum"/)
+  const blob = ruleBody('.hero-blob')
+  assert.match(blob, /position:\s*absolute/)
+  assert.match(blob, /border-radius:\s*50%/)
+  assert.match(blob, /pointer-events:\s*none/)
+  assert.match(blob, /animation:\s*blob-drift 26s var\(--ease-in-out\) infinite alternate/)
+  for (const cls of ['a', 'b', 'c']) {
+    const body = ruleBody(`.hero-blob-${cls}`)
+    assert.match(body, /background:\s*radial-gradient\(circle, var\(--tone-line\) 0, transparent \d+%\)/)
+    assert.match(body, /opacity:\s*0\.\d+/)
+  }
+  // 三团不同步：错开时长 / 相位，免得一起呼吸
+  assert.match(ruleBody('.hero-blob-b'), /animation-duration:\s*31s/)
+  assert.match(ruleBody('.hero-blob-b'), /animation-delay:\s*-6s/)
+  assert.match(ruleBody('.hero-blob-c'), /animation-duration:\s*36s/)
+  const drift = keyframes('blob-drift')
+  for (const m of drift.matchAll(/([a-z-]+)\s*:/g)) {
+    assert.ok(['opacity', 'transform'].includes(m[1]), `@keyframes blob-drift 动了非合成属性 ${m[1]}`)
+  }
+})
+
+test('页脚：六色印刷色标一个个弹出 + 顶边六色流线（与顶栏呼应）', () => {
+  assert.match(app, /class="footer-strip" aria-hidden="true"/)
+  assert.match(app, /v-for="tone in TONE_ORDER"/)
+  assert.match(app, /class="footer-chip"/)
+  assert.match(app, /:class="`tone-\$\{tone\}`"/)
+  const chip = ruleBody('.footer-chip')
+  assert.match(chip, /width:\s*9px/)
+  assert.match(chip, /height:\s*9px/)
+  assert.match(chip, /background:\s*var\(--tone, var\(--accent\)\)/)
+  assert.match(chip, /animation:\s*chip-pop 0\.5s var\(--ease-out\) both/)
+  assert.match(ruleBody('.footer-chip:nth-child(6)'), /animation-delay:\s*450ms/)
+  const pop = keyframes('chip-pop')
+  for (const m of pop.matchAll(/([a-z-]+)\s*:/g)) {
+    assert.ok(['opacity', 'transform'].includes(m[1]), `@keyframes chip-pop 动了非合成属性 ${m[1]}`)
+  }
+  const line = ruleBody('.site-footer::before')
+  assert.match(line, /position:\s*absolute/)
+  assert.match(line, /height:\s*2px/)
+  assert.match(line, /background-size:\s*200% 100%/)
+  assert.match(line, /var\(--c-blue\) 0%/)
+  assert.match(line, /var\(--c-ochre\) 91\.667%/)
+  assert.match(line, /var\(--c-rose\) 33\.333%/)
+  assert.match(line, /animation:\s*header-flow 22s linear infinite/)
+})
+
+test('阅读进度条 / 目录竖条：六色渐变动起来', () => {
+  const bar = ruleBody('.read-progress-bar')
+  assert.match(bar, /background-size:\s*200% 100%/)
+  assert.match(bar, /animation:\s*progress-flow 6s linear infinite/)
+  const flow = keyframes('progress-flow')
+  const props = [...new Set([...flow.matchAll(/([a-z-]+)\s*:/g)].map((m) => m[1]))]
+  assert.deepEqual(props, ['background-position'])
+  const rail = ruleBody('.toc-rail-bar')
+  for (const tone of ['blue', 'indigo', 'violet', 'plum', 'rose', 'ochre']) {
+    assert.ok(rail.includes(`var(--c-${tone})`), `目录竖进度缺色签 ${tone}`)
+  }
+  assert.match(rail, /linear-gradient\(\s*\n?\s*180deg/s)
+})
+
+test('文章里的色彩：引文六色竖条、h2 墨线淡彩尾巴', () => {
+  assert.ok(allBodies('.markdown-body blockquote').some((body) => /border-left:\s*none/.test(body)))
+  const quote = ruleBody('.markdown-body blockquote::before')
+  assert.match(quote, /position:\s*absolute/)
+  assert.match(quote, /width:\s*2px/)
+  for (const tone of ['blue', 'indigo', 'violet', 'plum', 'rose', 'ochre']) {
+    assert.ok(quote.includes(`var(--c-${tone})`), `引文竖条缺色签 ${tone}`)
+  }
+  const h2line = ruleBody('.markdown-body h2::after')
+  assert.match(h2line, /var\(--c-violet-line\)/)
+  assert.match(h2line, /var\(--c-rose-line\)/)
+})
+
+test('色签下放：年份 / 悬停日期 / 分区尾巴 / 图标悬停各用各的色', () => {
+  assert.match(ruleBody('.year-title > span:first-child'), /color:\s*var\(--tone, var\(--ink-soft\)\)/)
+  assert.match(ruleBody('.post-link:hover .post-date'), /color:\s*var\(--tone, var\(--accent-strong\)\)/)
+  assert.match(ruleBody('.post-date'), /transition:\s*color var\(--dur-quick\) var\(--ease\)/)
+  assert.match(ruleBody('.section-title::after'), /linear-gradient\(\s*\n?\s*90deg, var\(--tone-line, var\(--rule\)\)/s)
+  // 图标悬停：按色签染色 + 歪一点 / 放大一点
+  const dirIcon = ruleBody('.dir-card:hover .dir-card-icon')
+  assert.match(dirIcon, /color:\s*var\(--tone, var\(--accent\)\)/)
+  assert.doesNotMatch(dirIcon, /transform:/, '图标只换色，不缩放 / 旋转（会发虚）')
+  const metaIcon = ruleBody('.hero-stat:hover .meta-icon')
+  assert.doesNotMatch(metaIcon, /transform:/, '图标只换色，不缩放 / 旋转（会发虚）')
+  assert.match(ruleBody('.tag:hover'), /transform:\s*translateY\(-1px\)/)
+  // 印章 hover：只换底色（不转不放大）
+  const mark = ruleBody('.brand:hover .brand-mark')
+  assert.doesNotMatch(mark, /transform:/, '印章不转不放大')
+  assert.match(mark, /background:\s*var\(--c-blue\)/)
 })

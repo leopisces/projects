@@ -48,7 +48,7 @@ function contrast(a, b) {
 }
 
 test('色签：同一个名字永远同一个色，六色都能命中，大小写与首尾空格不敏感', () => {
-  assert.deepEqual(TONES, ['blue', 'teal', 'green', 'ochre', 'red', 'plum'])
+  assert.deepEqual(TONES, ['blue', 'indigo', 'violet', 'plum', 'rose', 'ochre'])
   for (const name of ['SaaS', 'AI工具', '公司', '生产管理', '随笔', '2026', '']) {
     assert.ok(TONES.includes(toneOf(name)), `${name} 取到未知色签`)
     assert.equal(toneOf(name), toneOf(name), '同一个名字必须稳定')
@@ -124,8 +124,8 @@ test('点缀色：顶栏发丝渐变 / 印章渐变 / 进度条渐变都用色�
   assert.match(hairline, /var\(--c-blue\)/)
   assert.match(hairline, /var\(--c-plum\)/)
   assert.doesNotMatch(hairline, /repeating-linear-gradient/, '刻度线是签名细节，顶栏不能再写一条 repeating')
-  assert.match(ruleBody('.brand-mark'), /linear-gradient\(140deg, var\(--c-blue\), var\(--c-teal\)\)/)
-  assert.match(ruleBody('.read-progress-bar'), /linear-gradient\(90deg, var\(--c-blue\), var\(--c-teal\)/)
+  assert.match(ruleBody('.brand-mark'), /linear-gradient\(140deg, var\(--c-blue\), var\(--c-violet\)\)/)
+  assert.match(ruleBody('.read-progress-bar'), /linear-gradient\(90deg, var\(--c-blue\), var\(--c-indigo\)/)
 })
 
 test('目录默认折叠：只展开当前文章 / 目录所在的那条分支', () => {

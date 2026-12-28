@@ -10,6 +10,10 @@ import DirView from './components/DirView.vue'
 import FolderTree from './components/FolderTree.vue'
 import PostList from './components/PostList.vue'
 import PostView from './components/PostView.vue'
+import CountUp from './components/CountUp.vue'
+import FxLayer from './components/FxLayer.vue'
+import PetDino from './components/PetDino.vue'
+import ThemePicker from './components/ThemePicker.vue'
 
 const route = ref(parseHash(typeof location === 'undefined' ? '' : location.hash))
 const query = ref('')
@@ -17,6 +21,71 @@ const searchInput = ref(null)
 const sidebarOpen = ref(false)
 const justSynced = ref(false)
 const showTop = ref(false)
+/* ---------- 刊头特效：逐字揭幕 / 巨型水印视差 / 彩色墨晕 ---------- */
+/** 六色色签的固定顺序（刊名逐字取色、页脚色标、墨晕都按它循环） */
+const TONE_ORDER = ['blue', 'indigo', 'violet', 'plum', 'rose', 'ochre']
+const watermarkEl = ref(null)
+/** 刊名拆成单字，每个字按序拿一个色签，逐字从下方滑上来 */
+const heroChars = computed(() =>
+  [...SITE.title].map((ch, i) => ({ ch, tone: TONE_ORDER[i % TONE_ORDER.length], index: i })),
+)
+const washOn = ref(false)
+const washX = ref(0)
+const washY = ref(0)
+/** 墨晕的颜色随指针横向位置在六色里走 */
+const washTone = ref(TONE_ORDER[0])
+
+function onHeroMove(event) {
+  if (event.pointerType === 'touch') return
+  const el = event.currentTarget
+  if (!(el instanceof HTMLElement)) return
+  const rect = el.getBoundingClientRect()
+  washX.value = event.clientX - rect.left
+  washY.value = event.clientY - rect.top
+  const ratio = rect.width > 0 ? (event.clientX - rect.left) / rect.width : 0
+  washTone.value = TONE_ORDER[Math.min(TONE_ORDER.length - 1, Math.max(0, Math.floor(ratio * TONE_ORDER.length)))]
+  washOn.value = true
+}
+
+function onHeroLeave() {
+  washOn.value = false
+}
+
+/* ---------- 刊头打字机：三句轮着打（减弱动效时只显示第一句） ---------- */
+const TYPE_LINES = [SITE.tagline, '实时扫盘 · 双链 · 全文搜索', '纸墨 × 索引卡 · 六色色签']
+const typedText = ref(TYPE_LINES[0])
+let typeTimer = null
+const typer = { line: 0, len: TYPE_LINES[0].length, phase: 'hold' }
+
+function typeTick() {
+  const current = TYPE_LINES[typer.line]
+  if (typer.phase === 'hold') {
+    typer.phase = 'delete'
+    typeTimer = setTimeout(typeTick, 2600)
+    return
+  }
+  if (typer.phase === 'delete') {
+    typer.len = Math.max(0, typer.len - 1)
+    typedText.value = current.slice(0, typer.len)
+    if (typer.len === 0) {
+      typer.line = (typer.line + 1) % TYPE_LINES.length
+      typer.phase = 'type'
+      typeTimer = setTimeout(typeTick, 320)
+    } else {
+      typeTimer = setTimeout(typeTick, 26)
+    }
+    return
+  }
+  const next = TYPE_LINES[typer.line]
+  typer.len = Math.min(next.length, typer.len + 1)
+  typedText.value = next.slice(0, typer.len)
+  if (typer.len >= next.length) {
+    typer.phase = 'hold'
+    typeTimer = setTimeout(typeTick, 2600)
+  } else {
+    typeTimer = setTimeout(typeTick, 64)
+  }
+}
 
 let unsubscribe = null
 let syncTimer = null
@@ -63,7 +132,11 @@ function onSidebarClick(event) {
 }
 
 function onWindowScroll() {
-  showTop.value = window.scrollY > 520
+  const y = window.scrollY
+  showTop.value = y > 520
+  // 刊头巨型水印的视差：直接改 DOM，不走响应式（滚一下不用重渲染整棵目录树）
+  const el = watermarkEl.value
+  if (el) el.style.transform = `translate3d(0, ${Math.min(y, 1200) * 0.18}px, 0)`
 }
 
 /** 文件夹卡的错落入场序号（封顶 8，长列表不再一直等） */
@@ -81,6 +154,9 @@ onMounted(async () => {
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('scroll', onWindowScroll, { passive: true })
   document.addEventListener('visibilitychange', onVisible)
+  if (typeof window.matchMedia === 'function' && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    typeTimer = setTimeout(typeTick, 2600)
+  }
   const loaded = await loadSite()
   if (loaded === 'live') unsubscribe = subscribeSiteChanges(flashSynced)
 })
@@ -92,6 +168,7 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', onVisible)
   if (unsubscribe) unsubscribe()
   if (syncTimer) clearTimeout(syncTimer)
+  if (typeTimer) clearTimeout(typeTimer)
 })
 
 /* ---------- 数据派生 ---------- */
@@ -129,6 +206,24 @@ const expandPath = computed(() => {
 })
 
 const tags = computed(() => collectTags(allDocs.value))
+
+/** 刊头跑马灯：取常用的前 22 个标签，铺够一遍宽度；轨道放两遍 → translateX(-50%) 正好无缝循环 */
+const tickerTags = computed(() => {
+  const top = tags.value.slice(0, 22)
+  if (top.length === 0) return []
+  const times = Math.max(1, Math.ceil(20 / top.length))
+  const half = Array.from({ length: times }, () => top).flat()
+  return [...half, ...half]
+})
+
+/** 第二条跑马灯（反向）：顶层文件夹名 */
+const tickerDirs = computed(() => {
+  const dirs = rootDirs.value
+  if (dirs.length === 0) return []
+  const times = Math.max(1, Math.ceil(10 / dirs.length))
+  const half = Array.from({ length: times }, () => dirs).flat()
+  return [...half, ...half]
+})
 
 const filtered = computed(() => {
   const byTag = filterByTag(recentDocs.value, activeTag.value)
@@ -194,6 +289,23 @@ watch(
 
 <template>
   <div class="app">
+    <!-- 首屏墨幕：载入时整幅纸面往上揭起（一次性，放完就停在屏外；减弱动效直接不显） -->
+    <div class="curtain" aria-hidden="true">
+      <span class="curtain-mark">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 19.5V6a2 2 0 0 1 2-2h13v15H6a2 2 0 0 0-2 2z" />
+          <path d="M8 8.5h7M8 12.5h5" />
+        </svg>
+      </span>
+      <span class="curtain-title">{{ SITE.title }}</span>
+      <span class="curtain-rule" />
+    </div>
+
+    <!-- 炫酷层：粒子墨场（点击炸粒子） -->
+    <FxLayer />
+    <!-- 宠物：Google 风像素小恐龙，只在屏幕下方跑来跑去，点它跳 -->
+    <PetDino />
+
     <header class="site-header">
       <div class="header-inner">
         <button
@@ -245,6 +357,9 @@ watch(
           <span class="sync-dot" />
           <span class="sync-text">{{ justSynced ? '已同步' : statusText }}</span>
         </span>
+
+        <!-- 配色主题切换（默认 + A~J 共 11 套，选了记在 localStorage） -->
+        <ThemePicker />
       </div>
     </header>
 
@@ -307,21 +422,68 @@ watch(
             </section>
 
             <template v-else>
-              <section v-if="route.name === 'home' && !query.trim()" class="hero">
-                <h1>{{ SITE.title }}</h1>
+              <section v-if="route.name === 'home' && !query.trim()" class="hero" @pointermove="onHeroMove" @pointerleave="onHeroLeave">
+                <!-- 巨型水印（outlined 目录名）：随滚动慢慢往下漂 -->
+                <span ref="watermarkEl" class="hero-watermark" aria-hidden="true">{{ site.rootName }}</span>
+                <!-- 背景漂浮的三团彩色墨晕（蓝 / 赭 / 紫） -->
+                <span class="hero-blob hero-blob-a tone-blue" aria-hidden="true" />
+                <span class="hero-blob hero-blob-b tone-ochre" aria-hidden="true" />
+                <span class="hero-blob hero-blob-c tone-plum" aria-hidden="true" />
+                <!-- 鼠标墨晕：颜色随指针横向位置在六色里走，跟着指针晕开 -->
+                <span
+                  class="hero-ink-wash"
+                  :class="[`tone-${washTone}`, { on: washOn }]"
+                  aria-hidden="true"
+                  :style="{ transform: `translate3d(${washX}px, ${washY}px, 0)` }"
+                />
+
+                <h1 class="hero-title" :aria-label="SITE.title">
+                  <span
+                    v-for="(item, i) in heroChars"
+                    :key="i"
+                    class="hero-char"
+                    :class="`tone-${item.tone}`"
+                    :style="{ '--ci': i }"
+                    aria-hidden="true"
+                  >
+                    <span class="hero-char-inner">{{ item.ch === ' ' ? '\u00a0' : item.ch }}</span>
+                  </span>
+                </h1>
+                <!-- 刊名下一笔手绘墨线（六色渐变的 stroke 描边动画） -->
+                <span class="hero-swash" aria-hidden="true">
+                  <svg viewBox="0 0 320 16" preserveAspectRatio="none" aria-hidden="true">
+                    <defs>
+                      <linearGradient id="swash-ink" x1="0" y1="0" x2="1" y2="0">
+                        <stop offset="0%" stop-color="var(--c-blue)" />
+                        <stop offset="20%" stop-color="var(--c-indigo)" />
+                        <stop offset="40%" stop-color="var(--c-violet)" />
+                        <stop offset="60%" stop-color="var(--c-plum)" />
+                        <stop offset="80%" stop-color="var(--c-rose)" />
+                        <stop offset="100%" stop-color="var(--c-ochre)" />
+                      </linearGradient>
+                    </defs>
+                    <path pathLength="1" d="M3 11 C 58 3, 118 15, 176 8 S 268 3, 317 10" />
+                  </svg>
+                </span>
+
+                <!-- 打字机标语：三句轮着打 -->
+                <p class="hero-typeline">
+                  <span class="hero-typing">{{ typedText }}</span><span class="typing-caret" aria-hidden="true" />
+                </p>
+
                 <p class="hero-meta">
                   <span class="hero-stat tone-blue">
                     <svg class="meta-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                       <path d="M14 3H7a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V7z" />
                       <path d="M14 3v4h4" />
                     </svg>
-                    {{ site.total }} 篇文章
+                    <CountUp :value="site.total" :delay="820" /> 篇文章
                   </span>
-                  <span class="hero-stat tone-teal">
+                  <span class="hero-stat tone-indigo">
                     <svg class="meta-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true">
                       <path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
                     </svg>
-                    {{ countDirs(tree) }} 个文件夹
+                    <CountUp :value="countDirs(tree)" :delay="900" /> 个文件夹
                   </span>
                   <span class="hero-stat tone-ochre">
                     <svg class="meta-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -331,6 +493,34 @@ watch(
                   </span>
                 </p>
                 <span class="hero-rule" aria-hidden="true" />
+
+                <!-- 刊头跑马灯：常用标签横着走（装饰，暂停在悬停时；真标签仍在下面 tag-bar） -->
+                <div v-if="tickerTags.length" class="ticker" aria-hidden="true">
+                  <div class="ticker-track">
+                    <span
+                      v-for="(tag, i) in tickerTags"
+                      :key="`${tag.name}-${i}`"
+                      class="ticker-item"
+                      :class="`tone-${toneOf(tag.name)}`"
+                    >
+                      {{ tag.name }}<span class="ticker-count">{{ tag.count }}</span>
+                    </span>
+                  </div>
+                </div>
+
+                <!-- 第二条跑马灯：反向走顶层文件夹 -->
+                <div v-if="tickerDirs.length" class="ticker ticker-reverse" aria-hidden="true">
+                  <div class="ticker-track ticker-track-reverse">
+                    <span
+                      v-for="(dir, i) in tickerDirs"
+                      :key="`${dir.path}-${i}`"
+                      class="ticker-item"
+                      :class="`tone-${toneOf(dir.name)}`"
+                    >
+                      {{ dir.name }}<span class="ticker-count">{{ countFiles(dir) }}</span>
+                    </span>
+                  </div>
+                </div>
               </section>
 
               <section v-else class="list-head">
@@ -387,7 +577,11 @@ watch(
       </main>
     </div>
 
+    <!-- 页脚：六色色标（印刷套印的色标条）+ 作者 -->
     <footer class="site-footer">
+      <span class="footer-strip" aria-hidden="true">
+        <span v-for="tone in TONE_ORDER" :key="tone" class="footer-chip" :class="`tone-${tone}`" />
+      </span>
       <p>{{ SITE.author }}</p>
     </footer>
 

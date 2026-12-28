@@ -2,8 +2,10 @@
  * 色签（tone）：六种低饱和「印泥色」，给文件夹 / 标签 / 年份一个稳定的小色标。
  * 纯函数（浏览器 + node:test 共用）：名字 → 色签名，同一个名字永远同一个色。
  * 真正的色值只在 styles.css 的 :root（`--c-*` 令牌）里定义，这里只决定「用哪一个」。
+ *
+ * 2026-12-28：整站配色统一成 蓝 → 靛 → 紫 → 梅 → 玫 → 赭（去掉原来偏绿的青 / 绿）。
  */
-export const TONES = ['blue', 'teal', 'green', 'ochre', 'red', 'plum']
+export const TONES = ['blue', 'indigo', 'violet', 'plum', 'rose', 'ochre']
 
 /** 名字 → 色签名（FNV-1a 稳定哈希；不分大小写、去掉首尾空格）。 */
 export function toneOf(name) {

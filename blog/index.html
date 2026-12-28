@@ -4,14 +4,21 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="light" />
-    <meta name="theme-color" content="#f5f6f4" />
+    <meta name="theme-color" content="#f7f8fb" />
     <style>
       html {
-        background: #f5f6f4;
+        background: #f7f8fb;
       }
     </style>
     <meta name="description" content="个人博客：Markdown 笔记归档" />
     <title>Leopisces 的博客</title>
+    <script>
+      // 首屏渲染前先套上上次选的主题，免得深色主题先闪一下白底
+      try {
+        var t = localStorage.getItem('blog-theme')
+        if (t) document.documentElement.dataset.theme = t
+      } catch (e) {}
+    </script>
   </head>
   <body>
     <div id="app"></div>
