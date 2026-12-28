@@ -25,7 +25,7 @@ order: 4
         ▼  ②「分车间验收(新)」扫描 NB 送货单号
    定位到 c_drawdetail 待验收行（预填本次数量=送货单明细 Num）→ 提交验收
    → c_factorydetail / c_drawdetail.getsl / (kc=1) a_stock.FNum + a_stockrecord「验收入库N」
-     / 新流转单 a_contractorderewm(FStatus=8) / 按需上架
+     / 原流转单 a_contractorderewm.FStatus→8 + a_codescanrecord 补一条 FStatus=8 扫码记录（不新建流转单，2026-12-28） / 按需上架
 ```
 
 - 原自动逻辑的两块写入，**分车间验收(新) 提交本来就会做**（`ShouldCountStockBook(kc,xzs)` → `a_stock` 账面+流水；`c_factorydetail`；`c_drawdetail.getsl`），所以新流程不改验收口径，只改「谁触发」。
@@ -127,6 +127,7 @@ ORDER BY sc.scantime DESC, c.fid DESC
 3. **一个分配行多张流转单是常态**（不是异常）：12 月 A/B 5,100 个分配行中 4,320 个 1 张、402 个 2 张、113 个 3 张…最多 23 张 → 按分配行汇总后：`jcsl = SUM(流转单数量)`（= 该分配行「成品检查数」），`lzdh` 列出全部扫码流转单号（逗号分隔，tooltip 看全）。
 4. **`c_draw.fcode` 有 2 组重名**（`O25071505包`/`FA24070401包`，2024~2025 年 traderid=4 的包单）→ `c_draw` 也先按 fcode 去重，避免 `ON c.fcode = d.fcode` 放大。
 5. **排除历史自动验收**：自动验收当年按流转单写 `c_factorydetail.ewm=@lzd`（吃满分摊行）+ `getsl`。线上核对（2026-12-25）：2026-11-01 起 A/B 车间 17,517 条扫码记录 **17,517 条**都能对上（无 `ewm=''` 残留）；正式库含该过滤 = **0 行**、去掉 = **35 行**（= 35 个分配行，旧写法 102 条扫码记录行）→ 上线不会把已自动验收过的记录再列出来重复验收。
+   - 2026-12-28 起判据收窄为 `LegacyAutoAcceptCfWhere`：`traderid IN (2,3,47) AND ewm=流转单号 AND jcbs=1 AND dtbs=1 AND sjbs=1 AND sjnum=0`（正式库 40384/40384 历史自动验收行全部命中）；因为新 AB 验收也写 `c_factorydetail(ewm=原流转单号)`，但 `jcbs/dtbs=0、sjnum>0`，不能一起排除（否则 jcsl 少算、getsl 又已累加 → 双扣）。
 6. 测试库（saas-test）现状：含 `NOT EXISTS` 也是 0 行（剩下的扫码记录所在分配行 `sl-getsl=0` 都已验完）；去掉 `NOT EXISTS` = 43 行 / 43 个 fid。
 
 ### 1.2 数量口径
@@ -268,17 +269,17 @@ WHERE fbd.FCode = @code AND c.sl - COALESCE(c.getsl,0) > 0
 - 预填 `lzdsl = fbd.Num`（送货单明细的本次送货数量）；`kc` / `taxrate` 口径与列表一致。
 - ⚠️ **同一分配明细可能多行**（一张 AB 单一行一个分配明细；但历史上分厂单/编辑拆分等仍可能出现同 `fid` 多行，`fbdid` 不同）→ 后端返回 `fbd.FID AS fbdid` → `FcyscjListVO.fbdid`；前端 `fcyscjnew/index.vue`：`VirtualScroll key-prop="fid" → "id"`，`normalizeRows` 里 `id = item.fbdid ? 'fbd'+fbdid : 'fid'+fid`（`tr-table` 的 `row-key` 用 `row.id || row.fid`）。
 
-### 3.2 提交验收（`SubmitFcyscjAsync`，原逻辑不变）
+### 3.2 提交验收（`SubmitFcyscjAsync`，AB 车间 2026-12-28 改：不新建流转单）
 
-A/B 车间行同样走：`INSERT c_factorydetail`（`traderid`=2/3、`typeid/sjbs/dtbs/jcbs/bzbs` 按 `kc` 与上架资格）→ `UPDATE c_drawdetail SET getsl += num, dy=1` → 分批瀑布 `c_drawdetailcf` → `INSERT a_contractorderewm`（新流转单 `L+CreateId()`，`FStatus=8`，`factoryid=2/3`，`fpid=c_drawdetail.fid`）+ 子件单 → 事务。
+A/B 车间行：`INSERT c_factorydetail`（`traderid`=2/3、`typeid/sjbs/dtbs/jcbs/bzbs` 按 `kc` 与上架资格；**按原流转单逐张写，`ewm=原流转单号`、`num=该单分摊数量`**）→ `UPDATE c_drawdetail SET getsl += num, dy=1` → 分批瀑布 `c_drawdetailcf` → **不新建 `a_contractorderewm`**，而是取成品检查扫码记录对应的原流转单（同 abJcsl 口径，`ewm.factoryid IN (2,3)` ∧ `ewm.fpid=分配明细`，排除历史自动验收）：`UPDATE a_contractorderewm SET FStatus=8 WHERE FID=@ewmfid` + `INSERT INTO a_codescanrecord (FCode, FStatus, Creater, Creatime, num, StartTime, EndTime, Fislock) VALUES (@fcode, 8, @creater, @nowstr, CAST(@num AS integer), CAST(@now AS timestamp), CAST(@now AS timestamp), 0)`；多张原流转单按成检扫码 FIFO 分摊（`AllocateAbAccept`，扣已验收 `c_factorydetail` 合计与同次提交 `abPlanned`）；`ewms` 返回原流转单号。分厂行仍照旧：整行一条 `c_factorydetail(ewm=新流转单号)` + `INSERT a_contractorderewm` 新流转单（主单 + 分组件子单，`FStatus=8`）。
 
 **这一提交就承接了原「成品检查」被拿掉的两块**：
 
 | 原成品检查自动逻辑（已下掉） | 现在由分车间验收(新) 提交做 |
 |---|---|
-| 备货-海拓 + `iskc=0` → `a_stock.FNum += sl` + `a_stockrecord('成品检自动入库')` | `kc==1 && !xzs` → `ShouldCountStockBook` → CTE `UPDATE a_stock FNum += num RETURNING …` + `a_stockrecord('验收入库N', DataFrom='分厂验收入库', reason=新流转单号)` |
-| `c_drawdetail.getsl += sl` + `INSERT c_factorydetail(..., ewm=原流转单号, status=1, jcbs=1, sjbs=1, dtbs=1)` | `INSERT c_factorydetail(..., ewm=新流转单号, status=0, typeid=kc==1?1:0, sjbs=-1/0/1, dtbs/jcbs/bzbs=doPutaway?1:0, xzs/zsbs)` + `UPDATE c_drawdetail getsl += num, dy=1` |
-| —（原来不建新流转单） | 每条验收行生成新流转单 `L+CreateId()`（`FStatus=8`），前端自动打开流转单打印（A/B 的 `a_factory.fname` 是 `HT-A01/HT-B01` 不以 `FC` 开头 → 内部模板版式） |
+| 备货-海拓 + `iskc=0` → `a_stock.FNum += sl` + `a_stockrecord('成品检自动入库')` | `kc==1 && !xzs` → `ShouldCountStockBook` → CTE `UPDATE a_stock FNum += num RETURNING …` + `a_stockrecord('验收入库N', DataFrom='分厂验收入库', reason=原流转单号)` |
+| `c_drawdetail.getsl += sl` + `INSERT c_factorydetail(..., ewm=原流转单号, status=1, jcbs=1, sjbs=1, dtbs=1)` | `INSERT c_factorydetail(..., ewm=原流转单号, status=0, typeid=kc==1?1:0, sjbs=-1/0/1, dtbs/jcbs/bzbs=doPutaway?1:0, xzs/zsbs)`（按原流转单逐张，num=分摊量）+ `UPDATE c_drawdetail getsl += num, dy=1` |
+| —（原来不建新流转单） | 原流转单 `a_contractorderewm.FStatus` 改为 8 + `a_codescanrecord` 补一条 `FStatus=8` 扫码记录（不新建流转单；A/B 不打印流转单） |
 
 ⚠️ 两个只在 AB 场景暴露的修正：
 
@@ -319,7 +320,7 @@ if (ewms.length && !this.isInternalDeliveryCode()) {
 4. **一个分配行有多张流转单怎么看**：列表「流转单号」列是逗号分隔的汇总（hover 看全部），「成品检查数」= 这些流转单数量之和。
 5. **同一流转单被扫了多次（端位不同）怎么算**：`DISTINCT ON (fcode)` 只取一条（最新 `cs.fid`），不重复计入成品检查数。
 6. **一张送货单能不能混车间/客户**：**不能混车间**（后端校验，前端提示「请选择同一分车间的记录」）；**可以混多家客户**（不限客户；主表 `TraderID/TraderName` 仅全部同客户时取值，否则留空）。
-7. **生成后流转单状态**：原流转单 `a_contractorderewm.fstatus` 仍是 11（成品检查），AB 送货单不改它；验收阶段才新插一条 `FStatus=8` 的新流转单（`fpid` 同一分配明细）。
+7. **生成后流转单状态**：原流转单 `a_contractorderewm.fstatus` 仍是 11（成品检查），AB 送货单不改它；验收阶段才动它：**AB 验收把原流转单 `FStatus` 改为 8 + `a_codescanrecord` 补一条 `FStatus=8` 的扫码记录（不新建流转单，`c_factorydetail.ewm=原流转单号`）**；分厂验收才新插一条 `FStatus=8` 的新流转单。
 8. **验证证据常用 SQL（只读）**：
    - 待生成列表：见 §1.1 SQL（正式库现在 0 行 / 去 `NOT EXISTS` 35 行）；
    - 某 NB 单：`SELECT * FROM f_factorydeliverybill WHERE fcode LIKE 'NB%' ORDER BY fid DESC LIMIT 5;` / `SELECT * FROM f_factorydeliverybilldetail WHERE fcode='NB…';`
