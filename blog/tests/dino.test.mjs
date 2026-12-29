@@ -128,10 +128,19 @@ test('像素点阵：22×24（照参考图逐格扒下来的那版），每格 2
 
 test('PetDino 接线：只在下方横带乱跑 + 两帧交替腿 + 转身镜像 + 点它跳', () => {
   assert.match(dino, /import \{ DINO_COLS, DINO_PATHS, DINO_ROWS \} from '\.\.\/lib\/dino\.js'/)
-  assert.match(dino, /import \{ pickWanderTarget, stepToward, viewportBounds \} from '\.\.\/lib\/pet\.js'/)
+  assert.match(dino, /import \{ clampToBounds, pickWanderTarget, stepToward, viewportBounds \} from '\.\.\/lib\/pet\.js'/)
   assert.match(dino, /if \(reduced\(\) \|\| typeof requestAnimationFrame !== 'function'\) return/)
   // 活动区只算下方横带
   assert.match(dino, /return viewportBounds\(window\.innerWidth, window\.innerHeight, DINO_W, DINO_H\)/)
+  // 个体差异 props：start / tone / delay / pace / rest
+  assert.match(dino, /const props = defineProps\(\{/)
+  for (const name of ['start', 'tone', 'delay', 'pace', 'rest']) {
+    assert.match(dino, new RegExp(`${name}: \\{ type: (Number|String), default:`), `缺 prop ${name}`)
+  }
+  assert.match(dino, /window\.innerWidth \* props\.start/)
+  assert.match(dino, /state\.idle = 1\.4 \+ props\.delay/)
+  assert.match(dino, /:class="\[tone \? `tone-\$\{tone\}` : ''\]"/)
+  assert.match(dino, /:style="\{ '--pet-rest': rest \+ 'px' \}"/)
   // 逐帧只写 DOM transform + class
   assert.match(dino, /el\.style\.transform = `translate3d\(\$\{state\.x\.toFixed\(1\)\}px, \$\{\(state\.y - lift - bob \+ sink\)\.toFixed\(1\)\}px, 0\)`/)
   assert.match(dino, /inner\.style\.transform = `scaleX\(\$\{state\.facing < 0 \? -1 : 1\}\)`/)
@@ -141,14 +150,14 @@ test('PetDino 接线：只在下方横带乱跑 + 两帧交替腿 + 转身镜像
   // 步频跟着速度走：gait 累积 → phase 二选一
   assert.match(dino, /state\.gait \+= dt \* \(state\.speed \/ 12\)/)
   // 平时慢慢走；被盯上 / 点到才加速跑
-  assert.match(dino, /state\.speed = 10 \+ Math\.random\(\) \* 10/)
-  assert.match(dino, /state\.speed = 120/)
+  assert.match(dino, /state\.speed = \(10 \+ Math\.random\(\) \* 10\) \* props\.pace/)
+  assert.match(dino, /state\.speed = 120 \* props\.pace/)
   assert.match(dino, /state\.phase = Math\.floor\(state\.gait\) % 2/)
   // 点它 → 跳
   assert.match(dino, /function onDinoClick\(\)/)
   assert.match(dino, /@click="onDinoClick"/)
   assert.match(dino, /state\.hop = 1/)
-  assert.match(dino, /function onDinoClick\(\) \{[\s\S]*state\.speed = 120/s, '点它就加速跑')
+  assert.match(dino, /function onDinoClick\(\) \{[\s\S]*state\.speed = 120 \* props\.pace/s, '点它就加速跑')
   // 模板：内联像素 SVG（4 条 path），不是 <img>
   assert.match(dino, /<svg[\s\S]*class="pet-dino-svg"[\s\S]*:viewBox="`0 0 \$\{DINO_COLS\} \$\{DINO_ROWS\}`"/s)
   assert.match(dino, /shape-rendering="crispEdges"/)
@@ -173,7 +182,7 @@ test('PetDino 接线：只在下方横带乱跑 + 两帧交替腿 + 转身镜像
   assert.match(dino, /const span = 80 \+ Math\.random\(\) \* 70/)
   assert.match(dino, /state\.target = dashTarget\(pointer\.x < cx \? 1 : -1\)/)
   assert.doesNotMatch(dino, /b\.right : b\.left/, '别往屏幕另一头跑')
-  assert.match(dino, /state\.speed = 120/)
+  assert.match(dino, /state\.speed = 120 \* props\.pace/)
   assert.match(dino, /state\.fleeCooldown = 2\.2/)
   assert.match(dino, /say\(pick\(LINES\), 900\)/)
   assert.match(dino, /<span v-if="bubble" class="pet-bubble">\{\{ bubble \}\}<\/span>/)
@@ -216,7 +225,10 @@ test('PetDino 接线：只在下方横带乱跑 + 两帧交替腿 + 转身镜像
   assert.match(dino, /if \(bubbleTimer\) clearTimeout\(bubbleTimer\)/)
   // App 挂上了，旧的那只羊清掉了
   assert.match(app, /import PetDino from '\.\/components\/PetDino\.vue'/)
-  assert.match(app, /<PetDino \/>/)
+  // 养 3 只：不同起点 / 配色 / 节奏 / 减弱动效让位
+  assert.equal((app.match(/<PetDino /g) || []).length, 3, 'App 里挂 3 只小恐龙')
+  assert.match(app, /<PetDino :start="0\.24" tone="blue" :delay="1\.2" :pace="0\.9" :rest="34" \/>/)
+  assert.match(app, /<PetDino :start="0\.86" tone="ochre" :delay="2\.4" :pace="1\.15" :rest="68" \/>/)
   assert.doesNotMatch(app, /PetSheep/)
 })
 
@@ -232,6 +244,12 @@ test('样式：小恐龙的层级 / 尺寸 / 像素填色走墨色 / 三套腿�
   assert.match(box, /cursor:\s*pointer/)
   assert.match(ruleBody('.pet-dino-svg'), /color:\s*var\(--ink-faint\)/, '不要纯黑，用淡墨灰')
   assert.match(ruleBody('.pet-dino:hover .pet-dino-svg'), /color:\s*var\(--ink-soft\)/)
+  // 带头色的几只：按色签上色（写在 hover 之后，悬停也保持自己的颜色）
+  for (const tone of ['blue', 'indigo', 'violet', 'plum', 'rose', 'ochre']) {
+    const rule = ruleBody(`.pet-dino.tone-${tone} .pet-dino-svg`)
+    assert.match(rule, new RegExp(`color:\\s*var\\(--c-${tone}\\)`), `缺 tone-${tone} 配色`)
+    assert.ok(css.indexOf(`.pet-dino.tone-${tone} .pet-dino-svg`) > css.indexOf('.pet-dino:hover .pet-dino-svg'), 'tone 规则要在 hover 之后')
+  }
   assert.match(css, /\.pet-dino-svg path\s*\{\s*fill:\s*currentColor;/)
   assert.match(ruleBody('.pet-dino .dino-legs-a'), /opacity:\s*0/)
   assert.match(ruleBody('.pet-dino .dino-legs-b'), /opacity:\s*0/)
@@ -278,7 +296,7 @@ test('样式：小恐龙的层级 / 尺寸 / 像素填色走墨色 / 三套腿�
   // 减弱动效：站在右下角（让开回到顶部按钮）
   const reduced = styles.match(/@media \(prefers-reduced-motion: reduce\)\s*\{([\s\S]*?)\n\}/)
   assert.ok(reduced)
-  assert.match(reduced[0], /\.pet-dino\s*\{[\s\S]*?right:\s*78px;[\s\S]*?bottom:\s*18px;/)
+  assert.match(reduced[0], /\.pet-dino\s*\{[\s\S]*?right:\s*calc\(78px \+ var\(--pet-rest, 0px\)\);[\s\S]*?bottom:\s*18px;/)
   // 旧羊的样式清干净了
   assert.doesNotMatch(css, /pet-sheep|pet-svg/)
   assert.doesNotMatch(css, /100vw/, '别用 100vw（会撑出横向滚动条）')

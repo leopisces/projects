@@ -304,8 +304,10 @@ watch(
 
     <!-- 炫酷层：粒子墨场（点击炸粒子） -->
     <FxLayer />
-    <!-- 宠物：Google 风像素小恐龙，只在屏幕下方跑来跑去，点它跳 -->
-    <PetDino />
+    <!-- 宠物：3 只 Google 风像素小恐龙（淡墨灰 / 蓝 / 赭），满窗溜达，点它跳 -->
+    <PetDino :start="0.62" :rest="0" />
+    <PetDino :start="0.24" tone="blue" :delay="1.2" :pace="0.9" :rest="34" />
+    <PetDino :start="0.86" tone="ochre" :delay="2.4" :pace="1.15" :rest="68" />
     <!-- AI 助手：右下角浮动按钮 + 右侧抽屉（总结 / 解释 / 答疑，上下文取当前笔记与 notes/ 检索） -->
     <AiAssistant :doc="currentDoc" />
 

@@ -1,10 +1,13 @@
 <script setup>
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { DINO_COLS, DINO_PATHS, DINO_ROWS } from '../lib/dino.js'
-import { pickWanderTarget, stepToward, viewportBounds } from '../lib/pet.js'
+import { centroid, isHuddled, joinPack, leavePack, nearestMate, nextPetId, pack, packState } from '../lib/pet-group.js'
+import { clampToBounds, pickWanderTarget, stepToward, viewportBounds } from '../lib/pet.js'
 
 /**
  * 宠物小恐龙：Google Chrome 离线那只像素 T-Rex 的像素风复刻（22×24 点阵，照参考图逐格扒的，见 lib/dino.js）。
+ * - 可以养好几只（App 挂了 3 只）：props `start` 起始横向位置 / `tone` 配色（空 = 淡墨灰）/ `delay` 起步延迟 /
+ *   `pace` 快慢倍率 / `rest` 减弱动效时往左让开的像素；每只各自走路、受惊、钻洞、说话。
  * - 尺寸 22×24（1px/格点阵，正好 1:1）；fixed 层 z-index 18：正文之上、顶栏之下。
  * - 可以在**整个可视窗口**里溜达（viewportBounds：顶边让开吸顶栏 84px，左右下留余量）。
  * - 动作：平时慢慢溜达（speed 10~20，腿也慢慢迈）；一被鼠标盯上 / 点到才加速窜（speed 120，步频跟着变快）；
@@ -18,13 +21,40 @@ import { pickWanderTarget, stepToward, viewportBounds } from '../lib/pet.js'
  *   `settle` 甩甩土、洞口合上（0.42s）。
  *   洞口 `pet-hole` 椭圆、泥点 `pet-dirt`（6 颗小方渣按 `--dx/--dy` 四散）。
  *   控制台 `window.dispatchEvent(new CustomEvent('pet:burrow'))` 可以手动叫它钻一次。
+ * - 三只之间的社交（`lib/pet-group.js` 共享成员表）：
+ *   碰面（42px 内）→ 停下来面向对方、蹦一下、打个招呼（嗨~ / 嗷? / 哟~…，各自 6~11s 冷却）；
+ *   三只凑一块儿（两两 ≤ 84px）→ **密谋** 2.6s（站住看向彼此、嘟囔「密谋中… / 嘘… / 小声点～」，偶尔蹦一下），
+ *   散会各跑各的；全组 26s 才会再密谋一次；平时挑落点有 35% 概率往同伴那边凑（不然碰不上）；
+ *   控制台 `window.dispatchEvent(new CustomEvent('pet:rally'))` 一声令下三只往彼此靠拢。
  * - 减弱动效：不跑（CSS 把它放在右下角待着）。
  * - 逐帧只改 DOM 的 transform / class，不走 Vue 响应式；卸载时停掉 rAF。
  */
+const props = defineProps({
+  /** 起始横向位置（0~1 占视口宽度的比例） */
+  start: { type: Number, default: 0.62 },
+  /** 配色：'' = 淡墨灰；'blue' / 'ochre' / 'rose' … → 用对应色签 */
+  tone: { type: String, default: '' },
+  /** 起步前多歇几秒（错开几只的节奏） */
+  delay: { type: Number, default: 0 },
+  /** 快慢倍率（0.9 慢一点 / 1.15 快一点） */
+  pace: { type: Number, default: 1 },
+  /** 减弱动效时蹲右下角，往左让开多少 px（多只别叠一起） */
+  rest: { type: Number, default: 0 },
+})
+
 const DINO_W = 22
 const DINO_H = 24
 const LINES = ['嗷呜~', '咔哒咔哒~', '嗷!']
 const SCARED_LINES = ['嗷!']
+const GREET_LINES = ['嗨~', '嗷?', '哟~', '你也在这儿~', '嗷呜~']
+const CONSPIRE_LINES = ['密谋中…', '嘘…', '小声点～', '嗯嗯…']
+/** 碰面打招呼：离这么近就打个招呼（px） */
+const GREET_DIST = 42
+/** 三只凑一块儿（两两距离都 ≤ 这个）就开始密谋（px） */
+const CONSPIRE_RADIUS = 84
+/** 密谋持续多久 / 全组隔多久才会再密谋一次（ms） */
+const CONSPIRE_MS = 2600
+const CONSPIRE_COOLDOWN = 26000
 /** 贴这么近就别管方向了，直接跑（px） */
 const NEAR_RADIUS = 70
 /** 鼠标在这圈里并且越靠越近 → 它先跑了（px） */
@@ -47,6 +77,8 @@ let raf = 0
 let bubbleTimer = null
 let started = false
 const pointer = { x: -9999, y: -9999, vx: 0, vy: 0, seen: false }
+/** 群聊成员：位置每帧报给同伴（打招呼 / 密谋用） */
+const me = { id: nextPetId(), x: 0, y: 0, hidden: false, conspireUntil: 0 }
 
 const state = {
   x: 0,
@@ -66,6 +98,9 @@ const state = {
   burrow: null,
   /** 钻洞冷却（秒）：平时慢慢走不轻易钻 */
   burrowCooldown: 25 + Math.random() * 30,
+  /** 打招呼冷却（秒） / 这次密谋有没有嘟囔过 */
+  greetCooldown: 2 + Math.random() * 3,
+  conspireSaid: false,
 }
 
 function pick(list) {
@@ -135,6 +170,34 @@ function startBurrow() {
     to: { x: toX, y: b.top + Math.random() * (b.bottom - b.top) },
   }
   puffDirt(state.x, state.y)
+}
+
+/** 集合点：三只各自按 id 错开 26px 站到集合点附近（别叠在同一点上） */
+function rallySpot() {
+  const point = packState.rallyPoint
+  if (!point) return null
+  const idx = Number(String(me.id).replace('pet-', '')) || 1
+  return clampToBounds(point.x - DINO_W / 2 + (idx - 2) * 26, point.y - DINO_H / 2, bounds())
+}
+
+/** 集合令：三只朝同一个集合点靠拢，聚齐了就会打招呼 + 密谋（控制台 / 测试 `dispatchEvent(new CustomEvent('pet:rally'))`） */
+function onRally() {
+  if (state.burrow) return
+  const nowMs = performance.now()
+  if (!packState.rallyPoint || nowMs - packState.rallyAt > 400) {
+    packState.rallyPoint = centroid(pack)
+    packState.rallyAt = nowMs
+  }
+  packState.rallyUntil = nowMs + 9000
+  const spot = rallySpot()
+  if (!spot) return
+  state.target = spot
+  state.speed = 150 * props.pace
+  me.conspireUntil = 0
+  state.conspireSaid = false
+  state.idle = 0
+  state.greetCooldown = 0
+  state.fleeCooldown = 0
 }
 
 function onPointerMove(event) {
@@ -268,6 +331,50 @@ function tick(now) {
     return
   }
 
+  // 先跟同伴报到：我现在在哪（打招呼 / 密谋都看这个）
+  me.x = state.x + DINO_W / 2
+  me.y = state.y + DINO_H / 2
+  me.hidden = state.hidden
+
+  // 密谋中：站住看向同伴、嘟囔一句、偶尔蹦一下；时间到就散会各跑各的
+  if (me.conspireUntil) {
+    if (now < me.conspireUntil) {
+      state.target = null
+      state.walking = false
+      if (!state.conspireSaid) {
+        state.conspireSaid = true
+        say(pick(CONSPIRE_LINES), 1300)
+      }
+      const center = centroid(pack)
+      if (center) state.facing = center.x >= me.x ? 1 : -1
+      if (state.hop === 0 && Math.random() < 0.006) state.hop = 1
+      render()
+      return
+    }
+    me.conspireUntil = 0
+    state.conspireSaid = false
+    const center = centroid(pack) || { x: me.x, y: me.y }
+    state.target = dashTarget(center.x >= me.x ? -1 : 1)
+    state.speed = 120 * props.pace
+    state.fleeCooldown = 1.4
+    state.idle = 0.4
+  }
+
+  // 社交：碰到同伴 → 停下来面向它、蹦一下、打个招呼（各自有冷却）
+  if (state.greetCooldown > 0) state.greetCooldown = Math.max(0, state.greetCooldown - dt)
+  if (state.greetCooldown === 0 && state.hop === 0) {
+    const near = nearestMate(me, pack)
+    if (near && near.dist < GREET_DIST) {
+      state.target = null
+      state.walking = false
+      state.facing = near.mate.x >= me.x ? 1 : -1
+      state.greetCooldown = 6 + Math.random() * 5
+      state.hop = 1
+      state.idle = 1.6
+      say(pick(GREET_LINES), 1000)
+    }
+  }
+
   // 互动：鼠标朝它过来（越靠越近）或贴太近 → 受惊往反方向撒腿就跑（冷却 2.2 秒）
   if (pointer.seen && state.fleeCooldown === 0) {
     const cx = state.x + DINO_W / 2
@@ -279,7 +386,7 @@ function tick(now) {
     const approaching = pointer.vx * dx + pointer.vy * dy > 0 && Math.hypot(pointer.vx, pointer.vy) > 1
     if (dist < NEAR_RADIUS || (dist < ALERT_RADIUS && approaching)) {
       state.target = dashTarget(pointer.x < cx ? 1 : -1)
-      state.speed = 120
+      state.speed = 120 * props.pace
       state.fleeCooldown = 2.2
       if (Math.random() < 0.6) say(pick(SCARED_LINES), 700)
     }
@@ -308,11 +415,34 @@ function tick(now) {
         render()
         return
       }
-      state.target = pickWanderTarget(Math.random, bounds(), { x: state.x, y: state.y }, 120)
+      // 集合令期间：先回集合点（打个招呼后还会再聚回来，聚齐了就密谋）
+      const rally = now < packState.rallyUntil ? rallySpot() : null
+      if (rally) {
+        state.target = rally
+      } else if (pack.filter((m) => m !== me && !m.hidden).length > 0 && Math.random() < 0.35) {
+        // 35% 概率往同伴那边凑（凑近了才会打招呼 / 密谋），其余随机溜达
+        const mates = pack.filter((m) => m !== me && !m.hidden)
+        const buddy = pick(mates)
+        state.target = clampToBounds(
+          buddy.x - DINO_W / 2 + (Math.random() * 60 - 30),
+          buddy.y - DINO_H / 2 + (Math.random() * 44 - 22),
+          bounds(),
+        )
+      } else {
+        state.target = pickWanderTarget(Math.random, bounds(), { x: state.x, y: state.y }, 120)
+      }
       // 平时慢慢走（speed 10~20）
-      state.speed = 10 + Math.random() * 10
+      state.speed = (10 + Math.random() * 10) * props.pace
     } else if (state.hop === 0 && Math.random() < 0.01) {
       state.hop = 1
+    }
+  }
+
+  // 三只凑一块儿（两两 ≤ 84px）→ 密谋一下（全组 26s 才会再来一次）
+  if (!me.conspireUntil && pack.length >= 3) {
+    if (now - packState.lastConspireAt > CONSPIRE_COOLDOWN && isHuddled(pack, CONSPIRE_RADIUS, 3)) {
+      packState.lastConspireAt = now
+      for (const m of pack) m.conspireUntil = now + CONSPIRE_MS
     }
   }
   render()
@@ -325,7 +455,7 @@ function onDinoClick() {
   const cx = state.x + DINO_W / 2
   const dir = pointer.seen && pointer.x < cx ? 1 : -1
   state.target = dashTarget(dir)
-  state.speed = 120
+  state.speed = 120 * props.pace
   state.fleeCooldown = 2.2
 }
 
@@ -339,13 +469,18 @@ function onResize() {
 onMounted(() => {
   if (reduced() || typeof requestAnimationFrame !== 'function') return
   const b = bounds()
-  state.x = Math.min(b.right, Math.max(b.left, window.innerWidth * 0.62))
-  state.y = b.bottom - Math.random() * (b.bottom - b.top)
+  state.x = Math.min(b.right, Math.max(b.left, window.innerWidth * props.start))
+  state.y = b.top + Math.random() * (b.bottom - b.top)
+  state.idle = 1.4 + props.delay
   state.last = performance.now()
   started = true
   window.addEventListener('resize', onResize)
   window.addEventListener('pointermove', onPointerMove, { passive: true })
   window.addEventListener('pet:burrow', startBurrow)
+  window.addEventListener('pet:rally', onRally)
+  me.x = state.x + DINO_W / 2
+  me.y = state.y + DINO_H / 2
+  joinPack(me)
   render()
   raf = requestAnimationFrame(tick)
 })
@@ -356,12 +491,14 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', onResize)
   window.removeEventListener('pointermove', onPointerMove)
   window.removeEventListener('pet:burrow', startBurrow)
+  window.removeEventListener('pet:rally', onRally)
+  leavePack(me)
   if (bubbleTimer) clearTimeout(bubbleTimer)
 })
 </script>
 
 <template>
-  <div class="pet-layer" aria-hidden="true">
+  <div class="pet-layer" aria-hidden="true" :style="{ '--pet-rest': rest + 'px' }">
     <!-- 洞口：钻进去 / 钻出来时在脚下拉出来 -->
     <span ref="holeRef" class="pet-hole" />
     <!-- 刨土甩出来的 6 颗泥渣 -->
@@ -372,8 +509,9 @@ onBeforeUnmount(() => {
     <div
       ref="dinoRef"
       class="pet-dino"
+      :class="[tone ? `tone-${tone}` : '']"
       role="img"
-      aria-label="在页面下方跑来跑去的小恐龙（点它一下会跳）"
+      aria-label="在页面上跑来跑去的小恐龙（点它一下会跳）"
       @click="onDinoClick"
     >
       <div ref="innerRef" class="pet-dino-inner">

@@ -3087,6 +3087,25 @@ mark {
 .pet-dino:hover .pet-dino-svg {
   color: var(--ink-soft);
 }
+/* 多只里带头色的那几只：用色签上色（放 hover 之后，悬停也保持自己的颜色） */
+.pet-dino.tone-blue .pet-dino-svg {
+  color: var(--c-blue);
+}
+.pet-dino.tone-indigo .pet-dino-svg {
+  color: var(--c-indigo);
+}
+.pet-dino.tone-violet .pet-dino-svg {
+  color: var(--c-violet);
+}
+.pet-dino.tone-plum .pet-dino-svg {
+  color: var(--c-plum);
+}
+.pet-dino.tone-rose .pet-dino-svg {
+  color: var(--c-rose);
+}
+.pet-dino.tone-ochre .pet-dino-svg {
+  color: var(--c-ochre);
+}
 .pet-dino-svg path {
   fill: currentColor;
 }
@@ -4013,11 +4032,11 @@ mark {
   .fx-canvas {
     display: none;
   }
-  /* 宠物小恐龙：减弱动效时不下地跑，就站在右下角（让开回到顶部按钮） */
+  /* 宠物小恐龙：减弱动效时不下地跑，就排在右下角（让开回到顶部按钮；多只用 --pet-rest 错开） */
   .pet-dino {
     left: auto;
     top: auto;
-    right: 78px;
+    right: calc(78px + var(--pet-rest, 0px));
     bottom: 18px;
     cursor: default;
   }
