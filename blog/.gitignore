@@ -3,6 +3,11 @@ node_modules/
 dist/
 *.local
 
+# 环境变量（AI 助手密钥只放本地 .env，不入库；模板见 .env.example）
+.env
+.env.*
+!.env.example
+
 # 编辑器 / 系统垃圾
 .DS_Store
 Thumbs.db

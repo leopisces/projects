@@ -1,16 +1,31 @@
 /**
  * 站内 API（Vite dev / preview 中间件与生产静态服务器共用）：
- *   GET /api/site    整站数据（目录树 + 所有文章），每次请求都重新扫描 notes/
- *   GET /api/events  SSE：notes/ 有文件变动时推送 event: change，前端收到后重新拉 /api/site
+ *   GET  /api/site        整站数据（目录树 + 所有文章），每次请求都重新扫描 notes/
+ *   GET  /api/events      SSE：notes/ 有文件变动时推送 event: change，前端收到后重新拉 /api/site
+ *   GET  /api/ai/status   AI 助手状态（有没有配密钥 / 用哪个模型，不返回密钥）
+ *   POST /api/ai/chat     AI 助手对话（SSE 流式），见 server/ai.mjs
  */
 import fs from 'node:fs'
 import path from 'node:path'
+import { createAiHandler } from './ai.mjs'
 import { ASSET_MIME, readSiteContent, watchNotesDir } from './content.mjs'
 
 export function createSiteApi(options) {
   const rootDir = options.rootDir
   const rootName = options.rootName
   const debounceMs = options.debounceMs ?? 250
+  const ai = createAiHandler({
+    rootDir,
+    projectRoot: options.projectRoot,
+    envFile: options.envFile,
+    env: options.env,
+    apiKey: options.apiKey,
+    apiBase: options.apiBase,
+    model: options.model,
+    fetchImpl: options.fetchImpl,
+    searchImpl: options.searchImpl,
+    loadNotes: options.loadNotes,
+  })
 
   /** @type {Set<import('node:http').ServerResponse>} */
   const clients = new Set()
@@ -135,6 +150,17 @@ export function createSiteApi(options) {
     if (url === '/api/site') return handleSite(req, res)
     if (url === '/api/events') return handleEvents(req, res)
     if (url === '/api/asset') return handleAsset(req, res)
+    if (url === '/api/ai/status') return ai.handleStatus(req, res)
+    if (url === '/api/ai/chat') {
+      if ((req.method || 'GET').toUpperCase() !== 'POST') {
+        res.statusCode = 405
+        res.setHeader('Content-Type', 'application/json; charset=utf-8')
+        res.setHeader('Allow', 'POST')
+        res.end(JSON.stringify({ error: 'AI 对话接口请用 POST' }))
+        return
+      }
+      return ai.handleChat(req, res)
+    }
     if (url.startsWith('/api/')) {
       res.statusCode = 404
       res.setHeader('Content-Type', 'application/json; charset=utf-8')
@@ -147,6 +173,7 @@ export function createSiteApi(options) {
   }
 
   const close = () => {
+    ai.close()
     for (const res of clients) {
       try {
         res.end()
@@ -158,5 +185,5 @@ export function createSiteApi(options) {
     releaseWatch()
   }
 
-  return { middleware, close, clientCount: () => clients.size }
+  return { middleware, close, clientCount: () => clients.size, ai }
 }

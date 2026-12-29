@@ -14,6 +14,7 @@ import CountUp from './components/CountUp.vue'
 import FxLayer from './components/FxLayer.vue'
 import PetDino from './components/PetDino.vue'
 import ThemePicker from './components/ThemePicker.vue'
+import AiAssistant from './components/AiAssistant.vue'
 
 const route = ref(parseHash(typeof location === 'undefined' ? '' : location.hash))
 const query = ref('')
@@ -305,6 +306,8 @@ watch(
     <FxLayer />
     <!-- 宠物：Google 风像素小恐龙，只在屏幕下方跑来跑去，点它跳 -->
     <PetDino />
+    <!-- AI 助手：右下角浮动按钮 + 右侧抽屉（总结 / 解释 / 答疑，上下文取当前笔记与 notes/ 检索） -->
+    <AiAssistant :doc="currentDoc" />
 
     <header class="site-header">
       <div class="header-inner">

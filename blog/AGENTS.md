@@ -22,7 +22,10 @@ blog/
 │       └── SaaS期初期末数据5张表逻辑说明.md
 ├── server/
 │   ├── content.mjs              # scanNotesDir（递归扫盘）/ readSiteContent（两遍解析+双链索引+反向链接+图片改写）/ watchNotesDir
-│   ├── api.mjs                  # /api/site、/api/events(SSE)、/api/asset?path=；createSiteApi 中间件（dev/preview/prod 共用）
+│   ├── api.mjs                  # /api/site、/api/events(SSE)、/api/asset?path=、/api/ai/*；createSiteApi 中间件（dev/preview/prod 共用）
+│   ├── ai.mjs                   # AI 助手后端：resolveAiConfig（读 env / .env）、loadNotesIndex、selectContext、buildMessages、describeNow、buildSearchQuery、readDeltaStream、createAiHandler
+│   ├── search.mjs               # 极简联网搜索：parseBingRss / decodeXmlEntities / webSearch（Bing RSS，超时/失败返回 []）
+│   ├── env.mjs                  # 极简 .env 解析（parseDotEnv / loadDotEnv）
 │   └── index.mjs                # 生产入口：dist/ 静态托管 + API（npm start，默认 :5180）
 ├── src/
 │   ├── lib/                     # 纯函数（浏览器 + node:test 共用）
@@ -37,15 +40,18 @@ blog/
 │   │   ├── countup.js           # easeOutCubic / countAt：刊头统计的数字滚动（CountUp.vue 用）
 │   │   ├── pet.js               # clampToBounds / bottomBandBounds / pickWanderTarget / stepToward：宠物走位纯函数
 │   │   ├── dino.js              # 像素小恐龙点阵（22×24）+ dinoPath：点阵 → SVG path（躯干 + stand/runA/runB 三套腿）
+│   │   ├── ai.js                # AI 助手纯函数：buildChatPayload / buildHistory / extractSseEvents / canAsk / effectiveQuestion / 快捷指令
 │   │   └── router.js            # hash 路由：#/、#/doc/<slug>[?to=锚点]、#/dir/<path>、#/tag/<tag>
 │   ├── content.js               # 加载：/api/site → 退回 ./content.json 快照；subscribeSiteChanges(SSE)
+│   ├── ai.js                    # AI 助手前端请求层：fetchAiStatus()、streamChat()（读 SSE 回调 delta / sources / error）
 │   ├── reveal.js                # 滚动入场 setupReveal：IntersectionObserver，类名自己加（JS 没跑 / 减弱动效就不藏内容）
 │   ├── site.js                  # 站点标题 / 标语 / 作者
 │   ├── App.vue                  # 壳：顶栏 + 目录树侧栏 + 路由视图 + 实时状态灯
-│   ├── components/              # FolderTree（递归树）/ DirView（文件夹页）/ PostView（文章页+TOC+反向链接）/ PostList / CountUp（数字滚动）/ FxLayer（粒子墨场）/ PetDino（像素小恐龙） / ThemePreview（配色预览）
+│   ├── components/              # FolderTree（递归树）/ DirView（文件夹页）/ PostView（文章页+TOC+反向链接）/ PostList / CountUp（数字滚动）/ FxLayer（粒子墨场）/ PetDino（像素小恐龙） / ThemePicker（配色选择器） / AiAssistant（AI 助手抽屉）
 │   └── styles.css               # 单文件样式：纸墨 × 索引卡（:root 纸墨令牌 + 发丝线 + 版心刻度尺）
 ├── scripts/new-post.mjs         # npm run new -- "标题" [--tags a,b] [--dir 技术/前端]
-├── tests/                       # node:test（含临时目录扫描、API、SSE 实时推送、纸墨主题 / 动效 / 色签守卫）
+├── tests/                       # node:test（含临时目录扫描、API、SSE 实时推送、AI 助手、纸墨主题 / 动效 / 色签守卫）
+├── .env.example                 # AI 密钥模板（DEEPSEEK_API_KEY / DEEPSEEK_MODEL=deepseek-flash）；真实 .env 不入库
 ├── vite.config.js               # blogContentPlugin：dev/preview 挂 API 中间件；build 产出 dist/content.json 快照
 └── .gitignore                   # node_modules/ dist/ 不入库；notes/ 全部入库
 ```
@@ -59,7 +65,11 @@ notes/（磁盘）
   → readSiteContent：{ generatedAt, rootName, total, tree, docs{slug}, recent[] }
         ├─ GET /api/site   每次请求都重新扫盘（无缓存）
         ├─ GET /api/events  fs.watch(recursive) 防抖 250ms → SSE `event: change`
-        └─ GET /api/asset  笔记旁边的图片（只允许图片扩展名 + 防目录穿越）
+        ├─ GET /api/asset  笔记旁边的图片（只允许图片扩展名 + 防目录穿越）
+        └─ GET /api/ai/status + POST /api/ai/chat
+                读 blog/.env 的 DEEPSEEK_API_KEY（每次请求现读）→ 现扫 notes/ 选上下文（当前笔记 + 按问题检索的相关笔记）
+                → 默认联网搜索（Bing RSS，buildSearchQuery 问日期不搜）+ 把当前时间（北京时间）写进 system
+                → DeepSeek `deepseek-flash`（thinking disabled, stream）→ SSE：event: sources（含 sources + web）→ delta… → done（出错 event: error）
 
 前端 content.js → loadSite()：先 /api/site（live 模式 + SSE 订阅）；失败再 ./content.json（snapshot 模式）
 App.vue → hash 路由切换 Doc / Dir / Home / Tag；SSE change → refreshSite() + 顶栏「已同步」闪一下
@@ -69,12 +79,14 @@ App.vue → hash 路由切换 Doc / Dir / Home / Tag；SSE change → refreshSit
 - **`notes/` 是内容唯一来源**：站点不存任何第二份内容数据；改内容 = 改 `notes/` 里的文件（别在代码里写死文章）。
 - **`notes/` 必须全部入库**（`.md` 是内容，不是生成物）；`node_modules/`、`dist/` 不入库。
 - **原始 HTML 一律按文本显示**（markdown-it `html: false`）：`[[双链]]` 的 href 由 `router.js` 生成，禁止放开原始 HTML。
-- **`v-html` 只允许两处**：`markdown.js` 的渲染结果、`highlightHtml()` 的输出（先 escape 再包 `<mark>`）。
+- **`v-html` 只允许三处**：`markdown.js` 的渲染结果（文章正文、AI 回答 `renderAnswerHtml()`）、`highlightHtml()` 的输出（先 escape 再包 `<mark>`）。
 - **实时性不能退化**：`/api/site` 不缓存；SSE 断线由 EventSource 自动重连，重连 `ready` 时补拉一次。
 - **`.gitignore` 里的 `notes/` 不要加忽略规则**（只忽略 `~` / `~$` 临时文件）。
 - **不改用户原有笔记文件名**：文章 slug = 相对 `notes/` 的路径去掉 `.md`，改名会让旧链接/双链失效。
 - **`notes/` 是用户真实笔记**（2026-12-24 起）：不再放演示/示例文章；用户说「记到笔记里 / 写份 markdown 记录在笔记中」时写到 `notes/`（按主题选文件夹，frontmatter 见 README）。
 - **字体只用本地打包**：`@fontsource-variable/newsreader`（拉丁/标题衬线，由 `main.js` import），中文走系统字体栈；**禁止 Google Fonts CDN**（国内不可达，页面会卡住）。
+- **AI 密钥只进 gitignored 的 `blog/.env`**（模板 `.env.example`，只写占位）：任何入库文件（源码 / 测试 / 文档 / `.env.example`）里一律不写 `sk-` 真密钥；`/api/ai/status` 与错误响应也不得回传密钥。
+- **AI 回答的 Markdown 渲染与缓存**：`AiAssistant.vue` 只允许一处 `v-html="renderAnswerHtml(msg.content)"`（走 `markdown.js`，`html:false`，原始 HTML 一律转义；「javascript:」链接被 markdown-it 拦，外链自动 `_blank + noopener`），不许 `innerHTML`；会话缓存在 `localStorage['blog-ai-chat']`（`loadStoredMessages` / `saveStoredMessages` / `clearStoredMessages`，最多 40 条、去掉出错/空消息、坏数据不报错），刷新 / 关抽屉不丢，点「清空对话」才清。
 - **图标用内联 SVG**（stroke 1.7，随文字色），不用 emoji / 字符画当图标。
 - **视觉只改令牌**：纸/墨/发丝线/印泥红/圆角一律走 `:root` 的 `--paper-*` / `--ink-*` / `--rule*` / `--accent*` / `--r-*` 令牌，组件里不写死新色；`tests/theme.test.mjs` 会守卫（令牌齐全、对比度 ≥ 4.5:1、没有 `backdrop-filter` 玻璃残留、圆角只用 `--r-*`/50%/0、`overflow-x: clip`、focus-visible、reduced-motion、index.html 底色一致）。
 - **色签（tone）**：文件夹 / 标签 / 年份按名字稳定取六色之一（`src/lib/palette.js` 的 `toneOf()`，组件只写 `class="tone-<名>"`，样式里只认 `var(--tone)` / `--tone-wash` / `--tone-line`，色值只在 `:root` 的 `--c-*` 令牌）；`tests/palette.test.mjs` 守卫色值对比度 ≥ 4.5:1 与六色齐全。
@@ -90,8 +102,8 @@ App.vue → hash 路由切换 Doc / Dir / Home / Tag；SSE change → refreshSit
 ```powershell
 cd blog
 npm install
-npm run dev      # :5179  开发预览（Vite dev + /api/site 实时扫盘 + SSE）
-npm test         # node --test tests/*.test.mjs
+npm run dev      # :5179  开发预览（Vite dev + /api/site 实时扫盘 + SSE + /api/ai/*）
+npm test         # node --test tests/*.test.mjs（含 tests/ai.test.mjs：假上游，不花真 token）
 npm run build    # → dist/（含 content.json 快照）
 npm start        # :5180  生产：dist/ 静态托管 + 实时 API（PORT 可改）
 npm run preview  # 预览 dist/（也挂了 API 中间件）
@@ -102,7 +114,13 @@ npm run new -- "我的新文章" --tags 随笔,技术 --dir 技术/前端
 | 位置 | 要点 |
 |------|------|
 | `server/content.mjs` | `readSiteContent` 两遍解析：先 stub 建双链索引，再完整渲染；`rewriteAssetUrls` 把相对图片改写为 `/api/asset?path=`；`DIRS` 里的空文件夹也进树 |
-| `server/api.mjs` | `createSiteApi({ rootDir, rootName, debounceMs })` 返回 `{ middleware, close }`；SSE 客户端集合 + 懒启动 `fs.watch(recursive)`，全部断开就释放 watcher / 心跳 |
+| `server/api.mjs` | `createSiteApi({ rootDir, rootName, debounceMs, ...aiOptions })` 返回 `{ middleware, close, clientCount, ai }`；SSE 客户端集合 + 懒启动 `fs.watch(recursive)`，全部断开就释放 watcher / 心跳；路由：`/api/site`、`/api/events`、`/api/asset`、`/api/ai/status`、`/api/ai/chat`（非 POST → 405） |
+| `server/ai.mjs` | `resolveAiConfig`（进程 env → `blog/.env`：`DEEPSEEK_API_KEY` / `DEEPSEEK_MODEL`（默认 `deepseek-flash`）/ `DEEPSEEK_API_BASE`（默认 `https://api.deepseek.com`））、`loadNotesIndex`（现扫 notes/ 取纯文本，草稿不进）、`selectContext`（当前笔记全文节选 ≤6000 字 + 按中文二元组 / 英文词打分取前 3 篇相关笔记片段 ≤1400 字）、`describeNow`（服务器时间 → `2026-12-29 星期二 15:13（北京时间）`，写进 system）、`buildSearchQuery`（问日期不搜网；只让总结片段就搜片段；否则搜问题，≤100 字）、`normalizeWebResults` / `formatWebResults`、`buildMessages`（system（含当前时间）+ 最近 8 条历史 + 带上下文的 user 消息）、`readDeltaStream`（跨 chunk 拼 SSE）、`createAiHandler`（请求体 ≤256KB；默认联网搜索，`webSearch !== false`；搜索抛错 / 超时不影响回答；请求 DeepSeek 时 `stream: true, thinking: { type: 'disabled' }`，客户端断开 / `close()` 就 abort 上游；无密钥 → 503；上游非 2xx → 502/429 中文提示） |
+| `server/search.mjs` | `webSearch(query, { fetchImpl, limit, timeoutMs })`：抓 Bing RSS（`https://www.bing.com/search?format=rss&q=...`，带浏览器 UA、8s 超时），`parseBingRss` 解 `<item>` → `{ title, url, snippet, site }`（过滤非 http(s) / 重复）；任何失败返回 `[]`；测试可直接注 `fetchImpl` |
+| `server/env.mjs` | `parseDotEnv` / `readDotEnvFile` / `loadDotEnv`：不引依赖的 .env 解析（`export` 前缀 / 引号 / 行内注释），`loadDotEnv` 不覆盖已有环境变量 |
+| `src/components/AiAssistant.vue` | 右下角 `.ai-fab`（bottom 82px，mobile 60px）+ 右侧 `.ai-panel` 抽屉（`transform: translateX(102%) → none`，`inert` 收起）：面板关着时 `selectionchange` 记下正文最近选中，打开时自动填进「引用片段」；「读取选中」/ 粘贴 / 当前笔记 / 检索全部笔记 / 联网搜索 五个上下文开关；快捷指令「总结 / 解释 / 出题」只填提问框不直接发；`Ctrl+Enter` 发送、流式期间可「停止」；助手回答用 `.ai-msg-md.ai-md.markdown-body` 渲染 markdown（渲染中尾部光标 `.ai-caret`），用户消息纯文本 pre-wrap；挂载时 `restoreChat()` 读回 `blog-ai-chat`、变化 / 结束时 `persistChat()` 写入、清空时 `clearStoredMessages()`；来源里笔记链接跳 `#/doc/`、网页来源带 `网络` 标记 + `target=_blank`；`.ai-web` 一行显示「联网检索：<query> · N 条结果 / 暂无结果」（`msg.web` 来自 SSE `sources` 事件）；状态 `ready/missing/offline`（`fetchAiStatus`）决定能否发送 |
+| `src/ai.js` / `src/lib/ai.js` | `fetchAiStatus()`（GET `/api/ai/status` → ready/missing/offline）、`streamChat(payload, { onSources, onDelta, onError, signal })`（`response.body.getReader()` 读 SSE；`onSources({ sources, web })`）；纯函数：`buildChatPayload`（带 `searchNotes` / `webSearch`）、`buildHistory`（最近 6 条 × 1500 字，滤掉 error/空消息）、`extractSseEvents`（按 `\n\n` 切事件、半截留到下次）、`canAsk`、`effectiveQuestion`（没写问题 → 总结片段 / 总结当前笔记）、`describeAiError`、`renderAnswerHtml`（AI 回答 markdown → 安全 HTML，带浅缓存）、`pruneStoredMessages` / `loadStoredMessages` / `saveStoredMessages` / `clearStoredMessages`（`blog-ai-chat` 会话缓存） |
+| `.env` / `.env.example` | 真实密钥写 `blog/.env`（**不入库**，`.gitignore` 里 `.env` + `.env.*` 但 `!.env.example`）；`.env.example` 只放空占位；改 `.env` 不用重启（每次请求现读） |
 | `src/lib/tree.js` | `buildTree(posts, { rootName, dirs })`：文件夹在前文件在后，同级 `order` 优先→自然序；文件节点带 `{slug,path,title,date,tags,summary,readingMinutes,order}` |
 | `src/lib/wiki.js` | 解析顺序：完整路径 → 路径后缀 → 文件名（不含 .md）→ 标题；**只对标题/文件名 NFKC+lowercase**，`collectBacklinks` 自引用不计 |
 | `src/lib/markdown.js` | `wikilink` 行内规则插在 `link` 之前（代码块/行内代码/转义里的 `[[..]]` 不受影响）；未解析 → `<span class="wikilink-missing">`；锚点用 `slugify(anchor)` 与标题 id 对齐 |
