@@ -303,14 +303,14 @@ onBeforeUnmount(() => {
     type="button"
     aria-controls="ai-panel"
     :aria-expanded="open"
+    aria-label="AI 助手"
     title="AI 助手：解答笔记里的问题"
     @click="togglePanel"
   >
-    <svg class="ai-fab-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <svg class="ai-fab-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z" />
       <path d="M18.5 15.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z" />
     </svg>
-    <span>AI 助手</span>
   </button>
 
   <aside

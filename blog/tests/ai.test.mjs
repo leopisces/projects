@@ -961,3 +961,33 @@ test('接线：App 挂上 AiAssistant，api 暴露 /api/ai/*，回答用 markdow
   assert.match(styles, /\.ai-md\s*\{[^}]*font-size:\s*13\.5px/s)
   assert.match(styles, /\.ai-md h2::after\s*\{[^}]*content:\s*none/s)
 })
+
+test('右下角 AI 按钮是纯图标（无文字说明），方形按钮 + 无障碍名称走 aria-label', () => {
+  const component = read('src/components/AiAssistant.vue')
+  const styles = read('src/styles.css')
+  const fab = component.match(/<button[^>]*class="ai-fab"[\s\S]*?<\/button>/)
+  assert.ok(fab, '要能找到 .ai-fab 按钮')
+  const fabHtml = fab[0]
+  // 只画 SVG 图标：没有 <span>/文字节点，也没有「AI 助手」可见文案
+  assert.match(fabHtml, /<svg class="ai-fab-icon"/)
+  assert.doesNotMatch(fabHtml, /<span[\s>]/, '按钮里不允许再有文字 span')
+  assert.doesNotMatch(fabHtml, />\s*AI 助手\s*</, '按钮里不允许出现可见文字「AI 助手」')
+  assert.equal(fabHtml.replace(/<[^>]+>/g, '').trim(), '', '按钮内不能有文本节点（纯图标）')
+  // 名称留给读屏 / 悬停提示
+  assert.match(fabHtml, /aria-label="AI 助手"/)
+  assert.match(fabHtml, /title="AI 助手/)
+  // 方形图标按钮：宽高相等、内边距 0、图标居中（桌面 38、窄屏 34）
+  const base = styles.match(/\.ai-fab\s*\{[^}]*\}/s)
+  assert.ok(base, '要能找到 .ai-fab 基础样式')
+  assert.match(base[0], /width:\s*38px/)
+  assert.match(base[0], /height:\s*38px/)
+  assert.match(base[0], /padding:\s*0;/)
+  assert.match(base[0], /justify-content:\s*center/)
+  assert.doesNotMatch(base[0], /padding:\s*0\s+\d/, '不再是左右留白的文字按钮')
+  const mobile = styles.match(/@media \(max-width: 720px\) \{[\s\S]*?\.ai-fab\s*\{[^}]*\}/s)
+  assert.ok(mobile, '窄屏要能找到 .ai-fab 覆盖样式')
+  const mobileBlock = mobile[0].slice(mobile[0].lastIndexOf('.ai-fab'))
+  assert.match(mobileBlock, /width:\s*34px/)
+  assert.match(mobileBlock, /height:\s*34px/)
+  assert.doesNotMatch(mobileBlock, /padding:\s*0\s+\d/)
+})

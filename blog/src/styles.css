@@ -3296,7 +3296,7 @@ mark {
   animation: rise-in var(--dur-slow) var(--ease-out) 70ms both;
 }
 
-/* ---------------- AI 助手：右下角浮动按钮 + 右侧抽屉 ---------------- */
+/* ---------------- AI 助手：右下角纯图标按钮（无文字）+ 右侧抽屉 ---------------- */
 .ai-fab {
   position: fixed;
   right: 26px;
@@ -3304,15 +3304,14 @@ mark {
   z-index: 26;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  justify-content: center;
+  width: 38px;
   height: 38px;
-  padding: 0 13px;
+  padding: 0;
   border: 1px solid var(--rule-strong);
   border-radius: var(--r-sm);
   background: var(--paper);
   color: var(--ink-soft);
-  font-size: 12.5px;
-  letter-spacing: 0.02em;
   transition: color var(--dur-quick) var(--ease), border-color var(--dur-quick) var(--ease),
     transform var(--dur-quick) var(--ease-out), box-shadow var(--dur-quick) var(--ease-out);
 }
@@ -3999,9 +3998,8 @@ mark {
   .ai-fab {
     right: 14px;
     bottom: 60px;
+    width: 34px;
     height: 34px;
-    padding: 0 10px;
-    font-size: 12px;
   }
   .ai-panel {
     width: 100%;
