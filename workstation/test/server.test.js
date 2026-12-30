@@ -777,3 +777,51 @@ test('WS: 历史会话按需分页（首屏一页 + list 带 offset 取更早）
   // 没触发任何全量 list 广播
   assert.equal(client.inbox.filter((m) => m.type === 'list').length, 2);
 });
+
+test('多端同看一个会话：pty 尺寸按最小统一 + session_size 广播 + detach 恢复', async (t) => {
+  const distDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-dist-'));
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-data-'));
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-cwd-'));
+  const srv = await startServer({ port: 0, dataDir, distDir, token: 'sizetok' });
+  t.after(async () => {
+    await srv.close();
+    safeRm(distDir, { recursive: true, force: true });
+    safeRm(dataDir, { recursive: true, force: true });
+    safeRm(cwd, { recursive: true, force: true });
+  });
+
+  const a = makeClient(`ws://127.0.0.1:${srv.port}/ws?token=sizetok`);
+  t.after(() => a.close());
+  await a.waitOpen();
+  await a.waitFor((m) => m.type === 'list', 5000, 'list');
+  a.send({ type: 'create', reqId: 1, name: '尺寸测试', cwd });
+  const created = await a.waitFor((m) => m.type === 'created' && m.reqId === 1, 5000, 'created');
+  const id = created.session.id;
+
+  // 客户端 A（PC 宽屏 160x42）先 attach → 统一尺寸 160x42
+  a.inbox.length = 0;
+  a.send({ type: 'attach', id, cols: 160, rows: 42 });
+  await a.waitFor((m) => m.type === 'session_size' && m.id === id && m.cols === 160 && m.rows === 42, 5000, 'size 160');
+
+  // 客户端 B（手机窄屏 45x22）attach → 统一按最小尺寸 45x22，两端都收到 session_size 45x22
+  const b = makeClient(`ws://127.0.0.1:${srv.port}/ws?token=sizetok`);
+  t.after(() => b.close());
+  await b.waitOpen();
+  await b.waitFor((m) => m.type === 'list', 5000, 'b list');
+  a.inbox.length = 0;
+  b.send({ type: 'attach', id, cols: 45, rows: 22 });
+  await b.waitFor((m) => m.type === 'session_size' && m.id === id && m.cols === 45 && m.rows === 22, 5000, 'b size 45');
+  await a.waitFor((m) => m.type === 'session_size' && m.id === id && m.cols === 45 && m.rows === 22, 5000, 'a gets size 45');
+
+  // A 在 B 还连着时又发 160x42：不能把 pty 抢回 160，回发统一尺寸 45x22 让 A 对齐
+  a.inbox.length = 0;
+  b.inbox.length = 0;
+  a.send({ type: 'resize', id, cols: 160, rows: 42 });
+  await a.waitFor((m) => m.type === 'session_size' && m.id === id && m.cols === 45 && m.rows === 22, 5000, 'a corrected to 45');
+  await b.waitFor((m) => m.type === 'session_size' && m.id === id && m.cols === 45 && m.rows === 22, 5000, 'b stays 45');
+
+  // B detach（切走会话 / 手机退出终端页）→ 只剩 A，统一尺寸恢复成 A 的 160x42 并广播
+  a.inbox.length = 0;
+  b.send({ type: 'detach', id });
+  await a.waitFor((m) => m.type === 'session_size' && m.id === id && m.cols === 160 && m.rows === 42, 5000, 'recover 160');
+});

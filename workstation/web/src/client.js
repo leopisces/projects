@@ -100,8 +100,10 @@ function connect() {
     send({ type: 'projects_list' });
     send({ type: 'tasks_list' });
     send({ type: 'remote_status_get' });
-    for (const pane of panes.values()) pane.attached = false;
-    for (const id of state.openIds) attach(id);
+    for (const [id, pane] of panes) {
+      pane.attached = false;
+      if (typeof pane.isActive === 'function' ? pane.isActive() : true) attach(id);
+    }
     for (const id of projectPanes.keys()) send({ type: 'project_logs', id });
   };
 
@@ -264,6 +266,13 @@ function handleMessage(msg) {
     case 'notice': {
       const pane = panes.get(msg.id);
       if (pane) pane.term.write(`\r\n\x1b[33m[workstation] ${msg.message}\x1b[0m\r\n`);
+      break;
+    }
+    case 'session_size': {
+      // 多端同看同一个会话：服务端按所有端里最小的列/行统一 pty 尺寸，各端把 xterm 对齐到它
+      // （否则手机把 pty 改窄后，PC 端宽屏 xterm 会被 ESC[K 刷出整行背景色块）
+      const pane = panes.get(msg.id);
+      if (pane && typeof pane.applyServerSize === 'function') pane.applyServerSize(msg.cols, msg.rows);
       break;
     }
     case 'exit': {
@@ -628,6 +637,11 @@ export function sendInput(id, data) {
 
 export function sendResize(id, cols, rows) {
   send({ type: 'resize', id, cols, rows });
+}
+
+/** 不再看这个会话的终端（切走 / 关视图）：从服务端订阅里摘掉，释放多端尺寸占用、停止收输出 */
+export function detachSession(id) {
+  send({ type: 'detach', id });
 }
 
 function requestCreate(fields) {

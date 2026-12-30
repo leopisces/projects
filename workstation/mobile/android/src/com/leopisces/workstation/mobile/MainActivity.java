@@ -186,14 +186,14 @@ public class MainActivity extends Activity {
         col.addView(logo, logoLp);
 
         TextView title = new TextView(this);
-        title.setText("Workstation 手机端");
+        title.setText("工作台");
         title.setTextColor(C_TEXT);
         title.setTextSize(21);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         col.addView(title);
 
         TextView sub = new TextView(this);
-        sub.setText("远程操作电脑上的 Workstation：提交需求、确认验收、看会话终端\n版本 v" + APP_VERSION + " · 默认连接 " + DEFAULT_SERVER);
+        sub.setText("远程操作电脑上的工作台：提交需求、确认验收、看会话终端\n版本 v" + APP_VERSION + " · 默认连接 " + DEFAULT_SERVER);
         sub.setTextColor(C_MUTED);
         sub.setTextSize(12.5f);
         sub.setLineSpacing(dp(2), 1f);
@@ -497,7 +497,7 @@ public class MainActivity extends Activity {
                 + "h2{margin:0 0 8px;font-size:17px;color:#f2f3f5}p{margin:0 0 16px;font-size:13px;color:#8b8d94;line-height:1.6}"
                 + "button{width:100%;margin-top:8px;padding:11px;border-radius:8px;border:1px solid #3a3c43;"
                 + "background:#232428;color:#f2f3f5;font-size:14px}button.p{background:#4a8df8;border-color:#4a8df8;color:#fff}"
-                + "</style></head><body><div class='box'><h2>连不上 Workstation</h2>"
+                + "</style></head><body><div class='box'><h2>连不上工作台</h2>"
                 + "<p>" + safe + "<br>请确认电脑上的 Workstation 正在运行、远程访问已开启、手机和电脑网络可达。</p>"
                 + "<button class='p' onclick='WorkstationAndroid.reload()'>重试</button>"
                 + "<button onclick='WorkstationAndroid.openSettings()'>切换服务器 / 重新配对</button>"
@@ -590,7 +590,7 @@ public class MainActivity extends Activity {
         @Override
         public boolean onJsAlert(WebView view, String url, String message, final JsResult result) {
             new AlertDialog.Builder(MainActivity.this)
-                    .setTitle("Workstation")
+                    .setTitle("工作台")
                     .setMessage(message)
                     .setPositiveButton("确定", (d, w) -> result.confirm())
                     .setOnCancelListener(d -> result.cancel())
@@ -601,7 +601,7 @@ public class MainActivity extends Activity {
         @Override
         public boolean onJsConfirm(WebView view, String url, String message, final JsResult result) {
             new AlertDialog.Builder(MainActivity.this)
-                    .setTitle("Workstation")
+                    .setTitle("工作台")
                     .setMessage(message)
                     .setPositiveButton("确定", (d, w) -> result.confirm())
                     .setNegativeButton("取消", (d, w) -> result.cancel())
@@ -673,7 +673,7 @@ public class MainActivity extends Activity {
             return;
         }
         new AlertDialog.Builder(this)
-                .setTitle("Workstation")
+                .setTitle("工作台")
                 .setMessage("要退出手机端吗？")
                 .setPositiveButton("退出", (d, w) -> finish())
                 .setNeutralButton("切换服务器", (d, w) -> showPair())

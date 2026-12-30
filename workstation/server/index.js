@@ -834,6 +834,60 @@ export async function startServer(options = {}) {
     }
   }
 
+  /**
+   * 多端同时看同一个会话时的 pty 尺寸：取所有已 attach 客户端各自期望尺寸的
+   * 「最小列 × 最小行」（tmux window-size smallest 思路）。
+   *
+   * 为什么：手机端 xterm 窄（~45 列）会把 pty resize 成 45 列；若 PC 端还是 160 列的 xterm，
+   * pi 按 45 列渲染 + `ESC[K` 清行时 xterm 的宽屏会把行尾一直刷上背景色（绿色块）。
+   * 统一把所有客户端都收到同一个尺寸（并广播 session_size 让各端 term.resize 对齐）就不会再错位。
+   */
+  function sessionClientSizes(id) {
+    const set = subs.get(id);
+    const out = [];
+    if (!set) return out;
+    for (const client of set) {
+      const sz = client.sizes && client.sizes.get(id);
+      if (sz && Number.isInteger(sz.cols) && Number.isInteger(sz.rows)) out.push(sz);
+    }
+    return out;
+  }
+
+  function effectiveSessionSize(id) {
+    const list = sessionClientSizes(id);
+    if (!list.length) return null;
+    let cols = Infinity;
+    let rows = Infinity;
+    for (const sz of list) {
+      if (sz.cols < cols) cols = sz.cols;
+      if (sz.rows < rows) rows = sz.rows;
+    }
+    return { cols: clampInt(cols, 20, 500, 120), rows: clampInt(rows, 5, 200, 30) };
+  }
+
+  function broadcastSessionSize(id, size) {
+    if (!size) return;
+    broadcastSession(id, { type: 'session_size', id, cols: size.cols, rows: size.rows });
+  }
+
+  /** 重新计算并应用会话尺寸；尺寸变化时通知所有订阅端 term.resize 对齐 */
+  function syncSessionSize(id) {
+    const eff = effectiveSessionSize(id);
+    if (!eff) return null;
+    const prev = sizes.get(id);
+    const changed = !prev || prev.cols !== eff.cols || prev.rows !== eff.rows;
+    sizes.set(id, eff);
+    const p = ptys.get(id);
+    if (p && (p.cols !== eff.cols || p.rows !== eff.rows)) {
+      try {
+        p.resize(eff.cols, eff.rows);
+      } catch {}
+    }
+    // 即使没变也回发一次：客户端（如刚 attach 的宽屏端）收到后会把 xterm 对齐到统一尺寸
+    if (subs.get(id)) broadcastSessionSize(id, eff);
+    return { ...eff, changed };
+  }
+
   function sessionInfo(s) {
     const p = ptys.get(s.id);
     return { ...s, alive: !!p && p.alive, pid: (p && p.pid) || null };
@@ -1888,19 +1942,26 @@ export async function startServer(options = {}) {
 
         const cols = clampInt(msg.cols, 20, 500, 120);
         const rows = clampInt(msg.rows, 5, 200, 30);
-        const size = sizes.get(session.id) || { cols, rows };
-        sizes.set(session.id, size);
+        if (!ws.sizes) ws.sizes = new Map();
+        ws.sizes.set(session.id, { cols, rows });
+        const eff = effectiveSessionSize(session.id) || { cols, rows };
+        sizes.set(session.id, eff);
 
         let p = ptys.get(session.id);
         let freshlySpawned = false;
         if (!p || !p.alive) {
           try {
-            p = spawnSessionPty(session, size.cols, size.rows);
+            p = spawnSessionPty(session, eff.cols, eff.rows);
             freshlySpawned = true;
           } catch (err) {
             send(ws, { type: 'error', message: `启动终端失败：${err.message}` });
             return;
           }
+        } else if (p.cols !== eff.cols || p.rows !== eff.rows) {
+          // 另一个端先 attach 过（比如手机 45 列）→ 统一按最小尺寸 resize，随后广播对齐
+          try {
+            p.resize(eff.cols, eff.rows);
+          } catch {}
         }
         store.touch(session.id);
         send(ws, { type: 'output', id: session.id, data: p.buffer, reset: true });
@@ -1908,6 +1969,7 @@ export async function startServer(options = {}) {
           send(ws, { type: 'notice', id: session.id, message: p.notice });
           p.notice = null;
         }
+        broadcastSessionSize(session.id, eff);
         if (freshlySpawned) broadcastSessionInfo(store.get(session.id));
         return;
       }
@@ -1926,9 +1988,15 @@ export async function startServer(options = {}) {
       case 'resize': {
         const cols = clampInt(msg.cols, 20, 500, 120);
         const rows = clampInt(msg.rows, 5, 200, 30);
-        sizes.set(msg.id, { cols, rows });
-        const p = ptys.get(msg.id);
-        if (p) p.resize(cols, rows);
+        if (!ws.sizes) ws.sizes = new Map();
+        ws.sizes.set(msg.id, { cols, rows });
+        const synced = syncSessionSize(msg.id);
+        if (!synced) {
+          // 还没 attach 过（没有订阅者）：沿用旧逻辑先记住尺寸
+          sizes.set(msg.id, { cols, rows });
+          const p = ptys.get(msg.id);
+          if (p) p.resize(cols, rows);
+        }
         return;
       }
 
@@ -2309,6 +2377,8 @@ export async function startServer(options = {}) {
           if (!set.size) subs.delete(msg.id);
         }
         ws.sessionIds.delete(msg.id);
+        if (ws.sizes) ws.sizes.delete(msg.id);
+        syncSessionSize(msg.id);
         return;
       }
 
@@ -2357,6 +2427,8 @@ export async function startServer(options = {}) {
   wss.on('connection', (ws) => {
     ws.sessionIds = new Set();
     ws.projectIds = new Set();
+    /** 这个客户端对每个会话期望的终端尺寸：sessionId -> { cols, rows } */
+    ws.sizes = new Map();
     // 首屏：最近一页会话 + 首屏一页任务（历史按需加载）
     const sessionsPage = store.page();
     send(ws, {
@@ -2382,12 +2454,16 @@ export async function startServer(options = {}) {
       }
     });
     ws.on('close', () => {
-      for (const id of ws.sessionIds) {
+      for (const id of [...ws.sessionIds]) {
         const set = subs.get(id);
         if (set) {
           set.delete(ws);
           if (!set.size) subs.delete(id);
         }
+        if (ws.sizes) ws.sizes.delete(id);
+        try {
+          syncSessionSize(id);
+        } catch {}
       }
       ws.sessionIds.clear();
       for (const id of ws.projectIds) {

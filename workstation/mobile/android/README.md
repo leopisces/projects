@@ -1,4 +1,4 @@
-# Workstation 手机端（Android APK）
+# 工作台（Workstation 手机端 Android APK）
 
 原生 WebView 壳（不引 Gradle / 第三方库），加载电脑上实时提供的 Workstation Web UI：
 提交需求、确认验收、看会话终端、上传附件（相册 / 拍照 / 文件）都能用。

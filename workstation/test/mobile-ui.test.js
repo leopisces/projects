@@ -173,4 +173,8 @@ test('Android APK 源码：默认服务器已填好，只输密码自动换令�
   assert.match(manifest, /android\.permission\.INTERNET/);
   assert.match(manifest, /usesCleartextTraffic="true"/, '允许 HTTP（局域网 / frp HTTP）');
   assert.match(manifest, /minSdkVersion="24"/);
+  // APK 名称改成「工作台」
+  const strings = read('mobile/android/res/values/strings.xml');
+  assert.match(strings, /name="app_name">工作台</, 'APK 应用名称 = 工作台');
+  assert.match(main, /title\.setText\("工作台"\)/, '配对页标题 = 工作台');
 });
