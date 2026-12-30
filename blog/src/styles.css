@@ -3326,6 +3326,44 @@ mark {
   color: var(--accent);
 }
 
+/* ---------------- 宠物「勿扰」：AI 按钮上面一枚方形纯图标按钮（点一下小恐龙只在右下角那块地方活动） ---------------- */
+.pet-dnd {
+  position: fixed;
+  right: 26px;
+  bottom: 134px;
+  z-index: 26;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-sm);
+  background: var(--paper);
+  color: var(--ink-soft);
+  transition: color var(--dur-quick) var(--ease), border-color var(--dur-quick) var(--ease),
+    transform var(--dur-quick) var(--ease-out), box-shadow var(--dur-quick) var(--ease-out);
+}
+.pet-dnd:hover,
+.pet-dnd.on {
+  color: var(--accent-strong);
+  border-color: var(--accent-line);
+  box-shadow: 4px 4px 0 var(--rule);
+  transform: translate(-1px, -1px);
+}
+.pet-dnd.on {
+  background: var(--accent-wash);
+}
+.pet-dnd-icon {
+  color: var(--ink-soft);
+  transition: color var(--dur-quick) var(--ease);
+}
+.pet-dnd:hover .pet-dnd-icon,
+.pet-dnd.on .pet-dnd-icon {
+  color: var(--accent);
+}
+
 .ai-panel {
   position: fixed;
   top: 0;
@@ -4001,6 +4039,12 @@ mark {
     width: 34px;
     height: 34px;
   }
+  .pet-dnd {
+    right: 14px;
+    bottom: 104px;
+    width: 34px;
+    height: 34px;
+  }
   .ai-panel {
     width: 100%;
   }
@@ -4037,6 +4081,10 @@ mark {
     right: calc(78px + var(--pet-rest, 0px));
     bottom: 18px;
     cursor: default;
+  }
+  /* 宠物「勿扰」：减弱动效时小恐龙本来就蹲在右下角不动，这枚按钮用不上 */
+  .pet-dnd {
+    display: none;
   }
   /* 滚动入场的起点是隐藏的，减弱动效时直接显形 */
   .reveal {

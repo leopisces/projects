@@ -13,6 +13,7 @@ import PostView from './components/PostView.vue'
 import CountUp from './components/CountUp.vue'
 import FxLayer from './components/FxLayer.vue'
 import PetDino from './components/PetDino.vue'
+import PetDnd from './components/PetDnd.vue'
 import ThemePicker from './components/ThemePicker.vue'
 import AiAssistant from './components/AiAssistant.vue'
 
@@ -304,6 +305,8 @@ watch(
 
     <!-- 炫酷层：粒子墨场（点击炸粒子） -->
     <FxLayer />
+    <!-- 宠物勿扰：右下角一枚图标按钮，点一下小恐龙就只在右下角那块地方活动（再点放它们回满屏） -->
+    <PetDnd />
     <!-- 宠物：3 只 Google 风像素小恐龙（淡墨灰 / 蓝 / 赭），满窗溜达，点它跳 -->
     <PetDino :start="0.62" :rest="0" />
     <PetDino :start="0.24" tone="blue" :delay="1.2" :pace="0.9" :rest="34" />
