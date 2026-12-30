@@ -330,7 +330,10 @@
               <Icon name="check" :size="11" />本次未修改项目文件，无需提交推送
             </div>
 
-            <div v-if="t.sessionId || t.status === 'queued' || t.status === 'waiting' || t.status === 'review' || durationLabel(t)" class="task-foot">
+            <div
+              v-if="t.sessionId || t.status === 'queued' || t.status === 'waiting' || t.status === 'review' || t.status === 'done' || durationLabel(t)"
+              class="task-foot"
+            >
               <template v-if="t.status === 'queued'">
                 <button
                   class="btn task-open is-run"
@@ -354,6 +357,15 @@
                   @click="confirmTask(t.id)"
                 >
                   <Icon name="check" :size="12" />{{ needsCommit(t) ? '确认并提交推送' : '确认验收' }}
+                </button>
+                <button
+                  v-if="t.status === 'done'"
+                  class="btn task-open is-run"
+                  :disabled="!state.connected"
+                  title="已完成的会话保持不动；fork 一个新会话（带上这段对话的历史记录）接着聊，聊完再验收"
+                  @click="forkTask(t.id)"
+                >
+                  <Icon name="plus" :size="11" />继续对话
                 </button>
                 <button
                   v-if="t.sessionId && sessionExists(t.sessionId)"
@@ -413,6 +425,7 @@ import {
   openTaskSession,
   dismissTask,
   confirmTask,
+  forkTask,
   runTasks,
   evidenceUrl,
   requestNotify,

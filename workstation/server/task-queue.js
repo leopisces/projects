@@ -36,6 +36,11 @@ export class TaskQueue {
     return this.active.has(id);
   }
 
+  /** 手动占一个并行槽位（已完成的任务 fork 新会话继续对话 → 新任务直接 running，也算一个活跃任务）；重复调用无操作 */
+  acquire(id) {
+    if (id) this.active.add(id);
+  }
+
   /** 按任务创建顺序，从 waiting（已派发等槽位）里挑出此刻能启动的任务并占位；queued（暂存池）不参与 */
   pick(tasks) {
     const picked = [];

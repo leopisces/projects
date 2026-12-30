@@ -19,19 +19,22 @@ function waitFor(predicate, timeoutMs = 3000, label = 'condition') {
   });
 }
 
-function startSink() {
+function startSink(respond = null) {
   const received = [];
   const server = http.createServer((req, res) => {
     let body = '';
     req.on('data', (c) => (body += c));
     req.on('end', () => {
+      let payload = {};
       try {
-        received.push(JSON.parse(body || '{}'));
+        payload = JSON.parse(body || '{}');
+        received.push(payload);
       } catch {
-        received.push({ raw: body });
+        payload = { raw: body };
+        received.push(payload);
       }
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end('{"ok":true}');
+      res.end(JSON.stringify((respond && respond(payload)) || { ok: true }));
     });
   });
   return new Promise((resolve) => {
@@ -148,4 +151,49 @@ test('自动任务扩展：注册 workstation_report 工具（review/done/needs_
   workstationAutoTask(plain);
   assert.equal(plain.tools.size, 0);
   assert.equal(plain.handlers.size, 0);
+});
+
+test('自动任务扩展：已完成任务里又发新消息（input 钩子）→ 上报 reopen，服务端说 forked 就 handled', async (t) => {
+  let forked = false;
+  const sink = await startSink((payload) => (payload.event === 'reopen' ? { ok: true, forked } : { ok: true }));
+  t.after(() => sink.close());
+  const prevId = process.env.WORKSTATION_TASK_ID;
+  const prevUrl = process.env.WORKSTATION_TASK_EVENT_URL;
+  t.after(() => {
+    if (prevId === undefined) delete process.env.WORKSTATION_TASK_ID;
+    else process.env.WORKSTATION_TASK_ID = prevId;
+    if (prevUrl === undefined) delete process.env.WORKSTATION_TASK_EVENT_URL;
+    else process.env.WORKSTATION_TASK_EVENT_URL = prevUrl;
+  });
+
+  process.env.WORKSTATION_TASK_ID = 'task-2';
+  process.env.WORKSTATION_TASK_EVENT_URL = sink.url;
+  const pi = makeFakePi();
+  workstationAutoTask(pi);
+  const inputHandlers = pi.handlers.get('input') || [];
+  assert.equal(inputHandlers.length, 1, '注册了 input 钩子');
+  const callInput = (event) => inputHandlers[0](event, {});
+
+  // 任务还没验收完（服务端回 forked:false）→ 不拦截，return continue 让这句话在当前会话里正常跑
+  forked = false;
+  const r1 = await callInput({ text: '继续改一下', source: 'interactive' });
+  assert.deepEqual(r1, { action: 'continue' });
+  const reopen1 = sink.received.find((x) => x.event === 'reopen');
+  assert.ok(reopen1, '上报了 reopen');
+  assert.equal(reopen1.taskId, 'task-2');
+  assert.equal(reopen1.text, '继续改一下');
+
+  // 任务已完成（服务端 fork 了新会话，回 forked:true）→ handled（这句话不在旧会话里跑）
+  forked = true;
+  const r2 = await callInput({ text: '那再帮我看下另一个问题', source: 'interactive' });
+  assert.deepEqual(r2, { action: 'handled' });
+  const reopens = sink.received.filter((x) => x.event === 'reopen');
+  assert.equal(reopens.length, 2);
+  assert.equal(reopens[1].text, '那再帮我看下另一个问题');
+
+  // 空文本 / 扩展自己发的消息：不拦截也不上报
+  const countBefore = sink.received.filter((x) => x.event === 'reopen').length;
+  assert.deepEqual(await callInput({ text: '   ', source: 'interactive' }), { action: 'continue' });
+  assert.deepEqual(await callInput({ text: '扩展注入的消息', source: 'extension' }), { action: 'continue' });
+  assert.equal(sink.received.filter((x) => x.event === 'reopen').length, countBefore);
 });

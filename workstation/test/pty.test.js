@@ -69,6 +69,28 @@ test(
 );
 
 test(
+  'piCommandLine / defaultShell：fork 新会话用 --fork <原会话> --session-id <新 id>（不带 --session）',
+  { skip: process.platform !== 'win32' },
+  () => {
+    const src = 'C:\\Users\\Some User\\.pi\\agent\\sessions\\--D--Codes--\\2026-12-30T03-21-14-733Z_11111111-2222-4444-8888-555555555555.jsonl';
+    const newId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    const line = piCommandLine('pi', 'should-not-be-used', ['-a', '-e', 'D:\\ws\\ext.js'], { fork: src, sessionId: newId });
+    assert.ok(line.startsWith('pi --fork "C:\\Users\\Some User\\.pi\\agent'), line);
+    assert.ok(line.endsWith(`" --session-id ${newId} -a -e D:\\ws\\ext.js --use-theme dark`), line);
+    assert.equal(/--session /.test(line), false, 'fork 不能再带 --session');
+
+    // 不带 sessionId 时只给 --fork；没传 opts 时维持原来的 --session
+    const lineNoId = piCommandLine('pi', null, [], { fork: 'C:\\ws\\src.jsonl' });
+    assert.equal(lineNoId, 'pi --fork C:\\ws\\src.jsonl --use-theme dark');
+    const shell = defaultShell('pi', 'pi', null, ['-a'], { fork: 'C:\\ws\\src.jsonl', sessionId: newId });
+    assert.ok(
+      shell.args.join(' ').endsWith(`--fork C:\\ws\\src.jsonl --session-id ${newId} -a --use-theme dark`),
+      shell.args.join(' ')
+    );
+  }
+);
+
+test(
   'PtySession：env 追加变量能被 cmd 继承',
   { skip: process.platform !== 'win32' },
   async (t) => {

@@ -9,6 +9,9 @@ const DEFAULT_ROWS = 30;
 /**
  * pi 的启动命令。
  * - 传 piSessionId 时用 `pi --session <id>` 续上原 pi 会话
+ * - 传 opts.fork（原会话文件路径或 id）时用 `pi --fork <src> [--session-id <newId>]`：
+ *   把原 pi 会话历史复制成一个新会话（新 id，落在当前 cwd 的会话目录）——已完成的任务
+ *   要「继续对话」时用 fork，原来的已完成会话 / pi 会话文件都不动
  * - 固定 `--use-theme dark`：Workstation 的 xterm 主题是固定的深色（#1e1e1e），而 pi 的
  *   theme=system 要靠终端回复 OSC 10/11/4 颜色查询才能生成彩色主题；ConPTY 会把写回去的
  *   OSC 回复吃掉（只放行 DA1），pi 只能拿到空颜色 → 系统主题退化成无饱和度的灰白主题，
@@ -20,9 +23,15 @@ const DEFAULT_ROWS = 30;
  *   web/src/terminal-wheel.js）——ConPTY 会浇掉鼠标模式开关，但输入侧实测能原样送到 pi；**不再依赖**
  *   `~/.pi/agent/keybindings.json` 里的 F9/F10 键位（pi 默认 lineUp/lineDown 是空的，用户配置一重置滚轮就失效）。
  */
-export function piCommandLine(piCommand = 'pi', piSessionId = null, extraArgs = []) {
+export function piCommandLine(piCommand = 'pi', piSessionId = null, extraArgs = [], opts = {}) {
   const parts = [piCommand];
-  if (piSessionId) parts.push('--session', piSessionId);
+  const fork = opts && opts.fork ? String(opts.fork) : '';
+  if (fork) {
+    parts.push('--fork', quoteCmdArg(fork));
+    if (opts.sessionId) parts.push('--session-id', quoteCmdArg(opts.sessionId));
+  } else if (piSessionId) {
+    parts.push('--session', piSessionId);
+  }
   if (Array.isArray(extraArgs)) {
     for (const arg of extraArgs) parts.push(quoteCmdArg(arg));
   }
@@ -42,9 +51,10 @@ export function quoteCmdArg(arg) {
 
 /** 默认 shell：Windows 下是 cmd.exe（UTF-8 代码页），其它平台用 $SHELL/bash。
  *  launch === 'pi' 时启动后直接跑 pi（退出 pi 回到 shell）。
- *  extraArgs 追加在 --use-theme dark 之前（自动任务用：`-a`、`-e <扩展>`、`@<prompt 文件>`）。 */
-export function defaultShell(launch, piCommand = 'pi', piSessionId = null, extraArgs = []) {
-  const piCmd = piCommandLine(piCommand, piSessionId, extraArgs);
+ *  extraArgs 追加在 --use-theme dark 之前（自动任务用：`-a`、`-e <扩展>`、`@<prompt 文件>`）。
+ *  opts 透传给 piCommandLine（fork 新会话：`{ fork, sessionId }`）。 */
+export function defaultShell(launch, piCommand = 'pi', piSessionId = null, extraArgs = [], opts = undefined) {
+  const piCmd = piCommandLine(piCommand, piSessionId, extraArgs, opts);
   if (process.platform === 'win32') {
     const file = process.env.ComSpec || 'cmd.exe';
     if (launch === 'pi') return { file, args: ['/k', `chcp 65001>nul & ${piCmd}`] };

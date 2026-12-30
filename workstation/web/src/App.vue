@@ -198,6 +198,14 @@
         </div>
         <div class="topbar-actions">
           <button
+            v-if="activeTask && activeTask.status === 'done'"
+            class="btn"
+            title="已完成的会话保持不动；fork 一个新会话（带上这段对话的历史记录）接着聊"
+            @click="forkActiveTask"
+          >
+            <Icon name="plus" :size="13" />继续对话
+          </button>
+          <button
             v-if="activeTask"
             class="btn"
             title="回到需求调度页查看 / 确认这个需求"
@@ -416,6 +424,7 @@ import {
   refreshProjectChanges,
   dismissToast,
   openTaskSession,
+  forkTask,
   setProjectProfile,
   focusTaskQueue,
   loadMoreSessions,
@@ -532,6 +541,11 @@ function onTaskToastClick(t) {
 function switchView(view) {
   setView(view);
   if (view === 'projects') refreshProjects();
+}
+
+/** 已完成的自动需求会话「继续对话」：fork 一个新会话（带原会话历史）接着聊，原会话保持已完成 */
+function forkActiveTask() {
+  if (activeTask.value) forkTask(activeTask.value.id);
 }
 
 function toggleProject(p) {

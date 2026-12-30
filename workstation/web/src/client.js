@@ -52,6 +52,7 @@ const pending = new Map();
 const pendingTasks = new Map();
 const pendingWorkspace = new Map();
 const pendingSessions = new Map();
+const pendingTaskFork = new Map();
 let messageTimer = null;
 
 export function showMessage(text) {
@@ -294,6 +295,28 @@ function handleMessage(msg) {
         state.taskTotal = state.taskCounts.all;
       }
       notifyTaskChange(prev, msg.task);
+      break;
+    }
+    case 'task_forked': {
+      // 已完成的任务 fork 出来的新会话（带原会话历史）+ 新任务：
+      // reqId = 点「继续对话」按钮的响应（交给 pending 里的回调切过去）；否则是扩展上报 reopen 后的广播，
+      // 当前正看着旧会话时直接切到新会话，方便接着聊。
+      if (msg.task) upsertTask(msg.task);
+      if (msg.session) {
+        state.sessionsDeleted.delete(msg.session.id);
+        upsert(msg.session);
+      }
+      if (msg.reqId && pendingTaskFork.has(msg.reqId)) {
+        const cb = pendingTaskFork.get(msg.reqId);
+        pendingTaskFork.delete(msg.reqId);
+        cb(msg);
+        break;
+      }
+      if (msg.session && msg.fromSessionId && state.activeId === msg.fromSessionId) {
+        setView('sessions');
+        openSession(msg.session.id);
+        showMessage('已 fork 新会话（带原会话历史），原会话保持「已完成」');
+      }
       break;
     }
     case 'task_removed': {
@@ -773,6 +796,31 @@ export function dismissTask(id) {
 /** 用户确认验收通过：让子会话提交并推送代码 */
 export function confirmTask(id) {
   send({ type: 'task_confirm', id });
+}
+
+/**
+ * 已完成的任务「继续对话」：fork 一个新会话（带上原会话历史）+ 一条新任务，
+ * 原会话 / 原任务保持「已完成」不动；fork 成功后切到新会话终端。
+ */
+export function forkTask(id) {
+  return new Promise((resolve) => {
+    const reqId = ++reqSeq;
+    pendingTaskFork.set(reqId, (msg) => {
+      if (msg && msg.ok && msg.session) {
+        setView('sessions');
+        openSession(msg.session.id);
+        showMessage('已 fork 新会话（带原会话历史），可以接着聊了');
+      } else if (msg && msg.error) {
+        showMessage(msg.error);
+      }
+      resolve(msg || null);
+    });
+    if (!send({ type: 'task_fork', id, reqId })) {
+      pendingTaskFork.delete(reqId);
+      showMessage('fork 失败：服务未连接');
+      resolve(null);
+    }
+  });
 }
 
 /** 任务验收证据文件的访问地址（图片/文本） */

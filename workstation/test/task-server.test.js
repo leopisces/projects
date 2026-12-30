@@ -6,6 +6,31 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { WebSocket } from 'ws';
 import { startServer } from '../server/index.js';
+import { encodeCwdDirName } from '../server/pi-sessions.js';
+
+/** 造一份 pi 会话历史 jsonl（fork 新会话用：resolveTaskPiSessionFile 按 piSessionId / cwd + 时间找到它） */
+function writePiSessionFixture(homeDir, cwd, { id, at = new Date(), userText = '需求', replyText = '完成' } = {}) {
+  const dir = path.join(homeDir, '.pi', 'agent', 'sessions', encodeCwdDirName(cwd));
+  fs.mkdirSync(dir, { recursive: true });
+  const stamp = at.toISOString().replace(/[:.]/g, '-');
+  const file = path.join(dir, `${stamp}_${id}.jsonl`);
+  const iso = at.toISOString();
+  const lines = [
+    JSON.stringify({ type: 'session', version: 3, id, timestamp: iso, cwd }),
+    JSON.stringify({
+      type: 'message',
+      timestamp: iso,
+      message: { role: 'user', content: [{ type: 'text', text: userText }] },
+    }),
+    JSON.stringify({
+      type: 'message',
+      timestamp: iso,
+      message: { role: 'assistant', provider: 'test', model: 'fake', content: [{ type: 'text', text: replyText }] },
+    }),
+  ];
+  fs.writeFileSync(file, `${lines.join('\n')}\n`);
+  return file;
+}
 
 function safeRm(p) {
   try {
@@ -318,17 +343,26 @@ test('WS 派发需求：证据 → 待验收 → 确认提交 → done；未确�
     'task1 committing'
   );
   assert.equal(committing1.task.endedAt, null);
-  const confirmOut = await client.waitFor(
-    (m) => m.type === 'output' && m.id === sid1 && String(m.data).includes('确认验收通过'),
+  // 确认消息写入 pty（ConPTY 会分块输出 / 按窗口宽度折行 → 等齐尾部的 git push 再去掉换行比对）
+  await waitUntil(
+    () =>
+      client.inbox.some(
+        (m) => m.type === 'output' && m.id === sid1 && String(m.data).includes('git push')
+      ),
     5000,
     'confirm message written to pty'
   );
-  assert.ok(confirmOut);
+  const confirmOut = client.inbox
+    .filter((m) => m.type === 'output' && m.id === sid1)
+    .map((m) => String(m.data || ''))
+    .join('')
+    .replace(/[\r\n]+/g, '');
   // 确认消息要求直接提交推送，不再重复跑 build/test
-  assert.match(String(confirmOut.data), /不要重复跑 build \/ test/);
-  assert.match(String(confirmOut.data), /git add \/ git commit \/ git push/);
+  assert.match(confirmOut, /确认验收通过/);
+  assert.match(confirmOut, /不要重复跑 build \/ test/);
+  assert.match(confirmOut, /git add \/ git commit \/ git push/);
   // 确认消息也要求先 git pull 拉最新代码
-  assert.match(String(confirmOut.data), /先执行 git pull 拉下最新代码/);
+  assert.match(confirmOut, /先执行 git pull 拉下最新代码/);
 
   // 重复确认（非待验收）→ error
   client.send({ type: 'task_confirm', id: t1.id });
@@ -588,11 +622,177 @@ test('服务启动恢复：running → interrupted、waiting 自动续派（queu
     5000,
     'done'
   );
-  // done 后 agent_start / settled 不再改状态
+  // done 后「迟到的」settled / 重复 report / agent_start 不改状态：终态仍保持已完成
+  const lateSettled = await postJson(eventUrl, { taskId: 'old-queued', event: 'settled', text: '随便说点什么' });
+  assert.equal(lateSettled.body.ignored, true);
+  const lateReport = await postJson(eventUrl, {
+    taskId: 'old-queued',
+    event: 'report',
+    status: 'review',
+    summary: '迟到的上报',
+  });
+  assert.equal(lateReport.body.ignored, true);
   await postJson(eventUrl, { taskId: 'old-queued', event: 'agent_start' });
-  const ignored = await postJson(eventUrl, { taskId: 'old-queued', event: 'settled', text: '随便说点什么' });
-  assert.equal(ignored.body.ignored, true);
   assert.equal(srv.tasks.get('old-queued').status, 'done');
+
+  // 已完成的任务里用户又发了新消息（扩展上报 reopen）：这个测试的会话没有 pi 会话历史可 fork → forked:false，
+  // 退回旧做法（这句话就在旧会话里继续）→ 任务改回进行中，并清掉上一轮的完成摘要 / 验收证据 / 归档记录
+  const reopenNoHistory = await postJson(eventUrl, { taskId: 'old-queued', event: 'reopen', text: '再问一个问题' });
+  assert.equal(reopenNoHistory.body.forked, false);
+  await waitUntil(() => srv.tasks.get('old-queued')?.status === 'running', 5000, 'reopen fallback -> running');
+  const afterReopen = srv.tasks.get('old-queued');
+  assert.equal(afterReopen.summary, null);
+  assert.deepEqual(afterReopen.evidence, []);
+  assert.equal(afterReopen.archive, null);
+  assert.equal(afterReopen.git, null);
+});
+
+test('已完成会话「继续对话」：fork 新会话（带原 pi 会话历史）接管这句话，原会话 / 原任务保持已完成；WS task_fork 也能 fork', async (t) => {
+  const distDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task4-dist-'));
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task4-data-'));
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task4-cwd-'));
+  initGitRepo(cwd);
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-task4-home-'));
+  const srv = await startServer({
+    port: 0,
+    dataDir,
+    distDir,
+    token: 'tok',
+    homeDir,
+    piLaunchCommand: 'echo FAKE_PI',
+    titlePollMs: 600,
+    archiveTask: async () => ({ ok: false, error: 'skip archive in test' }),
+  });
+  t.after(async () => {
+    await srv.close();
+    for (const d of [distDir, dataDir, cwd, homeDir]) safeRm(d);
+  });
+  const client = makeClient(`ws://127.0.0.1:${srv.port}/ws?token=tok`);
+  t.after(() => client.close());
+  await client.waitOpen();
+  await client.waitFor((m) => m.type === 'tasks', 5000, 'tasks');
+  const eventUrl = `http://127.0.0.1:${srv.port}/api/task-event?token=tok`;
+
+  client.send({ type: 'task_submit', reqId: 1, items: [{ text: '只读盘点一下', cwd }] });
+  const sub = await client.waitFor((m) => m.type === 'task_submitted' && m.reqId === 1, 5000, 'submitted');
+  const task = sub.tasks[0];
+  const running = await client.waitFor(
+    (m) => m.type === 'task' && m.task.id === task.id && m.task.status === 'running',
+    10000,
+    'running'
+  );
+  const oldSessionId = running.task.sessionId;
+  // 给旧会话造一份 pi 会话历史 jsonl（resolveTaskPiSessionFile 用 session.piSessionId 找到它）
+  const oldPiId = '11111111-2222-4444-8888-555555555555';
+  srv.store.update(oldSessionId, { piSessionId: oldPiId });
+  writePiSessionFixture(homeDir, cwd, { id: oldPiId, userText: '只读盘点一下', replyText: '盘点完了' });
+  writeEvidence(dataDir, task.id, 'tests.md', 'ok');
+  await postJson(eventUrl, {
+    taskId: task.id,
+    event: 'report',
+    status: 'review',
+    summary: '只读盘点完成：无改动、无需提交推送',
+    evidence: ['tests.md'],
+  });
+  await client.waitFor((m) => m.type === 'task' && m.task.id === task.id && m.task.status === 'review', 5000, 'review');
+  // 只读任务（工作区干净）：确认验收 → done
+  client.send({ type: 'task_confirm', id: task.id });
+  await client.waitFor((m) => m.type === 'task' && m.task.id === task.id && m.task.status === 'done', 5000, 'done');
+
+  // 1) 扩展上报 reopen（用户在已完成会话里又发了新消息）→ fork 新会话 + 新任务接管这句话
+  const beforeReopen = client.inbox.length;
+  const reopen = await postJson(eventUrl, { taskId: task.id, event: 'reopen', text: '再帮我看另一个问题' });
+  assert.equal(reopen.status, 200);
+  assert.equal(reopen.body.forked, true);
+  const newTaskId = reopen.body.taskId;
+  const newSessionId = reopen.body.sessionId;
+  assert.ok(newTaskId && newSessionId);
+  assert.notEqual(newSessionId, oldSessionId);
+  // 原任务 / 原会话保持「已完成」不动（一个会话验收完就算一个）
+  const oldTask = srv.tasks.get(task.id);
+  assert.equal(oldTask.status, 'done');
+  assert.equal(oldTask.summary, '只读盘点完成：无改动、无需提交推送');
+  assert.deepEqual(oldTask.evidence, ['tests.md']);
+  assert.ok(srv.store.get(oldSessionId));
+  // 新任务：running、同需求正文 / 同目录、绑新会话；新会话：同 cwd、新的 piSessionId
+  const t2 = srv.tasks.get(newTaskId);
+  assert.equal(t2.status, 'running');
+  assert.equal(t2.text, task.text);
+  assert.equal(t2.sessionId, newSessionId);
+  assert.equal(t2.startedAt != null, true);
+  assert.equal(srv.taskQueue.isActive(newTaskId), true, 'fork 出来的 running 任务占一个并行槽位');
+  const s2 = srv.store.get(newSessionId);
+  assert.equal(s2.cwd, cwd);
+  assert.ok(s2.piSessionId && s2.piSessionId !== oldPiId);
+  // 广播：created（新会话）+ task（新任务）+ task_forked（带旧会话 id，客户端据此切到新会话）
+  const created = await client.waitFor(
+    (m) => m.type === 'created' && m.session && m.session.id === newSessionId,
+    5000,
+    'created forked session'
+  );
+  assert.equal(created.session.piSessionId, s2.piSessionId);
+  await client.waitFor((m) => m.type === 'task' && m.task.id === newTaskId && m.task.status === 'running', 5000, 'task t2');
+  const forkedMsg = await client.waitFor(
+    (m) => m.type === 'task_forked' && m.session && m.session.id === newSessionId && m.fromSessionId === oldSessionId,
+    5000,
+    'task_forked broadcast'
+  );
+  assert.equal(forkedMsg.task.id, newTaskId);
+  assert.ok(client.inbox.length > beforeReopen);
+
+  // 新会话的 pi 用 `--fork <原 jsonl> --session-id <新 id> -a -e <扩展> @<续聊首条消息文件>` 启动
+  client.send({ type: 'attach', id: newSessionId, cols: 100, rows: 30 });
+  const forkOutOf = () =>
+    client.inbox
+      .filter((m) => m.type === 'output' && m.id === newSessionId)
+      .map((m) => String(m.data || ''))
+      .join('');
+  // ConPTY 会按窗口宽度折行（\r\n 插在 uuid 中间）→ 去掉 ANSI / 换行后再比对
+  const forkOutNorm = () => forkOutOf().replace(/\u001b\[[0-9;?]*[a-zA-Z]/g, '').replace(/[\r\n]+/g, '');
+  await waitUntil(() => forkOutNorm().includes('FAKE_PI'), 10000, 'fork session pty output');
+  await waitUntil(() => forkOutNorm().includes(s2.piSessionId), 5000, 'fork session pty output session id');
+  const forkOut = forkOutNorm();
+  assert.ok(forkOut.includes('--fork'), 'fork 启动带 --fork');
+  assert.ok(forkOut.includes(oldPiId), 'fork 源是原 pi 会话 jsonl（文件名带旧会话 id）');
+  assert.ok(forkOut.includes('--session-id'), 'fork 启动带 --session-id');
+  assert.ok(forkOut.includes(s2.piSessionId), 'fork 命令带新 pi 会话 id');
+  assert.ok(forkOut.includes('workstation-auto-task.js'), 'fork 会话仍加载自动任务扩展');
+  assert.ok(forkOut.includes(`${newTaskId}.reopen.md`), '首条消息用 @file 发给新 pi 会话');
+
+  // 首条消息落盘在 <dataDir>/auto-tasks/<新任务 id>.reopen.md（@file 发给新 pi 会话）
+  const reopenFile = path.join(dataDir, 'auto-tasks', `${newTaskId}.reopen.md`);
+  assert.match(fs.readFileSync(reopenFile, 'utf8'), /再帮我看另一个问题/);
+
+  // 2) WS task_fork（点「继续对话」按钮）→ 也能 fork（无首条消息，不带 @file）
+  const beforeFork = client.inbox.length;
+  client.send({ type: 'task_fork', id: task.id, reqId: 77 });
+  const forkResp = await client.waitFor(
+    (m) => m.type === 'task_forked' && m.reqId === 77,
+    5000,
+    'task_fork response'
+  );
+  assert.equal(forkResp.ok, true);
+  assert.equal(forkResp.open, true);
+  assert.ok(forkResp.task && forkResp.task.status === 'running');
+  assert.ok(forkResp.session && forkResp.session.id);
+  assert.equal(forkResp.fromTaskId, task.id);
+  assert.ok(client.inbox.length > beforeFork);
+  assert.equal(fs.existsSync(path.join(dataDir, 'auto-tasks', `${forkResp.task.id}.reopen.md`)), false);
+
+  // 3) 非 done 任务：reopen 不 fork（照旧 return continue）；task_fork 报错
+  const reopenBusy = await postJson(eventUrl, { taskId: newTaskId, event: 'reopen', text: '还没验收就又问' });
+  assert.equal(reopenBusy.body.forked, false);
+  client.send({ type: 'task_fork', id: newTaskId, reqId: 78 });
+  const forkErr = await client.waitFor(
+    (m) => m.type === 'task_forked' && m.reqId === 78,
+    5000,
+    'task_fork error'
+  );
+  assert.equal(forkErr.ok, false);
+  assert.match(forkErr.error, /已完成/);
+  // 空文本 reopen 也不 fork
+  const reopenEmpty = await postJson(eventUrl, { taskId: task.id, event: 'reopen', text: '   ' });
+  assert.equal(reopenEmpty.body.forked, false);
 });
 
 test('工作区根非 git 仓库：子仓库有改动也能识别为需提交；settled 未调工具进待验收', async (t) => {

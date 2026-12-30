@@ -9,6 +9,9 @@
  *      - status=needs_human：受阻需要人工协助
  *      - evidence：验收证据文件名列表（保存在验收证据目录里的文件）
  *   2. 监听 agent_start / agent_settled / ui_prompt_start / ui_prompt_end 兜底上报
+ *   3. 已完成任务的会话里用户又发了新消息（input 钩子）→ 报 reopen 给 Workstation：
+ *      由它 fork 一个新会话（带上原会话历史）接管这句话，原会话 / 原任务保持「已完成」不动；
+ *      服务端回 forked=true 时这里返回 handled（这句话不在旧会话里跑）
  *
  * 仅在环境变量 WORKSTATION_TASK_ID + WORKSTATION_TASK_EVENT_URL 同时存在时激活（普通 pi 会话不受影响）。
  * 只用 Node 内置能力（fetch / 环境变量），不要引入额外依赖。
@@ -23,6 +26,7 @@ function postEvent(url, payload, timeoutMs = 3000) {
       body: JSON.stringify(payload),
       signal: controller.signal,
     })
+      .then((res) => (res && typeof res.json === 'function' ? res.json().catch(() => null) : null))
       .catch(() => null)
       .finally(() => clearTimeout(timer));
   } catch {
@@ -140,5 +144,16 @@ export default function workstationAutoTask(pi) {
 
   pi.on('ui_prompt_end', () => {
     void send('ui_prompt_end');
+  });
+
+  // 已完成任务的会话里用户又发了新消息：交给 Workstation fork 一个新会话（带原会话历史）接管这句话；
+  // 正在进行的任务（没 fork）照旧 return continue，让这句话在当前会话里正常跑。
+  pi.on('input', async (event) => {
+    if (!event || event.source === 'extension') return { action: 'continue' };
+    const text = typeof event.text === 'string' ? event.text : '';
+    if (!text.trim()) return { action: 'continue' };
+    const res = await send('reopen', { text });
+    if (res && res.forked) return { action: 'handled' };
+    return { action: 'continue' };
   });
 }

@@ -31,7 +31,7 @@ import {
   normalizeAutoRunIntervalMs,
 } from './task-settings.js';
 import { buildTaskPrompt, classifySettledText } from './task-prompt.js';
-import { archiveTaskSession, defaultTaskArchiveScript } from './task-archive.js';
+import { archiveTaskSession, defaultTaskArchiveScript, resolveTaskPiSessionFile } from './task-archive.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const ROOT = path.resolve(path.dirname(__filename), '..');
@@ -1268,6 +1268,93 @@ export async function startServer(options = {}) {
     broadcastTask(updated);
   }
 
+  /**
+   * 已完成的任务「继续对话」：fork 一个新会话（把原 pi 会话历史复制成新会话 id），并新建一条同需求的任务
+   * （running）绑到新会话；原会话 / 原任务保持「已完成」不动 —— 一个会话验收完就算一个。
+   * opts.firstText：用户在旧会话里刚发的那句话（写文件用 @file 作为新 pi 会话的首条消息发出去）。
+   */
+  function forkTaskSession(task, opts = {}) {
+    const now = new Date().toISOString();
+    if (!task) return { ok: false, error: '任务不存在' };
+    const oldSession = task.sessionId ? store.get(task.sessionId) : null;
+    const cwd = (oldSession && oldSession.cwd) || task.cwd;
+    try {
+      if (!cwd || !path.isAbsolute(cwd) || !fs.statSync(cwd).isDirectory()) throw new Error('not dir');
+    } catch {
+      return { ok: false, error: `工作目录不存在：${cwd}` };
+    }
+    // 原 pi 会话历史（优先 session.piSessionId，其次 cwd + 创建时间兜底）；找不到就 fork 不了
+    const sourceFile = resolveTaskPiSessionFile({ session: oldSession, task, homeDir });
+    if (!sourceFile) return { ok: false, error: '找不到这个会话的 pi 历史记录，没法 fork 新会话' };
+
+    const piSessionId = crypto.randomUUID();
+    const session = store.create({
+      name: (oldSession && oldSession.name) || `需求：${taskSnippet(task.text)}`,
+      cwd,
+      launch: 'pi',
+    });
+    store.update(session.id, { piSessionId });
+    const forkedSession = store.get(session.id);
+    sizes.set(session.id, { cols: 120, rows: 30 });
+
+    const forkedTask = taskStore.create({
+      text: task.text,
+      cwd: task.cwd,
+      project: task.project,
+      autoCommit: task.autoCommit,
+    });
+    const extraArgs = ['-a', '-e', taskExtensionPath];
+    const firstText = String(opts.firstText || '').trim();
+    if (firstText) {
+      try {
+        const msgFile = path.join(taskPromptDir, `${forkedTask.id}.reopen.md`);
+        fs.mkdirSync(path.dirname(msgFile), { recursive: true });
+        fs.writeFileSync(msgFile, `${firstText}\n`, 'utf8');
+        extraArgs.push(`@${msgFile}`);
+      } catch (err) {
+        store.remove(session.id);
+        taskStore.remove(forkedTask.id);
+        return { ok: false, error: `写续聊首条消息失败：${(err && err.message) || err}` };
+      }
+    }
+    try {
+      spawnSessionPty(forkedSession, 120, 30, {
+        fork: sourceFile,
+        extraArgs,
+        env: {
+          WORKSTATION_TASK_ID: forkedTask.id,
+          WORKSTATION_TASK_EVENT_URL: `http://127.0.0.1:${boundPort}/api/task-event?token=${encodeURIComponent(token)}`,
+        },
+      });
+    } catch (err) {
+      ptys.delete(session.id);
+      stopTitleWatcher(session.id);
+      store.remove(session.id);
+      taskStore.remove(forkedTask.id);
+      return { ok: false, error: `启动 pi 失败：${(err && err.message) || err}` };
+    }
+    taskQueue.acquire(forkedTask.id);
+    const updated = taskStore.update(forkedTask.id, {
+      status: 'running',
+      sessionId: forkedSession.id,
+      startedAt: now,
+      endedAt: null,
+      summary: null,
+      reason: null,
+      evidence: [],
+      git: null,
+    });
+    broadcastAll({ type: 'created', session: sessionInfo(forkedSession) });
+    broadcastTask(updated);
+    return {
+      ok: true,
+      task: updated,
+      session: sessionInfo(forkedSession),
+      fromTaskId: task.id,
+      fromSessionId: task.sessionId || null,
+    };
+  }
+
   function pumpTasks() {
     if (closing || !boundPort) return;
     const picked = taskQueue.pick(taskStore.list());
@@ -1373,20 +1460,29 @@ export async function startServer(options = {}) {
     }
   }
 
-  /** 用户接手会话（往终端里回车提交）或 agent_start：把「需人工 / 待验收 / 已中断」改回进行中 */
+  /**
+   * 任务会话重新被「发起对话」（用户在终端里回车提交 / 子会话新一轮 agent_start）：
+   * 把「需人工 / 待验收 / 已中断」改回进行中，并清掉上一轮的验收结果。
+   * 「已完成」的任务不在这里改：它要保持「已完成」的干净记录；用户想继续聊时由 forkTaskSession()
+   * fork 一个新会话（带上原会话历史），见下。
+   */
+  const REVIVABLE_STATUSES = new Set(['needs_human', 'review', 'interrupted']);
+  function reviveTaskToRunning(task) {
+    if (!task || !REVIVABLE_STATUSES.has(task.status)) return null;
+    const updated = taskStore.update(task.id, {
+      status: 'running',
+      reason: null,
+      summary: null,
+      evidence: [],
+      endedAt: null,
+    });
+    if (updated) broadcastTask(updated);
+    return updated;
+  }
+
+  /** 用户接手会话（往终端里回车提交）→ 任务改回进行中 */
   function markTaskRunningBySession(sessionId) {
-    const task = taskBySession(sessionId);
-    if (!task) return;
-    if (task.status === 'needs_human' || task.status === 'review' || task.status === 'interrupted') {
-      const updated = taskStore.update(task.id, {
-        status: 'running',
-        reason: null,
-        summary: null,
-        evidence: [],
-        endedAt: null,
-      });
-      if (updated) broadcastTask(updated);
-    }
+    reviveTaskToRunning(taskBySession(sessionId));
   }
 
   async function handleTaskEvent(body) {
@@ -1399,18 +1495,42 @@ export async function startServer(options = {}) {
     const rawSummary = typeof body.summary === 'string' ? body.summary.trim() : '';
 
     if (event === 'agent_start') {
-      if (task.status === 'needs_human' || task.status === 'review' || task.status === 'interrupted') {
-        broadcastTask(
-          taskStore.update(task.id, {
-            status: 'running',
-            reason: null,
-            summary: null,
-            evidence: [],
-            endedAt: null,
-          })
-        );
-      }
+      reviveTaskToRunning(task);
       return { status: 200, body: { ok: true } };
+    }
+    if (event === 'reopen') {
+      // 已完成的任务会话被用户二次发起对话（扩展的 input 钩子上报）：不在这里（旧会话 / 旧任务）继续，
+      // 而是 fork 一个新会话（带原会话历史）+ 新任务接管这句话；原会话 / 原任务保持「已完成」不动。
+      const text = typeof body.text === 'string' ? body.text : '';
+      if (task.status !== 'done' || !text.trim()) {
+        return { status: 200, body: { ok: true, forked: false } };
+      }
+      const r = forkTaskSession(task, { firstText: text });
+      if (!r.ok) {
+        // 找不到原 pi 会话历史、没法 fork → 退回旧做法：这句话就在旧会话里继续，任务改回「进行中」
+        const revived = taskStore.update(task.id, {
+          status: 'running',
+          reason: null,
+          summary: null,
+          evidence: [],
+          endedAt: null,
+          archive: null,
+          git: null,
+        });
+        if (revived) broadcastTask(revived);
+        return { status: 200, body: { ok: true, forked: false, error: r.error } };
+      }
+      broadcastAll({
+        type: 'task_forked',
+        task: r.task,
+        session: r.session,
+        fromTaskId: task.id,
+        fromSessionId: task.sessionId || null,
+      });
+      return {
+        status: 200,
+        body: { ok: true, forked: true, taskId: r.task.id, sessionId: r.session.id },
+      };
     }
     if (event === 'ui_prompt') {
       if (task.status === 'running') {
@@ -1560,9 +1680,11 @@ export async function startServer(options = {}) {
       cwd = os.homedir();
     }
     // pi 会话续聊：有 piSessionId 且对应 jsonl 还在 → `pi --session <id>`；否则开新 pi 并提示
+    // fork（已完成任务「继续对话」）：`pi --fork <原会话文件> --session-id <新会话 id>`，不改原会话
+    const forkSource = launchExtra && typeof launchExtra.fork === 'string' ? launchExtra.fork : '';
     let resumeId = session.launch === 'pi' && session.piSessionId ? session.piSessionId : null;
     let resumeNotice = null;
-    if (resumeId && !findPiSessionFileById(resumeId, homeDir)) {
+    if (!forkSource && resumeId && !findPiSessionFileById(resumeId, homeDir)) {
       resumeNotice = `历史 pi 会话未找到（${resumeId}），已开新会话`;
       resumeId = null;
     }
@@ -1580,7 +1702,13 @@ export async function startServer(options = {}) {
         };
       }
     }
-    const sh = defaultShell(session.launch, piLaunchCommand, resumeId, extraArgs);
+    const sh = defaultShell(
+      session.launch,
+      piLaunchCommand,
+      forkSource ? null : resumeId,
+      extraArgs,
+      forkSource ? { fork: forkSource, sessionId: session.piSessionId || null } : undefined
+    );
     let p;
     try {
       p = new PtySession({ id: session.id, cwd, cols, rows, shell: sh.file, args: sh.args, nodeBinDir: defaultNodeBinDir, env: extraEnv });
@@ -1722,7 +1850,7 @@ export async function startServer(options = {}) {
         const p = ptys.get(msg.id);
         if (p && p.alive && typeof msg.data === 'string') {
           p.write(msg.data);
-          // 用户回车提交输入（真正接手处理）→ 需人工/待验收/已中断的任务改回进行中；
+          // 用户回车提交输入（真正接手处理）→ 需人工/待验收/已中断的任务改回进行中（已完成的不动，继续对话走 fork）；
           // 仅回车才触发，避免滚轮 F9/F10、方向键等误改状态
           if (/[\r\n]/.test(msg.data)) markTaskRunningBySession(msg.id);
         }
@@ -1850,6 +1978,40 @@ export async function startServer(options = {}) {
       case 'tasks_meta': {
         // 只要计数 / 配置（切回需求页时不重置已加载的分页窗口）
         send(ws, tasksMetaPayload());
+        return;
+      }
+
+      case 'task_fork': {
+        // 已完成的任务「继续对话」：fork 一个新会话（带原会话历史），原会话 / 原任务保持已完成
+        const task = taskStore.get(typeof msg.id === 'string' ? msg.id : '');
+        if (!task) {
+          send(ws, { type: 'task_forked', reqId: msg.reqId, ok: false, error: '任务不存在' });
+          return;
+        }
+        if (task.status !== 'done') {
+          send(ws, {
+            type: 'task_forked',
+            reqId: msg.reqId,
+            ok: false,
+            error: '只有「已完成」的任务才能 fork 新会话继续对话',
+          });
+          return;
+        }
+        const r = forkTaskSession(task, {});
+        if (!r.ok) {
+          send(ws, { type: 'task_forked', reqId: msg.reqId, ok: false, error: r.error });
+          return;
+        }
+        send(ws, {
+          type: 'task_forked',
+          reqId: msg.reqId,
+          ok: true,
+          open: true,
+          task: r.task,
+          session: r.session,
+          fromTaskId: r.fromTaskId,
+          fromSessionId: r.fromSessionId,
+        });
         return;
       }
 
