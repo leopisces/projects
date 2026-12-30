@@ -39,7 +39,12 @@ test('原生 APK：全原生 UI（无 WebView）+ Canvas 终端 + 原生安卓�
   assert.match(terminal, /scrollOffset/, '普通会话本地 scrollback');
   assert.match(terminal, /flingTick/, '惯性滚动');
   assert.match(terminal, /requestFocus\(\)/, '点击终端才弹键盘');
+  assert.match(terminal, /COMPLEX_UNIT_SP, 8f/, '终端字号调小到 8sp（多看内容）');
+  assert.match(tasks, /11f, Ui\.TEXT/, '任务卡片正文调小到 11sp');
+  assert.match(manifest, /versionCode="3"/, '原生版小字号版本 versionCode 3 (v2.0.1)');
   assert.match(sessions, /new NativeTerminalView\(/, '会话详情用原生终端视图');
+  assert.match(sessions, /输入消息发给会话/, '会话详情底部原生对话输入框（字号更大）');
+  assert.match(sessions, /sendSessionInput/, '对话输入框发送到 pty');
   assert.match(sessions, /session_size/, '跟随服务端多端尺寸同步（暂停/接管）');
   assert.match(sessions, /onAppBackground\(/, '切后台自动 detach 交还尺寸');
   // 任务页：原生卡片 + 协议动作
@@ -47,6 +52,10 @@ test('原生 APK：全原生 UI（无 WebView）+ Canvas 终端 + 原生安卓�
     assert.ok(tasks.includes(type) || main.includes(type) || settings.includes(type), `应发送 WS 消息 ${type}`);
   }
   assert.match(tasks, /splitItems/, '多需求拆分');
+  assert.match(tasks, /粘贴图/, '输入区支持粘贴剪贴板图片');
+  assert.match(tasks, /保存到相册/, '验收证据图片可保存到手机相册');
+  assert.match(main, /pasteClipboardImage/, '读取系统剪贴板图片并上传');
+  assert.match(terminal, /measureText\("0000000000"\) \/ 10f/, '格宽用数字平均 advance 测量（避免 M 过宽导致排版空隙）');
   assert.match(tasks, /确认并提交推送/, '验收确认按钮');
   assert.match(tasks, /继续对话/, 'done 任务继续对话');
   assert.match(tasks, /showImageDialog|previewEvidenceText/, '验收证据图片/文档预览');
@@ -55,7 +64,7 @@ test('原生 APK：全原生 UI（无 WebView）+ Canvas 终端 + 原生安卓�
   assert.match(ws, /newWebSocket/, 'OkHttp WebSocket 实时通道');
   // 包信息 / 同包覆盖安装 / 名称 工作台
   assert.match(manifest, /package="com\.leopisces\.workstation\.mobile"/, '同包名覆盖安装（保留登录令牌）');
-  assert.match(manifest, /versionCode="2"/);
+  assert.match(manifest, /versionCode="3"/);
   assert.match(manifest, /android:label="@string\/app_name"/);
   assert.match(read('mobile/android-native/res/values/strings.xml'), /app_name">工作台</, '应用名称 工作台');
   assert.match(manifest, /usesCleartextTraffic="true"/);

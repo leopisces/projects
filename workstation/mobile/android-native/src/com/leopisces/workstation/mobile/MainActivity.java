@@ -41,7 +41,7 @@ public class MainActivity extends Activity {
     private static final String KEY_BASE = "base_url";
     private static final String KEY_TOKEN = "token";
     private static final int REQ_FILE = 2001;
-    public static final String APP_VERSION = "2.0.0";
+    public static final String APP_VERSION = "2.0.1";
 
     private final AppState state = new AppState();
     private final WsClient ws = new WsClient();
@@ -110,7 +110,7 @@ public class MainActivity extends Activity {
         logo.setGravity(Gravity.CENTER);
         logo.setBackground(Ui.rounded(Ui.ACCENT, 0, 5, this));
         header.addView(logo, new LinearLayout.LayoutParams(Ui.dp(this, 20), Ui.dp(this, 20)));
-        TextView title = Ui.bold(this, " 工作台", 14.5f, Ui.TEXT);
+        TextView title = Ui.bold(this, " 工作台", 13.5f, Ui.TEXT);
         header.addView(title);
         headerStatus = Ui.text(this, "● 连接中…", 11, Ui.MUTED);
         headerStatus.setPadding(Ui.dp(this, 10), 0, 0, 0);
@@ -165,6 +165,11 @@ public class MainActivity extends Activity {
             @Override
             public void pickAttachment() {
                 pickAttachment();
+            }
+
+            @Override
+            public void pasteClipboardImage() {
+                pasteClipboardImage();
             }
 
             @Override
@@ -267,7 +272,7 @@ public class MainActivity extends Activity {
     private TextView makeTab(LinearLayout nav, String label) {
         TextView tv = new TextView(this);
         tv.setText(label);
-        tv.setTextSize(13);
+        tv.setTextSize(12f);
         tv.setGravity(Gravity.CENTER);
         tv.setPadding(0, Ui.dp(this, 10), 0, Ui.dp(this, 10));
         nav.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
@@ -759,6 +764,76 @@ public class MainActivity extends Activity {
                 if (!ferr.isEmpty()) toast(ferr);
             });
         });
+    }
+
+    /** 读取手机剪贴板里的图片（相册/截图里「复制图片」得到的 content URI）→ 上传电脑 → 路径插入需求。 */
+    private void pasteClipboardImage() {
+        try {
+            final android.content.ClipboardManager cm =
+                    (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (cm == null || !cm.hasPrimaryClip()) {
+                toast("剪贴板为空：请先在相册/截图里复制图片");
+                return;
+            }
+            android.content.ClipData clip = cm.getPrimaryClip();
+            if (clip == null || clip.getItemCount() == 0) {
+                toast("剪贴板为空：请先在相册/截图里复制图片");
+                return;
+            }
+            Uri uri = null;
+            for (int i = 0; i < clip.getItemCount() && uri == null; i++) {
+                android.content.ClipData.Item it = clip.getItemAt(i);
+                Uri u = it.getUri();
+                if (u == null && it.getIntent() != null) u = it.getIntent().getData();
+                if (u != null) {
+                    String mime = getContentResolver().getType(u);
+                    if (mime == null || mime.startsWith("image/")) uri = u;
+                }
+            }
+            if (uri == null) {
+                android.content.ClipDescription desc = clip.getDescription();
+                boolean hasImage = false;
+                if (desc != null) {
+                    for (int i = 0; i < desc.getMimeTypeCount(); i++) {
+                        if (desc.getMimeType(i).startsWith("image/")) hasImage = true;
+                    }
+                }
+                if (hasImage) uri = clip.getItemAt(0).getUri();
+            }
+            if (uri == null) {
+                toast("剪贴板里没有图片：请先在相册/截图里点「复制图片」，或直接点「附件」选图");
+                return;
+            }
+            final Uri furi = uri;
+            final String name0 = queryName(furi);
+            final String mime0 = getContentResolver().getType(furi);
+            final String base = state.baseUrl;
+            final String token = state.token;
+            toast("正在上传剪贴板图片…");
+            io.execute(() -> {
+                try {
+                    byte[] bytes = readUri(furi);
+                    if (bytes == null) {
+                        ui.post(() -> toast("读取剪贴板图片失败，请改用「附件」"));
+                        return;
+                    }
+                    String nm = name0 == null || name0.isEmpty() ? "clipboard.png" : name0;
+                    JSONObject r = Api.upload(base, token, nm, mime0, bytes);
+                    ui.post(() -> {
+                        if (r.optBoolean("ok", false) && !r.optString("path", "").isEmpty()) {
+                            tasksView.insertIntoDraft(r.optString("path"));
+                            toast("已上传剪贴板图片，路径已插入需求");
+                        } else {
+                            toast(r.optString("error", "上传失败"));
+                        }
+                    });
+                } catch (Exception e) {
+                    ui.post(() -> toast("读取剪贴板图片失败：" + e.getMessage()));
+                }
+            });
+        } catch (Exception e) {
+            toast("读取剪贴板失败：" + e.getMessage());
+        }
     }
 
     private String queryName(Uri uri) {

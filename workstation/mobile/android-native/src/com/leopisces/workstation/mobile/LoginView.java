@@ -53,7 +53,7 @@ final class LoginView {
         col.addView(logo, logoLp);
 
         col.addView(Ui.bold(ctx, "工作台", 22, Ui.TEXT));
-        TextView sub = Ui.text(ctx, "原生 Android 客户端 · 提交需求 / 验收确认 / 实时会话终端", 12.5f, Ui.MUTED);
+        TextView sub = Ui.text(ctx, "原生 Android 客户端 · 提交需求 / 验收确认 / 实时会话终端", 11f, Ui.MUTED);
         LinearLayout.LayoutParams subLp = Ui.lpMatchWrap();
         subLp.topMargin = Ui.dp(ctx, 6);
         col.addView(sub, subLp);
@@ -109,7 +109,7 @@ final class LoginView {
         TextView tip = Ui.text(ctx,
                 "默认连接 workstation.yaowoo.top，验证通过后自动换取访问令牌并记住，下次不用再输密码。\n所有页面 / 接口 / WebSocket 都需要授权；" +
                         "本应用为原生 Android 界面（非 WebView 套壳）。",
-                11.5f, Ui.DIM);
+                11f, Ui.DIM);
         LinearLayout.LayoutParams tipLp = Ui.lpMatchWrap();
         tipLp.topMargin = Ui.dp(ctx, 14);
         col.addView(tip, tipLp);

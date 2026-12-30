@@ -80,7 +80,7 @@ final class Ui {
         et.setTextColor(TEXT);
         et.setTextSize(sp);
         et.setBackground(rounded(INPUT, LINE, 8, c));
-        et.setPadding(dp(c, 11), dp(c, 9), dp(c, 11), dp(c, 9));
+        et.setPadding(dp(c, 10), dp(c, 7), dp(c, 10), dp(c, 7));
         if (mono) et.setTypeface(Typeface.MONOSPACE);
         et.setTextCursorDrawable(null);
         return et;
@@ -94,26 +94,26 @@ final class Ui {
         b.setTextSize(sp);
         b.setTypeface(Typeface.DEFAULT_BOLD);
         b.setBackground(rounded(fill, fill == PANEL || fill == RAISED ? LINE_STRONG : 0, 8, c));
-        b.setPadding(dp(c, 12), dp(c, 8), dp(c, 12), dp(c, 8));
-        b.setMinHeight(dp(c, 36));
-        b.setMinimumHeight(dp(c, 36));
+        b.setPadding(dp(c, 10), dp(c, 6), dp(c, 10), dp(c, 6));
+        b.setMinHeight(dp(c, 32));
+        b.setMinimumHeight(dp(c, 32));
         b.setStateListAnimator(null);
         return b;
     }
 
     static Button primaryButton(Context c, String label) {
-        return button(c, label, ACCENT, Color.WHITE, 13);
+        return button(c, label, ACCENT, Color.WHITE, 12f);
     }
 
     static Button ghostButton(Context c, String label) {
-        return button(c, label, RAISED, TEXT, 12);
+        return button(c, label, RAISED, TEXT, 11f);
     }
 
     static Button smallButton(Context c, String label, int textColor) {
-        Button b = button(c, label, RAISED, textColor, 11.5f);
-        b.setPadding(dp(c, 9), dp(c, 5), dp(c, 9), dp(c, 5));
-        b.setMinHeight(dp(c, 30));
-        b.setMinimumHeight(dp(c, 30));
+        Button b = button(c, label, RAISED, textColor, 10.5f);
+        b.setPadding(dp(c, 8), dp(c, 4), dp(c, 8), dp(c, 4));
+        b.setMinHeight(dp(c, 28));
+        b.setMinimumHeight(dp(c, 28));
         return b;
     }
 

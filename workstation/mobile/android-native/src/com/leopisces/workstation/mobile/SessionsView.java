@@ -6,10 +6,14 @@ import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
 import android.view.Gravity;
+import android.text.InputType;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
@@ -41,6 +45,7 @@ final class SessionsView {
     private final TextView detailTitle;
     private final TextView detailSub;
     private final NativeTerminalView terminal;
+    private final EditText sessionInput;
     private final LinearLayout banner;
     private final TextView bannerText;
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -73,16 +78,16 @@ final class SessionsView {
         detailView.setVisibility(View.GONE);
         LinearLayout header = Ui.row(ctx);
         header.setBackgroundColor(Ui.PANEL);
-        header.setPadding(Ui.dp(ctx, 6), Ui.dp(ctx, 8), Ui.dp(ctx, 10), Ui.dp(ctx, 8));
+        header.setPadding(Ui.dp(ctx, 6), Ui.dp(ctx, 5), Ui.dp(ctx, 10), Ui.dp(ctx, 5));
         Button back = Ui.smallButton(ctx, "← 返回", Ui.TEXT);
         back.setOnClickListener(v -> handleBack());
         header.addView(back);
         LinearLayout titleCol = Ui.column(ctx);
         titleCol.setPadding(Ui.dp(ctx, 10), 0, 0, 0);
-        detailTitle = Ui.bold(ctx, "", 13.5f, Ui.TEXT);
+        detailTitle = Ui.bold(ctx, "", 11.5f, Ui.TEXT);
         detailTitle.setSingleLine(true);
         detailTitle.setEllipsize(TextUtils.TruncateAt.END);
-        detailSub = Ui.text(ctx, "", 11, Ui.MUTED);
+        detailSub = Ui.text(ctx, "", 10f, Ui.MUTED);
         detailSub.setSingleLine(true);
         detailSub.setEllipsize(TextUtils.TruncateAt.END);
         titleCol.addView(detailTitle);
@@ -95,8 +100,8 @@ final class SessionsView {
         termWrap.addView(terminal, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         banner = Ui.column(ctx);
         banner.setBackground(Ui.rounded(0xF21B1C20, Ui.LINE_STRONG, 10, ctx));
-        banner.setPadding(Ui.dp(ctx, 12), Ui.dp(ctx, 9), Ui.dp(ctx, 12), Ui.dp(ctx, 9));
-        bannerText = Ui.text(ctx, "", 12, Ui.TEXT);
+        banner.setPadding(Ui.dp(ctx, 10), Ui.dp(ctx, 7), Ui.dp(ctx, 10), Ui.dp(ctx, 7));
+        bannerText = Ui.text(ctx, "", 10.5f, Ui.TEXT);
         banner.addView(bannerText);
         Button takeBtn = Ui.primaryButton(ctx, "用手机接管");
         takeBtn.setTextSize(12);
@@ -113,6 +118,31 @@ final class SessionsView {
         termWrap.addView(banner, bannerLp);
         detailView.addView(termWrap, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
 
+        // 底部对话输入框（原生 EditText，比终端内 8sp 输入行好按；回车/发送把文字发给 pty）
+        LinearLayout inputRow = Ui.row(ctx);
+        inputRow.setBackgroundColor(0xFF17181C);
+        inputRow.setPadding(Ui.dp(ctx, 8), Ui.dp(ctx, 6), Ui.dp(ctx, 8), Ui.dp(ctx, 4));
+        sessionInput = Ui.input(ctx, "输入消息发给会话…", 13.5f, false);
+        sessionInput.setSingleLine(true);
+        sessionInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        sessionInput.setImeOptions(EditorInfo.IME_ACTION_SEND);
+        sessionInput.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_SEND || actionId == EditorInfo.IME_ACTION_DONE
+                    || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER && event.getAction() == KeyEvent.ACTION_DOWN)) {
+                sendSessionInput();
+                return true;
+            }
+            return false;
+        });
+        inputRow.addView(sessionInput, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        Button sendBtn = Ui.primaryButton(ctx, "发送");
+        sendBtn.setTextSize(12.5f);
+        LinearLayout.LayoutParams sndLp = Ui.lpWrapWrap();
+        sndLp.leftMargin = Ui.dp(ctx, 6);
+        inputRow.addView(sendBtn, sndLp);
+        sendBtn.setOnClickListener(v -> sendSessionInput());
+        detailView.addView(inputRow, Ui.lpMatchWrap());
+
         // 辅助按键条
         HorizontalScrollView keyScroll = new HorizontalScrollView(ctx);
         keyScroll.setHorizontalScrollBarEnabled(false);
@@ -121,10 +151,10 @@ final class SessionsView {
         keyRow.setPadding(Ui.dp(ctx, 6), Ui.dp(ctx, 6), Ui.dp(ctx, 6), Ui.dp(ctx, 6));
         for (int i = 0; i < KEY_LABELS.length; i++) {
             final String seq = KEY_SEQS[i];
-            Button kb = Ui.button(ctx, KEY_LABELS[i], Ui.RAISED, Ui.TEXT, 12);
-            kb.setPadding(Ui.dp(ctx, 10), Ui.dp(ctx, 7), Ui.dp(ctx, 10), Ui.dp(ctx, 7));
-            kb.setMinHeight(Ui.dp(ctx, 34));
-            kb.setMinimumHeight(Ui.dp(ctx, 34));
+            Button kb = Ui.button(ctx, KEY_LABELS[i], Ui.RAISED, Ui.TEXT, 10.5f);
+            kb.setPadding(Ui.dp(ctx, 8), Ui.dp(ctx, 4), Ui.dp(ctx, 8), Ui.dp(ctx, 4));
+            kb.setMinHeight(Ui.dp(ctx, 27));
+            kb.setMinimumHeight(Ui.dp(ctx, 27));
             kb.setMinimumWidth(Ui.dp(ctx, 40));
             kb.setOnClickListener(v -> sendKey(seq));
             LinearLayout.LayoutParams klp = Ui.lpWrapWrap();
@@ -173,15 +203,27 @@ final class SessionsView {
     }
 
     private void sendKey(String seq) {
-        if (detailId == null) return;
+        sendPtyInput(seq);
+    }
+
+    private void sendPtyInput(String data) {
+        if (detailId == null || data == null || data.isEmpty()) return;
         if (frozen) claimOwnership();
         JSONObject msg = new JSONObject();
         try {
             msg.put("type", "input");
             msg.put("id", detailId);
-            msg.put("data", seq);
+            msg.put("data", data);
         } catch (Exception ignored) {}
         host.send(msg);
+    }
+
+    private void sendSessionInput() {
+        if (sessionInput == null || detailId == null) return;
+        String text = sessionInput.getText().toString();
+        if (text.isEmpty()) return;
+        sendPtyInput(text + "\r");
+        sessionInput.setText("");
     }
 
     private String statusLabel(String st) {
@@ -253,9 +295,9 @@ final class SessionsView {
             JSONObject task = s.taskBySession(id);
             LinearLayout row = Ui.row(ctx);
             row.setBackground(Ui.rounded(Ui.PANEL, 0, 9, ctx));
-            row.setPadding(Ui.dp(ctx, 11), Ui.dp(ctx, 10), Ui.dp(ctx, 10), Ui.dp(ctx, 10));
+            row.setPadding(Ui.dp(ctx, 10), Ui.dp(ctx, 8), Ui.dp(ctx, 9), Ui.dp(ctx, 8));
             LinearLayout.LayoutParams rlp = Ui.lpMatchWrap();
-            rlp.bottomMargin = Ui.dp(ctx, 6);
+            rlp.bottomMargin = Ui.dp(ctx, 5);
             row.setLayoutParams(rlp);
 
             View dot = new View(ctx);
@@ -267,14 +309,14 @@ final class SessionsView {
 
             LinearLayout meta = Ui.column(ctx);
             String name = task != null ? task.optString("text", "") : session.optString("name", "");
-            TextView nameView = Ui.text(ctx, name.isEmpty() ? "新会话" : name, 13, Ui.TEXT);
+            TextView nameView = Ui.text(ctx, name.isEmpty() ? "新会话" : name, 11.5f, Ui.TEXT);
             nameView.setMaxLines(2);
             nameView.setEllipsize(TextUtils.TruncateAt.END);
             meta.addView(nameView);
             String st = task != null ? task.optString("status") : "";
             TextView subView = Ui.text(ctx,
                     (st.isEmpty() ? "" : statusLabel(st) + " · ") + Ui.shortDir(session.optString("cwd", "")),
-                    11.5f, st.isEmpty() ? Ui.MUTED : statusColor(st));
+                    10f, st.isEmpty() ? Ui.MUTED : statusColor(st));
             subView.setPadding(0, Ui.dp(ctx, 2), 0, 0);
             meta.addView(subView);
             row.addView(meta, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
@@ -320,6 +362,7 @@ final class SessionsView {
             resizeDebounce = null;
         }
         terminal.reset();
+        if (sessionInput != null) sessionInput.setText("");
         terminal.setRemoteScroll("pi".equals(session.optString("launch", "")));
         banner.setVisibility(View.GONE);
         updateDetailHeader();

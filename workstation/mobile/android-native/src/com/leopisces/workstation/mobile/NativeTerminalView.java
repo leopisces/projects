@@ -163,7 +163,7 @@ class NativeTerminalView extends View {
         setBackgroundColor(Color.rgb(30, 30, 30));
         setFocusable(true);
         setFocusableInTouchMode(true);
-        textSizePx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 13, context.getResources().getDisplayMetrics());
+        textSizePx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 8f, context.getResources().getDisplayMetrics());
         textPaint.setTextSize(textSizePx);
         textPaint.setTypeface(mono);
         textPaint.setColor(DEF_FG);
@@ -192,11 +192,14 @@ class NativeTerminalView extends View {
     }
 
     private void measureCells() {
-        cellW = textPaint.measureText("M");
-        if (!(cellW > 1f)) cellW = textSizePx * 0.62f;
+        // 注意：不能用 measureText("M") 当格宽——本机系统的 MONOSPACE 字体里大写 M 比小写/数字宽很多
+        // （实测 M=25px 而 abc/12345 只有 15.4px），拿 M 当格宽会导致词与词之间出现一大块空隙、对不齐。
+        // 用 10 个数字的平均 advance 作为等宽格宽，和实际绘制 advance 一致。
+        cellW = textPaint.measureText("0000000000") / 10f;
+        if (!(cellW > 1f)) cellW = textSizePx * 0.55f;
         Paint.FontMetrics fm = textPaint.getFontMetrics();
-        cellH = Math.max(6f, (fm.descent - fm.ascent) + Ui.dp(getContext(), 1));
-        baseline = -fm.ascent + Ui.dp(getContext(), 0.5f);
+        cellH = Math.max(5f, (fm.descent - fm.ascent));
+        baseline = -fm.ascent;
     }
 
     void reset() {
@@ -893,12 +896,19 @@ class NativeTerminalView extends View {
                         }
                         textPaint.setColor(fg);
                         textPaint.setTypeface(bold ? monoBold : mono);
+                        // 中文宽字符：按 0.86 倍字号居中画在 2 格内，并横向缩放到正好占满 2 格（和 xterm/VSCode 的
+                        // 全角效果一致：连续中文之间没有大空隙，也不会比英文大一块）。
                         String gs = String.valueOf(ch);
+                        float oldSize = textPaint.getTextSize();
+                        textPaint.setTextSize(oldSize * 0.86f);
                         float gw = textPaint.measureText(gs);
-                        float target = 2f * cellW;
-                        textPaint.setTextScaleX(gw > 1f && target > 1f ? Math.min(1.35f, Math.max(0.75f, target / gw)) : 1f);
-                        canvas.drawText(gs, i * cellW, y + baseline, textPaint);
+                        float box = 2f * cellW;
+                        float sx = gw > 1f && box > 1f ? Math.min(1.6f, Math.max(0.75f, box / gw)) : 1f;
+                        textPaint.setTextScaleX(sx);
+                        float drawX = i * cellW + Math.max(0f, (box - gw * sx) / 2f);
+                        canvas.drawText(gs, drawX, y + baseline, textPaint);
                         textPaint.setTextScaleX(1f);
+                        textPaint.setTextSize(oldSize);
                         if (under) {
                             rectPaint.setColor(fg);
                             canvas.drawRect(i * cellW, y + cellH - 2, (i + 2) * cellW, y + cellH - 1, rectPaint);
@@ -942,6 +952,7 @@ class NativeTerminalView extends View {
     private void drawRun(Canvas canvas, StringBuilder run, int startCol, int fg, boolean bold, boolean under, float y) {
         if (run.length() == 0) return;
         textPaint.setColor(fg);
+        textPaint.setTextScaleX(1f);
         textPaint.setTypeface(bold ? monoBold : mono);
         canvas.drawText(run.toString(), startCol * cellW, y + baseline, textPaint);
         if (under) {

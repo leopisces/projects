@@ -53,11 +53,11 @@ final class SettingsView {
 
         // 连接 / 账号
         LinearLayout card1 = card();
-        card1.addView(Ui.bold(ctx, "服务器与授权", 13.5f, Ui.TEXT));
-        serverInfo = Ui.text(ctx, "", 12, Ui.BODY);
+        card1.addView(Ui.bold(ctx, "服务器与授权", 11.5f, Ui.TEXT));
+        serverInfo = Ui.text(ctx, "", 10.5f, Ui.BODY);
         serverInfo.setPadding(0, Ui.dp(ctx, 6), 0, 0);
         card1.addView(serverInfo);
-        connInfo = Ui.text(ctx, "", 12, Ui.MUTED);
+        connInfo = Ui.text(ctx, "", 10.5f, Ui.MUTED);
         connInfo.setPadding(0, Ui.dp(ctx, 4), 0, 0);
         card1.addView(connInfo);
         LinearLayout row1 = Ui.row(ctx);
@@ -76,9 +76,9 @@ final class SettingsView {
 
         // 任务调度配置
         LinearLayout card2 = card();
-        card2.addView(Ui.bold(ctx, "需求调度配置", 13.5f, Ui.TEXT));
+        card2.addView(Ui.bold(ctx, "需求调度配置", 11.5f, Ui.TEXT));
 
-        TextView l1 = Ui.text(ctx, "并发上限（1~99 条）", 12, Ui.MUTED);
+        TextView l1 = Ui.text(ctx, "并发上限（1~99 条）", 10.5f, Ui.MUTED);
         LinearLayout.LayoutParams lp1 = Ui.lpMatchWrap();
         lp1.topMargin = Ui.dp(ctx, 10);
         card2.addView(l1, lp1);
@@ -109,7 +109,7 @@ final class SettingsView {
         autoLp.topMargin = Ui.dp(ctx, 12);
         card2.addView(rowAuto, autoLp);
 
-        TextView l2 = Ui.text(ctx, "扫描间隔（分钟，1~1440）", 12, Ui.MUTED);
+        TextView l2 = Ui.text(ctx, "扫描间隔（分钟，1~1440）", 10.5f, Ui.MUTED);
         LinearLayout.LayoutParams lp2 = Ui.lpMatchWrap();
         lp2.topMargin = Ui.dp(ctx, 10);
         card2.addView(l2, lp2);
@@ -127,15 +127,15 @@ final class SettingsView {
         riLp.topMargin = Ui.dp(ctx, 6);
         card2.addView(rowInterval, riLp);
 
-        taskCfgHint = Ui.text(ctx, "", 11.5f, Ui.DIM);
+        taskCfgHint = Ui.text(ctx, "", 11f, Ui.DIM);
         taskCfgHint.setPadding(0, Ui.dp(ctx, 8), 0, 0);
         card2.addView(taskCfgHint);
         col.addView(card2);
 
         // 远程访问
         LinearLayout card3 = card();
-        card3.addView(Ui.bold(ctx, "手机访问（电脑端服务）", 13.5f, Ui.TEXT));
-        remoteInfo = Ui.text(ctx, "", 12, Ui.BODY);
+        card3.addView(Ui.bold(ctx, "手机访问（电脑端服务）", 11.5f, Ui.TEXT));
+        remoteInfo = Ui.text(ctx, "", 10.5f, Ui.BODY);
         remoteInfo.setPadding(0, Ui.dp(ctx, 8), 0, 0);
         card3.addView(remoteInfo);
         Button refreshRemote = Ui.smallButton(ctx, "刷新状态", Ui.TEXT);
@@ -146,8 +146,8 @@ final class SettingsView {
         col.addView(card3);
 
         LinearLayout card4 = card();
-        card4.addView(Ui.bold(ctx, "关于", 13.5f, Ui.TEXT));
-        TextView about = Ui.text(ctx, "工作台 · 全原生 Android 界面（Canvas 终端 / 原生控件，不使用 WebView）\n版本 v2.0.0", 12, Ui.MUTED);
+        card4.addView(Ui.bold(ctx, "关于", 11.5f, Ui.TEXT));
+        TextView about = Ui.text(ctx, "工作台 · 全原生 Android 界面（Canvas 终端 / 原生控件，不使用 WebView）\n版本 v2.0.1", 10.5f, Ui.MUTED);
         about.setPadding(0, Ui.dp(ctx, 6), 0, 0);
         card4.addView(about);
         col.addView(card4);
