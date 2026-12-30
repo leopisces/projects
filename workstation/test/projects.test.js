@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { discoverProjects, createProjectManager, resolveNodeBinDir } from '../server/projects.js';
+import { discoverProjects, createProjectManager, resolveNodeBinDir, isPortListening } from '../server/projects.js';
 
 function mkTmp(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -733,4 +733,103 @@ test('projects.config.json：fortoosis-ee-pro 测试/正式配置端口都与项
   assert.equal(byKey.prod?.command, 'python run.py --env prod');
   assert.equal(byKey.prod?.port, 4568);
   assert.equal(byKey.prod?.port, byKey.dev?.port);
+});
+
+/* ---------- 只监听 IPv6 回环（::1）的项目：Vite 6 / Node ≥17 的 localhost 就绑在 [::1] ---------- */
+
+/** 拿一个只监听 ::1 的空闲端口（本机没有 IPv6 回环时返回 null） */
+async function freePortV6() {
+  const srv = net.createServer();
+  try {
+    await new Promise((res, rej) => {
+      srv.once('error', rej);
+      srv.listen(0, '::1', res);
+    });
+  } catch {
+    return null;
+  }
+  const port = srv.address().port;
+  await new Promise((res) => srv.close(res));
+  return port;
+}
+
+test('isPortListening：只监听 IPv6 回环（::1）的端口也算在用（blog 的 Vite dev :5179 就是这样）', async (t) => {
+  const srv = net.createServer();
+  try {
+    await new Promise((res, rej) => {
+      srv.once('error', rej);
+      srv.listen(0, '::1', res);
+    });
+  } catch {
+    t.skip('本机没有 IPv6 回环（::1），跳过');
+    return;
+  }
+  t.after(() => new Promise((res) => srv.close(res)));
+  const port = srv.address().port;
+  // 只监听 ::1：探 127.0.0.1 是连不上的（修复前就把它当成「端口没起来」）
+  assert.equal(await isPortListening(port, 350), true);
+  // 没监听的端口仍然是 false
+  const deadPort = await freePortV6();
+  assert.equal(await isPortListening(deadPort, 350), false);
+});
+
+test('createProjectManager：项目只监听 IPv6 回环（::1）时端口仍能就绪（不再一直标黄「启动中…」）', async (t) => {
+  const base = mkTmp('ws-v6-');
+  t.after(() => safeRm(base));
+  const dir = path.join(base, 'vite-app');
+  fs.mkdirSync(dir, { recursive: true });
+  const v6Port = await freePortV6();
+  if (!v6Port) {
+    t.skip('本机没有 IPv6 回环（::1），跳过');
+    return;
+  }
+  // 模仿 Vite 6 默认行为：只绑 host `::1`，配置端口写死（sniffPort 不参与，只能靠 probePort）
+  fs.writeFileSync(
+    path.join(dir, 'server.js'),
+    `const http = require('node:http');
+const srv = http.createServer((q, r) => r.end('ok'));
+srv.listen(${v6Port}, '::1', () => console.log('V6_READY'));
+setInterval(() => {}, 1000);`
+  );
+
+  const mgr = createProjectManager({
+    baseDir: base,
+    roots: [base],
+    config: { extra: [{ dir: 'vite-app', command: 'node server.js', port: v6Port, kind: 'frontend' }] },
+  });
+  t.after(() => mgr.stopAll());
+
+  await mgr.start('vite-app');
+  await waitFor(() => mgr.getLogs('vite-app').includes('V6_READY'), 8000, 'v6 server started');
+  await waitFor(() => mgr.list()[0].portReady, 8000, 'ipv6 port ready');
+  assert.equal(mgr.list()[0].state, 'running');
+  assert.equal(mgr.list()[0].port, v6Port);
+  await mgr.stop('vite-app');
+});
+
+test('createProjectManager：端口被 IPv6 回环（::1）上的服务占用时预检能拦住', async (t) => {
+  const base = mkTmp('ws-v6-busy-');
+  t.after(() => safeRm(base));
+  write(path.join(base, 'dummy', 'server.js'), 'setInterval(() => {}, 1000);');
+  const srv = net.createServer();
+  try {
+    await new Promise((res, rej) => {
+      srv.once('error', rej);
+      srv.listen(0, '::1', res);
+    });
+  } catch {
+    t.skip('本机没有 IPv6 回环（::1），跳过');
+    return;
+  }
+  t.after(() => new Promise((res) => srv.close(res)));
+  const busyPort = srv.address().port;
+
+  const mgr = createProjectManager({
+    baseDir: base,
+    roots: [base],
+    config: { extra: [{ dir: 'dummy', command: 'node server.js', port: busyPort }] },
+  });
+  t.after(() => mgr.stopAll());
+  await assert.rejects(() => mgr.start('dummy'), new RegExp(`环境检查失败：端口 ${busyPort} 已被占用`));
+  assert.equal(mgr.list()[0].state, 'stopped');
 });

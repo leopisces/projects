@@ -276,9 +276,17 @@ function commandExists(token, env) {
   }
 }
 
-function isPortInUse(port) {
+/**
+ * 回环地址探测：IPv4 127.0.0.1 与 IPv6 ::1 都要试。
+ * 只探 127.0.0.1 会漏掉只监听 IPv6 回环的服务：Node ≥17 的 `localhost` 在 Windows 上解析成 ::1，
+ * Vite 6（blog / ompcb 这类 `server: { port }` 没写 host 的项目）默认就只监听 [::1]:port
+ * —— 项目明明已经跑起来了，端口探测却一直连不上（黄点「启动中…」）。
+ */
+const LOOPBACK_HOSTS = ['127.0.0.1', '::1'];
+
+function connectOnce(host, port, timeoutMs = 350) {
   return new Promise((resolve) => {
-    const sock = net.connect({ host: '127.0.0.1', port });
+    const sock = net.connect({ host, port });
     let done = false;
     const finish = (v) => {
       if (done) return;
@@ -288,11 +296,21 @@ function isPortInUse(port) {
       } catch {}
       resolve(v);
     };
-    sock.setTimeout(350);
+    sock.setTimeout(timeoutMs);
     sock.once('connect', () => finish(true));
     sock.once('timeout', () => finish(false));
     sock.once('error', () => finish(false));
   });
+}
+
+/** 端口是否有服务在监听（回环 IPv4 / IPv6 任意一个能连上就算在用） */
+export async function isPortListening(port, timeoutMs = 350) {
+  const results = await Promise.all(LOOPBACK_HOSTS.map((host) => connectOnce(host, port, timeoutMs)));
+  return results.some(Boolean);
+}
+
+function isPortInUse(port) {
+  return isPortListening(port, 350);
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -935,29 +953,21 @@ export function createProjectManager(options = {}) {
 
   function probePort(r, port) {
     clearProbe(r);
+    let probing = false;
     const tryOnce = () => {
+      if (probing) return;
       if (!hasLiveChild(r)) return clearProbe(r);
-      const sock = net.connect({ host: '127.0.0.1', port });
-      let done = false;
-      const finish = (ok) => {
-        if (done) return;
-        done = true;
-        try {
-          sock.destroy();
-        } catch {}
-        if (ok) {
-          clearProbe(r);
-          if (r.port !== port) r.port = port;
-          if (!r.portReady) {
-            r.portReady = true;
-            emit({ type: 'state' });
-          }
+      probing = true;
+      isPortListening(port, 400).then((ok) => {
+        probing = false;
+        if (!ok) return;
+        clearProbe(r);
+        if (r.port !== port) r.port = port;
+        if (!r.portReady) {
+          r.portReady = true;
+          emit({ type: 'state' });
         }
-      };
-      sock.setTimeout(400);
-      sock.once('connect', () => finish(true));
-      sock.once('timeout', () => finish(false));
-      sock.once('error', () => finish(false));
+      });
     };
     tryOnce();
     r.probe = setInterval(tryOnce, 500);
@@ -979,7 +989,7 @@ export function createProjectManager(options = {}) {
     if (r.configuredPort) return;
     if (r.port != null && r.portReady) return;
     const patterns = [
-      /(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\*|\+):(\d{2,5})\b/,
+      /(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]|\*|\+):(\d{2,5})\b/,
       /Now listening on:.*:(\d{2,5})\b/,
     ];
     // 启动脚本常打印「后端 :8090(运维)」这类无主机名的端口

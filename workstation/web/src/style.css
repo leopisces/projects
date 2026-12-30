@@ -39,6 +39,10 @@
   --warn: #e3b341;
   --danger: #e2757e;
   --danger-soft: rgba(226, 117, 126, 0.14);
+  /* 待验收专用色（紫）：跟「进行中」的蓝、「已完成」的青分得开，一眼能看出在等你确认 */
+  --review: #a78bfa;
+  --review-hi: #c9b2ff;
+  --review-soft: rgba(167, 139, 250, 0.18);
 
   /* 形状与阴影 */
   --r-sm: 6px;
@@ -256,6 +260,12 @@ button:focus:not(:focus-visible) {
 .tab-count.danger {
   background: var(--danger);
   color: #fff;
+  font-weight: 700;
+}
+
+.tab-count.review {
+  background: var(--review);
+  color: #16121f;
   font-weight: 700;
 }
 
@@ -527,7 +537,7 @@ button:focus:not(:focus-visible) {
 }
 
 .task-mini-status.ts-review {
-  color: var(--run);
+  color: var(--review-hi);
 }
 
 .task-mini-status.ts-done {
@@ -2110,8 +2120,8 @@ button:focus:not(:focus-visible) {
 }
 
 .task-side-dot.review {
-  background: #7db4ff;
-  box-shadow: 0 0 0 3px rgba(74, 141, 248, 0.16);
+  background: var(--review);
+  box-shadow: 0 0 0 3px var(--review-soft);
 }
 
 .task-side-hint {
@@ -2931,9 +2941,9 @@ button:focus:not(:focus-visible) {
 }
 
 .task-card.st-review {
-  border-color: rgba(74, 141, 248, 0.42);
-  border-left: 2px solid var(--accent);
-  background: linear-gradient(180deg, rgba(74, 141, 248, 0.075), #1b1c20 62%);
+  border-color: rgba(167, 139, 250, 0.42);
+  border-left: 2px solid var(--review);
+  background: linear-gradient(180deg, rgba(167, 139, 250, 0.075), #1b1c20 62%);
 }
 
 .task-card.st-committing {
@@ -3005,12 +3015,12 @@ button:focus:not(:focus-visible) {
 }
 
 .st-review .task-status {
-  color: #8fbaff;
+  color: var(--review-hi);
 }
 
 .st-review .task-dot {
-  background: var(--accent-hi);
-  box-shadow: 0 0 0 3px rgba(74, 141, 248, 0.18);
+  background: var(--review);
+  box-shadow: 0 0 0 3px var(--review-soft);
 }
 
 .st-committing .task-status {
@@ -3140,7 +3150,7 @@ button:focus:not(:focus-visible) {
 }
 
 .blk-review .task-block-title {
-  color: #8fbaff;
+  color: var(--review-hi);
 }
 
 .blk-committing .task-block-title {
@@ -3505,7 +3515,7 @@ button:focus:not(:focus-visible) {
 }
 
 .task-toast.k-review .task-toast-bar {
-  background: var(--accent);
+  background: var(--review);
 }
 
 .task-toast.k-done .task-toast-bar {
@@ -3532,7 +3542,7 @@ button:focus:not(:focus-visible) {
 }
 
 .task-toast.k-review .task-toast-title {
-  color: #8fbaff;
+  color: var(--review-hi);
 }
 
 .task-toast.k-done .task-toast-title {
