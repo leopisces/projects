@@ -362,8 +362,8 @@
                   v-if="t.status === 'done'"
                   class="btn task-open is-run"
                   :disabled="!state.connected"
-                  title="已完成的会话保持不动；fork 一个新会话（带上这段对话的历史记录）接着聊，聊完再验收"
-                  @click="forkTask(t.id)"
+                  title="输入新的需求，fork 一个新会话（带上这段对话的历史记录）接着做；原会话保持已完成"
+                  @click="forkTarget = t"
                 >
                   <Icon name="plus" :size="11" />继续对话
                 </button>
@@ -413,6 +413,7 @@
       :file="evidencePreview.file"
       @close="closeEvidencePreview"
     />
+    <TaskForkDialog v-if="forkTarget" :task="forkTarget" @close="forkTarget = null" />
   </div>
 </template>
 
@@ -425,7 +426,6 @@ import {
   openTaskSession,
   dismissTask,
   confirmTask,
-  forkTask,
   runTasks,
   evidenceUrl,
   requestNotify,
@@ -439,8 +439,11 @@ import { formatDroppedPaths } from './drop.js';
 import { isAltVPaste, clipboardPayloadText, isImageFile } from './clipboard-paste.js';
 import { isMarkdownFile } from './markdown.js';
 import TaskEvidencePreview from './TaskEvidencePreview.vue';
+import TaskForkDialog from './TaskForkDialog.vue';
 
 const draft = ref('');
+/** 已完成任务点「继续对话」时的弹窗目标（输入新的需求 → fork 新会话） */
+const forkTarget = ref(null);
 const inputEl = ref(null);
 const filter = ref('all');
 const expanded = ref(new Set());

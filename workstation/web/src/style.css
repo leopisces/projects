@@ -1721,6 +1721,64 @@ button:focus:not(:focus-visible) {
   color: #55575f;
 }
 
+.field textarea {
+  padding: 8px 10px;
+  background: var(--bg-input);
+  border: 1px solid #32343b;
+  border-radius: 7px;
+  color: #e9eaee;
+  font-size: 13px;
+  font-family: var(--font-ui);
+  line-height: 1.55;
+  resize: vertical;
+  min-height: 92px;
+  outline: none;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.field textarea::placeholder {
+  color: #55575f;
+}
+
+.field textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(74, 141, 248, 0.2);
+}
+
+/* 继续对话弹窗（TaskForkDialog）：原需求参考 + 说明 + 错误 */
+.fork-note {
+  color: #9a9ca6;
+  font-size: 12px;
+  line-height: 1.55;
+  margin-bottom: 8px;
+}
+
+.fork-note strong {
+  color: var(--text-strong);
+  font-weight: 600;
+}
+
+.fork-old-text {
+  margin: -2px 0 12px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: rgba(0, 0, 0, 0.18);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  color: #9a9ca6;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 84px;
+  overflow-y: auto;
+}
+
+.fork-error {
+  color: #f19c9c;
+  font-size: 12px;
+  margin-bottom: 8px;
+}
+
 .field input:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px rgba(74, 141, 248, 0.2);

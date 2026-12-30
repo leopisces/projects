@@ -200,8 +200,8 @@
           <button
             v-if="activeTask && activeTask.status === 'done'"
             class="btn"
-            title="已完成的会话保持不动；fork 一个新会话（带上这段对话的历史记录）接着聊"
-            @click="forkActiveTask"
+            title="输入新的需求，fork 一个新会话（带上这段对话的历史记录）接着做；原会话保持已完成"
+            @click="forkTarget = activeTask"
           >
             <Icon name="plus" :size="13" />继续对话
           </button>
@@ -392,6 +392,7 @@
 
     <WorkspaceDialog v-if="showWorkspace" @close="showWorkspace = false" />
     <RenameDialog v-if="renameTarget" :session="renameTarget" @close="renameTarget = null" />
+    <TaskForkDialog v-if="forkTarget" :task="forkTarget" @close="forkTarget = null" />
   </div>
 </template>
 
@@ -403,6 +404,7 @@ import ProjectFiles from './ProjectFiles.vue';
 import Icon from './Icon.vue';
 import WorkspaceDialog from './WorkspaceDialog.vue';
 import RenameDialog from './RenameDialog.vue';
+import TaskForkDialog from './TaskForkDialog.vue';
 import DiffPane from './DiffPane.vue';
 import FilePreviewPane from './FilePreviewPane.vue';
 import TaskPane from './TaskPane.vue';
@@ -424,7 +426,6 @@ import {
   refreshProjectChanges,
   dismissToast,
   openTaskSession,
-  forkTask,
   setProjectProfile,
   focusTaskQueue,
   loadMoreSessions,
@@ -434,6 +435,7 @@ import { parseDayCollapse, migrateLegacyCollapsed, isDayCollapsed, toggleDayColl
 
 const showWorkspace = ref(false);
 const renameTarget = ref(null);
+const forkTarget = ref(null);
 /** 标题栏里显示当前视图名（需求调度 / 会话 / 项目） */
 const VIEW_LABEL = { tasks: '需求调度', sessions: '会话', projects: '项目' };
 const viewLabel = computed(() => VIEW_LABEL[state.view] || '');
@@ -541,11 +543,6 @@ function onTaskToastClick(t) {
 function switchView(view) {
   setView(view);
   if (view === 'projects') refreshProjects();
-}
-
-/** 已完成的自动需求会话「继续对话」：fork 一个新会话（带原会话历史）接着聊，原会话保持已完成 */
-function forkActiveTask() {
-  if (activeTask.value) forkTask(activeTask.value.id);
 }
 
 function toggleProject(p) {

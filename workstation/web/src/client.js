@@ -799,10 +799,17 @@ export function confirmTask(id) {
 }
 
 /**
- * 已完成的任务「继续对话」：fork 一个新会话（带上原会话历史）+ 一条新任务，
+ * 已完成的任务「继续对话」：带上原会话历史 fork 一个新会话 + 一条新任务（正文 / 话题用新需求），
  * 原会话 / 原任务保持「已完成」不动；fork 成功后切到新会话终端。
+ * @param {string} id 已完成的任务 id
+ * @param {string} text 新需求（必填）
  */
-export function forkTask(id) {
+export function forkTask(id, text) {
+  const reqText = String(text ?? '').trim();
+  if (!reqText) {
+    showMessage('请输入新的需求');
+    return Promise.resolve(null);
+  }
   return new Promise((resolve) => {
     const reqId = ++reqSeq;
     pendingTaskFork.set(reqId, (msg) => {
@@ -815,7 +822,7 @@ export function forkTask(id) {
       }
       resolve(msg || null);
     });
-    if (!send({ type: 'task_fork', id, reqId })) {
+    if (!send({ type: 'task_fork', id, text: reqText, reqId })) {
       pendingTaskFork.delete(reqId);
       showMessage('fork 失败：服务未连接');
       resolve(null);

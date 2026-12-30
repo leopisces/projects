@@ -1269,13 +1269,15 @@ export async function startServer(options = {}) {
   }
 
   /**
-   * 已完成的任务「继续对话」：fork 一个新会话（把原 pi 会话历史复制成新会话 id），并新建一条同需求的任务
-   * （running）绑到新会话；原会话 / 原任务保持「已完成」不动 —— 一个会话验收完就算一个。
-   * opts.firstText：用户在旧会话里刚发的那句话（写文件用 @file 作为新 pi 会话的首条消息发出去）。
+   * 已完成的任务「继续对话」：带上原会话历史 fork 一个新会话（pi --fork 复制原 pi 会话）来接一条**新需求**；
+   * 原会话 / 原任务保持「已完成」不动 —— 一个会话验收完就算一个。
+   * opts.text：用户输入的新需求（必填）：既是新任务的正文 / 新会话的话题名，也写文件用 @file 作为新 pi 会话的首条消息。
    */
   function forkTaskSession(task, opts = {}) {
     const now = new Date().toISOString();
     if (!task) return { ok: false, error: '任务不存在' };
+    const newText = String(opts.text || '').trim().slice(0, 8000);
+    if (!newText) return { ok: false, error: '请输入新的需求' };
     const oldSession = task.sessionId ? store.get(task.sessionId) : null;
     const cwd = (oldSession && oldSession.cwd) || task.cwd;
     try {
@@ -1289,7 +1291,7 @@ export async function startServer(options = {}) {
 
     const piSessionId = crypto.randomUUID();
     const session = store.create({
-      name: (oldSession && oldSession.name) || `需求：${taskSnippet(task.text)}`,
+      name: `需求：${taskSnippet(newText)}`,
       cwd,
       launch: 'pi',
     });
@@ -1297,25 +1299,23 @@ export async function startServer(options = {}) {
     const forkedSession = store.get(session.id);
     sizes.set(session.id, { cols: 120, rows: 30 });
 
+    // 新任务的正文 / 新会话的话题都用新需求（不再沿用原任务正文）
     const forkedTask = taskStore.create({
-      text: task.text,
+      text: newText,
       cwd: task.cwd,
       project: task.project,
       autoCommit: task.autoCommit,
     });
     const extraArgs = ['-a', '-e', taskExtensionPath];
-    const firstText = String(opts.firstText || '').trim();
-    if (firstText) {
-      try {
-        const msgFile = path.join(taskPromptDir, `${forkedTask.id}.reopen.md`);
-        fs.mkdirSync(path.dirname(msgFile), { recursive: true });
-        fs.writeFileSync(msgFile, `${firstText}\n`, 'utf8');
-        extraArgs.push(`@${msgFile}`);
-      } catch (err) {
-        store.remove(session.id);
-        taskStore.remove(forkedTask.id);
-        return { ok: false, error: `写续聊首条消息失败：${(err && err.message) || err}` };
-      }
+    try {
+      const msgFile = path.join(taskPromptDir, `${forkedTask.id}.reopen.md`);
+      fs.mkdirSync(path.dirname(msgFile), { recursive: true });
+      fs.writeFileSync(msgFile, `${newText}\n`, 'utf8');
+      extraArgs.push(`@${msgFile}`);
+    } catch (err) {
+      store.remove(session.id);
+      taskStore.remove(forkedTask.id);
+      return { ok: false, error: `写新需求消息文件失败：${(err && err.message) || err}` };
     }
     try {
       spawnSessionPty(forkedSession, 120, 30, {
@@ -1505,7 +1505,7 @@ export async function startServer(options = {}) {
       if (task.status !== 'done' || !text.trim()) {
         return { status: 200, body: { ok: true, forked: false } };
       }
-      const r = forkTaskSession(task, { firstText: text });
+      const r = forkTaskSession(task, { text });
       if (!r.ok) {
         // 找不到原 pi 会话历史、没法 fork → 退回旧做法：这句话就在旧会话里继续，任务改回「进行中」
         const revived = taskStore.update(task.id, {
@@ -1997,7 +1997,13 @@ export async function startServer(options = {}) {
           });
           return;
         }
-        const r = forkTaskSession(task, {});
+        // 继续对话要输入新的需求：新任务的正文 / 新会话的话题用新需求，只带原会话的历史记录
+        const text = typeof msg.text === 'string' ? msg.text.trim().slice(0, 8000) : '';
+        if (!text) {
+          send(ws, { type: 'task_forked', reqId: msg.reqId, ok: false, error: '请输入新的需求' });
+          return;
+        }
+        const r = forkTaskSession(task, { text });
         if (!r.ok) {
           send(ws, { type: 'task_forked', reqId: msg.reqId, ok: false, error: r.error });
           return;

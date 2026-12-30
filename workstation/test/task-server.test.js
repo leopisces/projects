@@ -714,15 +714,18 @@ test('已完成会话「继续对话」：fork 新会话（带原 pi 会话历�
   assert.equal(oldTask.summary, '只读盘点完成：无改动、无需提交推送');
   assert.deepEqual(oldTask.evidence, ['tests.md']);
   assert.ok(srv.store.get(oldSessionId));
-  // 新任务：running、同需求正文 / 同目录、绑新会话；新会话：同 cwd、新的 piSessionId
+  // 新任务：running、正文 / 会话话题都是**新需求**（不再沿用原任务正文）、同目录、绑新会话；
+  // 新会话：同 cwd、新的 piSessionId、名字 = 「需求：<新需求摘要>」
   const t2 = srv.tasks.get(newTaskId);
   assert.equal(t2.status, 'running');
-  assert.equal(t2.text, task.text);
+  assert.equal(t2.text, '再帮我看另一个问题');
+  assert.notEqual(t2.text, task.text);
   assert.equal(t2.sessionId, newSessionId);
   assert.equal(t2.startedAt != null, true);
   assert.equal(srv.taskQueue.isActive(newTaskId), true, 'fork 出来的 running 任务占一个并行槽位');
   const s2 = srv.store.get(newSessionId);
   assert.equal(s2.cwd, cwd);
+  assert.equal(s2.name, '需求：再帮我看另一个问题');
   assert.ok(s2.piSessionId && s2.piSessionId !== oldPiId);
   // 广播：created（新会话）+ task（新任务）+ task_forked（带旧会话 id，客户端据此切到新会话）
   const created = await client.waitFor(
@@ -763,9 +766,19 @@ test('已完成会话「继续对话」：fork 新会话（带原 pi 会话历�
   const reopenFile = path.join(dataDir, 'auto-tasks', `${newTaskId}.reopen.md`);
   assert.match(fs.readFileSync(reopenFile, 'utf8'), /再帮我看另一个问题/);
 
-  // 2) WS task_fork（点「继续对话」按钮）→ 也能 fork（无首条消息，不带 @file）
+  // 2) WS task_fork（点「继续对话」弹窗里输入新需求）→ 不带新需求报错；带新需求 → fork 新会话 + 新任务
+  client.send({ type: 'task_fork', id: task.id, reqId: 76 });
+  const forkNoText = await client.waitFor(
+    (m) => m.type === 'task_forked' && m.reqId === 76,
+    5000,
+    'task_fork without text'
+  );
+  assert.equal(forkNoText.ok, false);
+  assert.match(forkNoText.error, /新的需求/);
+
+  const newReq2 = '整理下刚看的那个接口文档';
   const beforeFork = client.inbox.length;
-  client.send({ type: 'task_fork', id: task.id, reqId: 77 });
+  client.send({ type: 'task_fork', id: task.id, text: newReq2, reqId: 77 });
   const forkResp = await client.waitFor(
     (m) => m.type === 'task_forked' && m.reqId === 77,
     5000,
@@ -774,15 +787,35 @@ test('已完成会话「继续对话」：fork 新会话（带原 pi 会话历�
   assert.equal(forkResp.ok, true);
   assert.equal(forkResp.open, true);
   assert.ok(forkResp.task && forkResp.task.status === 'running');
-  assert.ok(forkResp.session && forkResp.session.id);
+  assert.equal(forkResp.task.text, newReq2, '新任务正文用新需求');
+  assert.ok(forkResp.session && forkResp.session.id && forkResp.session.id !== newSessionId);
+  assert.equal(forkResp.session.name, `需求：${newReq2}`, '新会话话题用新需求');
   assert.equal(forkResp.fromTaskId, task.id);
   assert.ok(client.inbox.length > beforeFork);
-  assert.equal(fs.existsSync(path.join(dataDir, 'auto-tasks', `${forkResp.task.id}.reopen.md`)), false);
+  // 新需求写进 <新任务 id>.reopen.md 作为新 pi 会话首条消息（@file）
+  const forkFile2 = path.join(dataDir, 'auto-tasks', `${forkResp.task.id}.reopen.md`);
+  assert.match(fs.readFileSync(forkFile2, 'utf8'), /整理下刚看的那个接口文档/);
+  // 原任务仍保持原样（正文、状态、摘要、证据都没被改）
+  assert.equal(srv.tasks.get(task.id).status, 'done');
+  assert.equal(srv.tasks.get(task.id).text, '只读盘点一下');
+  assert.deepEqual(srv.tasks.get(task.id).evidence, ['tests.md']);
+  // 新 fork 出来的会话也照 --fork 起 pi（新需求用 @file 发给新 pi 会话）
+  client.send({ type: 'attach', id: forkResp.session.id, cols: 100, rows: 30 });
+  const fork2OutOf = () =>
+    client.inbox
+      .filter((m) => m.type === 'output' && m.id === forkResp.session.id)
+      .map((m) => String(m.data || ''))
+      .join('')
+      .replace(/\u001b\[[0-9;?]*[a-zA-Z]/g, '')
+      .replace(/[\r\n]+/g, '');
+  await waitUntil(() => fork2OutOf().includes(forkResp.session.piSessionId), 10000, 'fork2 pty args');
+  assert.ok(fork2OutOf().includes('--fork'), 'task_fork 出来的会话也走 --fork');
+  assert.ok(fork2OutOf().includes(`${forkResp.task.id}.reopen.md`), 'task_fork 的新需求用 @file 发给新 pi 会话');
 
   // 3) 非 done 任务：reopen 不 fork（照旧 return continue）；task_fork 报错
   const reopenBusy = await postJson(eventUrl, { taskId: newTaskId, event: 'reopen', text: '还没验收就又问' });
   assert.equal(reopenBusy.body.forked, false);
-  client.send({ type: 'task_fork', id: newTaskId, reqId: 78 });
+  client.send({ type: 'task_fork', id: newTaskId, text: '给进行中的任务继续对话', reqId: 78 });
   const forkErr = await client.waitFor(
     (m) => m.type === 'task_forked' && m.reqId === 78,
     5000,
