@@ -54,6 +54,7 @@
                 class="session-item"
                 :class="{ active: s.id === state.activeId }"
                 @click="selectSession(s.id)"
+                @contextmenu.prevent.stop="openSessionMenu($event, s)"
               >
                 <span class="dot" :class="{ on: s.alive }" :title="s.alive ? '终端运行中' : '未启动'"></span>
                 <div class="session-meta">
@@ -390,6 +391,54 @@
       <div v-if="state.message" class="toast">{{ state.message }}</div>
     </main>
 
+    <!-- 侧栏会话右键菜单（贴着鼠标弹）：Fork 新会话（复制 pi 对话历史）/ 关闭会话（小点变灰）/ 删除会话 -->
+    <div
+      v-if="sessionMenu && sessionMenuSession"
+      class="ctx-menu"
+      role="menu"
+      :style="{ left: sessionMenu.x + 'px', top: sessionMenu.y + 'px' }"
+      @contextmenu.prevent
+    >
+      <div class="ctx-head" :title="sessionMenuTitle">{{ sessionMenuTitle }}</div>
+      <button
+        type="button"
+        class="ctx-item"
+        role="menuitem"
+        :disabled="sessionMenuSession.launch !== 'pi'"
+        :title="
+          sessionMenuSession.launch === 'pi'
+            ? '复制这个会话的 pi 对话历史，fork 出一个新会话接着聊（原会话不动）'
+            : '这个会话不是 pi 会话，没有可复制的对话历史'
+        "
+        @click="onSessionMenuFork"
+      >
+        <Icon name="branch" :size="12" /><span>Fork 会话</span>
+      </button>
+      <button
+        type="button"
+        class="ctx-item"
+        role="menuitem"
+        :disabled="!sessionMenuSession.alive"
+        :title="
+          sessionMenuSession.alive
+            ? '结束这个会话的终端进程（会话保留，小点变灰；再点会话可重新打开）'
+            : '会话没有在运行'
+        "
+        @click="onSessionMenuClose"
+      >
+        <Icon name="power" :size="12" /><span>关闭会话</span>
+      </button>
+      <button
+        type="button"
+        class="ctx-item danger"
+        role="menuitem"
+        title="删除会话并结束其中的终端"
+        @click="onSessionMenuDelete"
+      >
+        <Icon name="trash" :size="12" /><span>删除会话</span>
+      </button>
+    </div>
+
     <WorkspaceDialog v-if="showWorkspace" @close="showWorkspace = false" />
     <RenameDialog v-if="renameTarget" :session="renameTarget" @close="renameTarget = null" />
     <TaskForkDialog v-if="forkTarget" :task="forkTarget" @close="forkTarget = null" />
@@ -413,6 +462,8 @@ import {
   initClient,
   selectSession,
   deleteSession,
+  forkSession,
+  closeSession,
   quickCreateSession,
   showMessage,
   sendInput,
@@ -431,6 +482,7 @@ import {
   loadMoreSessions,
 } from './client.js';
 import { formatDroppedPaths } from './drop.js';
+import { clampMenuPosition } from './context-menu.js';
 import { parseDayCollapse, migrateLegacyCollapsed, isDayCollapsed, toggleDayCollapsed } from './session-collapse.js';
 
 const showWorkspace = ref(false);
@@ -757,6 +809,78 @@ function removeSession(session) {
   if (session) deleteSession(session.id);
 }
 
+/* ---------- 侧栏会话右键菜单：Fork 新会话 / 关闭会话 / 删除会话 ---------- */
+/** { id, x, y } | null：右键弹菜单时记下目标会话 id 和鼠标位置 */
+const sessionMenu = ref(null);
+/** 菜单尺寸（与 style.css 的 .ctx-menu 对齐）：只用来算贴边时往哪边翻 */
+const CTX_MENU_SIZE = { width: 200, height: 142 };
+/** 菜单目标会话：按 id 从 state.sessions 现取（alive 会随广播更新，菜单里的禁用态不会拿到旧对象） */
+const sessionMenuSession = computed(() => {
+  const m = sessionMenu.value;
+  return m ? state.sessions.find((s) => s.id === m.id) || null : null;
+});
+/** 菜单头显示的会话名：任务会话跟侧栏一样用需求正文（否则用会话名） */
+const sessionMenuTitle = computed(() => {
+  const s = sessionMenuSession.value;
+  if (!s) return '';
+  const t = taskBySession.value.get(s.id);
+  return (t && t.text) || s.name || '';
+});
+
+function openSessionMenu(ev, session) {
+  if (!session) return;
+  const pos = clampMenuPosition({
+    x: ev.clientX,
+    y: ev.clientY,
+    ...CTX_MENU_SIZE,
+    vw: window.innerWidth,
+    vh: window.innerHeight,
+  });
+  sessionMenu.value = { id: session.id, x: pos.x, y: pos.y };
+}
+
+function closeSessionMenu() {
+  if (sessionMenu.value) sessionMenu.value = null;
+}
+
+/** 菜单动作前先把目标会话记下来（closeSessionMenu 之后 sessionMenuSession 就没了） */
+function takeSessionMenuTarget() {
+  const s = sessionMenuSession.value;
+  closeSessionMenu();
+  return s;
+}
+
+function onSessionMenuFork() {
+  const s = takeSessionMenuTarget();
+  if (s) forkSession(s.id);
+}
+
+function onSessionMenuClose() {
+  const s = takeSessionMenuTarget();
+  if (s) closeSession(s.id);
+}
+
+function onSessionMenuDelete() {
+  const s = takeSessionMenuTarget();
+  if (s) removeSession(s);
+}
+
+/** 点菜单外面 / 按 Esc / 窗口失焦 / 滚动都收起菜单（菜单里的 mousedown 不关，否则点不到按钮） */
+function onMenuGlobalMouseDown(ev) {
+  if (!sessionMenu.value) return;
+  if (ev.target instanceof Element && ev.target.closest('.ctx-menu')) return;
+  closeSessionMenu();
+}
+
+function onMenuGlobalKeyDown(ev) {
+  if (ev.key === 'Escape') closeSessionMenu();
+}
+
+watch(
+  () => state.view,
+  () => closeSessionMenu()
+);
+
 async function onQuickCreate() {
   const session = await quickCreateSession();
   if (!session) showMessage('创建失败：服务未连接，稍后再试');
@@ -823,10 +947,20 @@ onMounted(() => {
   initClient();
   window.addEventListener('dragover', preventFileNavigation);
   window.addEventListener('drop', preventFileNavigation);
+  window.addEventListener('mousedown', onMenuGlobalMouseDown, true);
+  window.addEventListener('keydown', onMenuGlobalKeyDown);
+  window.addEventListener('blur', closeSessionMenu);
+  window.addEventListener('resize', closeSessionMenu);
+  window.addEventListener('scroll', closeSessionMenu, true);
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener('dragover', preventFileNavigation);
   window.removeEventListener('drop', preventFileNavigation);
+  window.removeEventListener('mousedown', onMenuGlobalMouseDown, true);
+  window.removeEventListener('keydown', onMenuGlobalKeyDown);
+  window.removeEventListener('blur', closeSessionMenu);
+  window.removeEventListener('resize', closeSessionMenu);
+  window.removeEventListener('scroll', closeSessionMenu, true);
 });
 </script>

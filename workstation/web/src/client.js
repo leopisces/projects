@@ -53,6 +53,7 @@ const pendingTasks = new Map();
 const pendingWorkspace = new Map();
 const pendingSessions = new Map();
 const pendingTaskFork = new Map();
+const pendingSessionFork = new Map();
 let messageTimer = null;
 
 export function showMessage(text) {
@@ -125,6 +126,8 @@ function connect() {
     pendingWorkspace.clear();
     for (const [, resolve] of pendingSessions) resolve(null);
     pendingSessions.clear();
+    for (const [, resolve] of pendingSessionFork) resolve(null);
+    pendingSessionFork.clear();
     state.sessionFetching = false;
     state.taskFetching = false;
     reconnectAttempts += 1;
@@ -228,6 +231,19 @@ function handleMessage(msg) {
       removeLocal(msg.id);
       break;
     }
+    case 'session_forked': {
+      // 侧栏会话右键菜单「Fork 会话」的回包（新会话本身由 created 广播 upsert 进来）
+      if (msg.session) {
+        state.sessionsDeleted.delete(msg.session.id);
+        upsert(msg.session);
+      }
+      if (msg.reqId && pendingSessionFork.has(msg.reqId)) {
+        const cb = pendingSessionFork.get(msg.reqId);
+        pendingSessionFork.delete(msg.reqId);
+        cb(msg);
+      }
+      break;
+    }
     case 'output': {
       const pane = panes.get(msg.id);
       if (pane) {
@@ -249,8 +265,12 @@ function handleMessage(msg) {
     case 'exit': {
       const pane = panes.get(msg.id);
       if (pane) {
+        // 终端进程没了 → 这个 pane 不再算已 attach：再点这个会话会重新 attach（服务端重新拉起终端）
+        pane.attached = false;
         pane.term.write(
-          `\r\n\x1b[33m[workstation] 进程已退出（code ${msg.exitCode ?? '?'}）\x1b[0m\r\n`
+          msg.closed
+            ? `\r\n\x1b[33m[workstation] 会话已关闭（再点一次这个会话可重新打开）\x1b[0m\r\n`
+            : `\r\n\x1b[33m[workstation] 进程已退出（code ${msg.exitCode ?? '?'}）\x1b[0m\r\n`
         );
       }
       break;
@@ -565,6 +585,10 @@ export function openSession(id) {
 
 export function selectSession(id) {
   openSession(id);
+  // 已关闭的会话（小点灰）：再点一次这一行 = 重新打开，强制 attach（服务端没 pty 就会重新拉起终端）
+  const pane = panes.get(id);
+  const s = state.sessions.find((x) => x.id === id);
+  if (pane && s && !s.alive) attach(id, true);
 }
 
 export function registerPane(id, pane) {
@@ -659,6 +683,47 @@ export function deleteSession(id) {
   if (!s) return;
   if (!window.confirm(`删除会话「${s.name}」并结束其中的终端？`)) return;
   send({ type: 'delete', id });
+}
+
+/**
+ * 关闭会话（侧栏右键菜单）：结束它的终端进程，会话本身留在列表里（小点变灰）；
+ * 再点这个会话会重新 attach，服务端按会话定义重新拉起终端。
+ * @param {string} id 会话 id
+ */
+export function closeSession(id) {
+  const s = state.sessions.find((x) => x.id === id);
+  if (!s) return;
+  if (!s.alive) {
+    showMessage('这个会话已经关闭了');
+    return;
+  }
+  if (send({ type: 'session_close', id })) showMessage(`已关闭会话「${s.name}」，再点会话可重新打开`);
+}
+
+/**
+ * 会话 fork（侧栏会话右键菜单）：带上原会话的 pi 对话历史 fork 一个新会话，原会话不动；
+ * 成功后切到新会话终端，可以直接接着聊。
+ * @param {string} id 原会话 id
+ */
+export function forkSession(id) {
+  return new Promise((resolve) => {
+    const reqId = ++reqSeq;
+    pendingSessionFork.set(reqId, (msg) => {
+      if (msg && msg.ok && msg.session) {
+        setView('sessions');
+        openSession(msg.session.id);
+        showMessage('已 fork 新会话（带原会话历史），原会话保持不动');
+      } else if (msg && msg.error) {
+        showMessage(msg.error);
+      }
+      resolve(msg || null);
+    });
+    if (!send({ type: 'session_fork', id, reqId })) {
+      pendingSessionFork.delete(reqId);
+      showMessage('fork 失败：服务未连接');
+      resolve(null);
+    }
+  });
 }
 
 export async function loadPiDirs() {

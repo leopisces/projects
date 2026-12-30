@@ -1355,6 +1355,66 @@ export async function startServer(options = {}) {
     };
   }
 
+  /**
+   * 关闭会话（侧栏会话右键菜单「关闭会话」）：结束它的终端进程，会话本身留在列表里
+   * （alive:false → 侧栏小点变灰）。之后再点这个会话 / attach 时，attach 分支会按会话定义重新拉起终端
+   * （pi 会话照 piSessionId 续上原对话；任务会话照旧带自动任务扩展）。
+   * 与 delete 的区别：不删会话定义、不动 subs / sizes。返回是否真的关了一个在跑的终端。
+   */
+  function closeSessionPty(id, reason = '会话已关闭，自动执行已停止') {
+    const p = ptys.get(id);
+    if (!p) return false;
+    p.suppressExit = true;
+    ptys.delete(id);
+    p.kill();
+    stopTitleWatcher(id);
+    handleTaskSessionGone(id, reason);
+    broadcastSession(id, { type: 'exit', id, closed: true });
+    broadcastSessionInfo(store.get(id));
+    return true;
+  }
+
+  /**
+   * 会话 fork（侧栏会话右键菜单「Fork 会话」）：把原会话的 pi 对话历史复制成一份**新会话**
+   * （`pi --fork <原 jsonl> --session-id <新 uuid>`，pi 会把原 jsonl 全量复制成新会话文件），
+   * 原会话一个字节都不动；新会话沿用原会话的 cwd / 名称（加「（fork）」后缀），起来后直接接着聊。
+   * 不建任务（不是「继续对话」派发需求），就是给会话分个叉。
+   */
+  function forkSession(origin) {
+    if (!origin) return { ok: false, error: '会话不存在' };
+    if (origin.launch !== 'pi') return { ok: false, error: '这个会话不是 pi 会话，没有可复制的对话历史' };
+    try {
+      if (!origin.cwd || !path.isAbsolute(origin.cwd) || !fs.statSync(origin.cwd).isDirectory()) {
+        throw new Error('not dir');
+      }
+    } catch {
+      return { ok: false, error: `工作目录不存在：${origin.cwd}` };
+    }
+    // 原 pi 会话历史（优先 session.piSessionId，其次 cwd + 创建时间兜底）；找不到就 fork 不了
+    const sourceFile = resolveTaskPiSessionFile({ session: origin, homeDir });
+    if (!sourceFile) return { ok: false, error: '找不到这个会话的 pi 历史记录，没法 fork 新会话' };
+    const piSessionId = crypto.randomUUID();
+    const suffix = '（fork）';
+    const baseName = String(origin.name || '会话').trim() || '会话';
+    const session = store.create({
+      name: `${baseName.slice(0, 80 - suffix.length)}${suffix}`,
+      cwd: origin.cwd,
+      launch: 'pi',
+    });
+    store.update(session.id, { piSessionId });
+    const forked = store.get(session.id);
+    sizes.set(session.id, { cols: 120, rows: 30 });
+    try {
+      spawnSessionPty(forked, 120, 30, { fork: sourceFile });
+    } catch (err) {
+      ptys.delete(session.id);
+      stopTitleWatcher(session.id);
+      store.remove(session.id);
+      return { ok: false, error: `启动 pi 失败：${(err && err.message) || err}` };
+    }
+    return { ok: true, session: forked };
+  }
+
   function pumpTasks() {
     if (closing || !boundPort) return;
     const picked = taskQueue.pick(taskStore.list());
@@ -1933,6 +1993,41 @@ export async function startServer(options = {}) {
         store.remove(msg.id);
         handleTaskSessionGone(msg.id, '会话已被删除，自动执行已停止');
         broadcastAll({ type: 'deleted', id: msg.id });
+        return;
+      }
+
+      case 'session_close': {
+        // 侧栏会话右键菜单「关闭会话」：结束终端进程，会话留在列表里（小点变灰）；没在跑就只补发一下 alive 状态
+        const session = store.get(typeof msg.id === 'string' ? msg.id : '');
+        if (!session) {
+          send(ws, { type: 'error', message: '会话不存在' });
+          return;
+        }
+        if (!closeSessionPty(session.id)) broadcastSessionInfo(session);
+        return;
+      }
+
+      case 'session_fork': {
+        // 侧栏会话右键菜单「Fork 会话」：带原会话的 pi 历史 fork 一个新会话，原会话不动
+        const origin = store.get(typeof msg.id === 'string' ? msg.id : '');
+        if (!origin) {
+          send(ws, { type: 'session_forked', reqId: msg.reqId, ok: false, error: '会话不存在' });
+          return;
+        }
+        const r = forkSession(origin);
+        if (!r.ok) {
+          send(ws, { type: 'session_forked', reqId: msg.reqId, ok: false, error: r.error });
+          return;
+        }
+        const info = sessionInfo(r.session);
+        broadcastAll({ type: 'created', session: info });
+        send(ws, {
+          type: 'session_forked',
+          reqId: msg.reqId,
+          ok: true,
+          session: info,
+          fromSessionId: origin.id,
+        });
         return;
       }
 
