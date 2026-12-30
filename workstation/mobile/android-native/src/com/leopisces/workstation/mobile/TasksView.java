@@ -1,0 +1,993 @@
+package com.leopisces.workstation.mobile;
+
+import android.app.AlertDialog;
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Typeface;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.util.LruCache;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ArrayAdapter;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Spinner;
+import android.widget.TextView;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Date;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/** 需求调度页：全原生控件（输入区 / 筛选 / 卡片列表 / 证据图片 / 确认验收 / 继续对话 / 暂存队列）。 */
+final class TasksView {
+    interface Host {
+        AppState state();
+        void send(JSONObject msg);
+        void toast(String msg);
+        void openSession(String sessionId);
+        void pickAttachment();
+        String evidenceUrl(String taskId, String file);
+        void setTaskAutoRun(boolean enabled);
+    }
+
+    private final Context ctx;
+    private final Host host;
+    final LinearLayout root;
+    private final EditText composer;
+    private final Spinner targetSpinner;
+    private final LinearLayout queueBar;
+    private final TextView queueInfo;
+    private final Button autoBtn;
+    private final HorizontalScrollView filterScroll;
+    private final LinearLayout filterRow;
+    private final ScrollView listScroll;
+    private final LinearLayout listBox;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final ExecutorService io = Executors.newFixedThreadPool(3);
+    private static final LruCache<String, Bitmap> IMG_CACHE = new LruCache<String, Bitmap>(24 * 1024 * 1024) {
+        @Override
+        protected int sizeOf(String key, Bitmap value) {
+            return value.getByteCount();
+        }
+    };
+
+    private final List<String> targetCwds = new ArrayList<>();
+    private final List<String> targetLabels = new ArrayList<>();
+    private ArrayAdapter<String> targetAdapter;
+    private String selectedCwd = "";
+    private String filter = "all";
+    private boolean rendering = false;
+    private boolean pendingScrollRestore = false;
+    private int savedScrollY = 0;
+    private final Set<String> expandedIds = new HashSet<>();
+    private final Set<String> expandedBlockIds = new HashSet<>();
+    private long lastRenderAt = 0;
+
+    private final Runnable renderRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (rendering) {
+                pendingScrollRestore = true;
+                return;
+            }
+            renderNow();
+        }
+    };
+
+    TasksView(Context ctx, Host host) {
+        this.ctx = ctx;
+        this.host = host;
+        root = Ui.column(ctx);
+        root.setBackgroundColor(Ui.BG);
+
+        // 标题
+        LinearLayout head = Ui.row(ctx);
+        head.setPadding(Ui.dp(ctx, 14), Ui.dp(ctx, 10), Ui.dp(ctx, 14), Ui.dp(ctx, 6));
+        TextView title = Ui.bold(ctx, "需求调度", 17, Ui.TEXT);
+        head.addView(title);
+        root.addView(head, Ui.lpMatchWrap());
+
+        // 输入区
+        LinearLayout composerCard = Ui.column(ctx);
+        composerCard.setBackground(Ui.rounded(Ui.PANEL, Ui.LINE, 12, ctx));
+        LinearLayout.LayoutParams cclp = Ui.lpMatchWrap();
+        cclp.setMargins(Ui.dp(ctx, 12), Ui.dp(ctx, 4), Ui.dp(ctx, 12), Ui.dp(ctx, 8));
+        composerCard.setLayoutParams(cclp);
+        composer = Ui.input(ctx, "把需求贴在这里… 多条空一行，或写成列表（1. / -）；可点「附件」上传图片/文件", 14, false);
+        composer.setMinLines(2);
+        composer.setMaxLines(5);
+        composer.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        composer.setPadding(Ui.dp(ctx, 12), Ui.dp(ctx, 10), Ui.dp(ctx, 12), Ui.dp(ctx, 8));
+        composerCard.addView(composer, Ui.lpMatchWrap());
+
+        LinearLayout optRow = Ui.row(ctx);
+        optRow.setPadding(Ui.dp(ctx, 8), 0, Ui.dp(ctx, 8), Ui.dp(ctx, 6));
+        targetSpinner = new Spinner(ctx, Spinner.MODE_DROPDOWN);
+        targetSpinner.setBackground(Ui.rounded(Ui.INPUT, Ui.LINE, 7, ctx));
+        targetSpinner.setPadding(Ui.dp(ctx, 8), Ui.dp(ctx, 4), Ui.dp(ctx, 4), Ui.dp(ctx, 4));
+        targetAdapter = new ArrayAdapter<String>(ctx, android.R.layout.simple_spinner_item, targetLabels) {
+            @Override
+            public View getView(int position, View convertView, ViewGroup parent) {
+                TextView tv = (TextView) super.getView(position, convertView, parent);
+                tv.setTextColor(Ui.TEXT);
+                tv.setTextSize(12);
+                tv.setSingleLine(true);
+                tv.setEllipsize(TextUtils.TruncateAt.END);
+                return tv;
+            }
+
+            @Override
+            public View getDropDownView(int position, View convertView, ViewGroup parent) {
+                TextView tv = (TextView) super.getDropDownView(position, convertView, parent);
+                tv.setTextColor(Ui.TEXT);
+                tv.setBackgroundColor(Ui.PANEL);
+                tv.setTextSize(13);
+                tv.setPadding(Ui.dp(ctx, 12), Ui.dp(ctx, 10), Ui.dp(ctx, 12), Ui.dp(ctx, 10));
+                return tv;
+            }
+        };
+        targetAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        targetSpinner.setAdapter(targetAdapter);
+        targetSpinner.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(android.widget.AdapterView<?> parent, View view, int position, long id) {
+                if (position >= 0 && position < targetCwds.size()) selectedCwd = targetCwds.get(position);
+            }
+
+            @Override
+            public void onNothingSelected(android.widget.AdapterView<?> parent) {}
+        });
+        optRow.addView(targetSpinner, new LinearLayout.LayoutParams(0, Ui.dp(ctx, 36), 1));
+
+        Button attachBtn = Ui.smallButton(ctx, "附件", Ui.TEXT);
+        attachBtn.setPadding(Ui.dp(ctx, 10), Ui.dp(ctx, 6), Ui.dp(ctx, 10), Ui.dp(ctx, 6));
+        LinearLayout.LayoutParams ablp = Ui.lpWrapWrap();
+        ablp.leftMargin = Ui.dp(ctx, 6);
+        optRow.addView(attachBtn, ablp);
+        attachBtn.setOnClickListener(v -> host.pickAttachment());
+        composerCard.addView(optRow, Ui.lpMatchWrap());
+
+        LinearLayout actionRow = Ui.row(ctx);
+        actionRow.setGravity(Gravity.END);
+        actionRow.setPadding(Ui.dp(ctx, 8), 0, Ui.dp(ctx, 8), Ui.dp(ctx, 8));
+        Button queueBtn = Ui.ghostButton(ctx, "入队列");
+        queueBtn.setOnClickListener(v -> submit(true));
+        actionRow.addView(queueBtn);
+        Button sendBtn = Ui.primaryButton(ctx, "派发需求");
+        LinearLayout.LayoutParams sblp = Ui.lpWrapWrap();
+        sblp.leftMargin = Ui.dp(ctx, 8);
+        actionRow.addView(sendBtn, sblp);
+        sendBtn.setOnClickListener(v -> submit(false));
+        composerCard.addView(actionRow, Ui.lpMatchWrap());
+        root.addView(composerCard);
+
+        // 暂存队列条
+        queueBar = Ui.row(ctx);
+        queueBar.setPadding(Ui.dp(ctx, 14), Ui.dp(ctx, 2), Ui.dp(ctx, 14), Ui.dp(ctx, 6));
+        queueInfo = Ui.text(ctx, "", 12, Ui.MUTED);
+        queueBar.addView(queueInfo, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        autoBtn = Ui.smallButton(ctx, "自动执行", Ui.TEXT);
+        autoBtn.setOnClickListener(v -> host.setTaskAutoRun(!host.state().autoRun));
+        queueBar.addView(autoBtn);
+        Button runAll = Ui.smallButton(ctx, "全部执行", Ui.TEXT);
+        LinearLayout.LayoutParams ralp = Ui.lpWrapWrap();
+        ralp.leftMargin = Ui.dp(ctx, 6);
+        queueBar.addView(runAll, ralp);
+        runAll.setOnClickListener(v -> {
+            JSONObject m = new JSONObject();
+            try {
+                m.put("type", "task_run");
+                m.put("all", true);
+            } catch (Exception ignored) {}
+            host.send(m);
+        });
+        root.addView(queueBar, Ui.lpMatchWrap());
+
+        // 筛选条
+        filterScroll = new HorizontalScrollView(ctx);
+        filterScroll.setHorizontalScrollBarEnabled(false);
+        filterRow = Ui.row(ctx);
+        filterRow.setPadding(Ui.dp(ctx, 12), 0, Ui.dp(ctx, 12), Ui.dp(ctx, 4));
+        filterScroll.addView(filterRow, new HorizontalScrollView.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(filterScroll, Ui.lpMatchWrap());
+
+        // 卡片列表（占满剩余高度自己滚）
+        listScroll = new ScrollView(ctx);
+        listScroll.setBackgroundColor(Ui.BG);
+        listScroll.setFillViewport(true);
+        listScroll.setClipToPadding(false);
+        listBox = Ui.column(ctx);
+        listBox.setPadding(Ui.dp(ctx, 12), Ui.dp(ctx, 6), Ui.dp(ctx, 12), Ui.dp(ctx, 24));
+        listScroll.addView(listBox, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(listScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        listScroll.setOnScrollChangeListener((v, scrollX, scrollY, oldScrollX, oldScrollY) -> {
+            if (filter.equals("all") && hasMore() && listBox.getHeight() > 0 && scrollY + listScroll.getHeight() >= listBox.getHeight() - Ui.dp(ctx, 120)) {
+                loadMore();
+            }
+        });
+    }
+
+    void insertIntoDraft(String path) {
+        if (path == null || path.isEmpty()) return;
+        String cur = composer.getText().toString();
+        String add = path.contains(" ") ? "\"" + path + "\"" : path;
+        if (!cur.isEmpty() && !cur.endsWith(" ") && !cur.endsWith("\n")) cur += " ";
+        composer.setText(cur + add + " ");
+        composer.setSelection(composer.getText().length());
+    }
+
+    private void submit(boolean queue) {
+        String raw = composer.getText().toString();
+        List<String[]> items = splitItems(raw);
+        if (items.isEmpty()) {
+            host.toast("请输入需求内容");
+            return;
+        }
+        String fallback = selectedCwd == null || selectedCwd.isEmpty()
+                ? (host.state().workspaceRoot.isEmpty() ? "D:\\Codes" : host.state().workspaceRoot)
+                : selectedCwd;
+        JSONArray arr = new JSONArray();
+        for (String[] it : items) {
+            try {
+                JSONObject o = new JSONObject();
+                o.put("text", it[0]);
+                o.put("cwd", it[1].isEmpty() ? fallback : it[1]);
+                arr.put(o);
+            } catch (Exception ignored) {}
+        }
+        JSONObject msg = new JSONObject();
+        try {
+            msg.put("type", "task_submit");
+            msg.put("items", arr);
+            msg.put("autoCommit", true);
+            msg.put("queue", queue);
+        } catch (Exception ignored) {}
+        if (!host.state().connected) {
+            host.toast("提交失败：服务未连接");
+            return;
+        }
+        host.send(msg);
+        composer.setText("");
+        hideKeyboard();
+        host.toast(queue ? "已放入暂存队列" : "已派发需求");
+    }
+
+    /** 与 web/src/task-input.js 相同的拆分规则 + 行首 @项目名 覆盖目录。 */
+    private List<String[]> splitItems(String raw) {
+        List<String[]> out = new ArrayList<>();
+        String text = (raw == null ? "" : raw).replace("\r\n", "\n").replace('\r', '\n').trim();
+        if (text.isEmpty()) return out;
+        String[] blocks = text.split("\n\\s*\n+");
+        List<String> parts = new ArrayList<>();
+        if (blocks.length > 1) {
+            for (String b : blocks) {
+                String t = b.trim();
+                if (!t.isEmpty()) parts.add(t);
+            }
+        } else {
+            String[] lines = blocks[0].split("\n");
+            List<String> ls = new ArrayList<>();
+            boolean allList = true;
+            for (String l : lines) {
+                String t = l.trim();
+                if (t.isEmpty()) continue;
+                ls.add(t);
+                if (!t.matches("^(?:\\d+\\s*[.、)）]|[-*•·]|[①-⑳]|[（(]\\s*\\d+\\s*[)）])\\s*.*$")) allList = false;
+            }
+            if (ls.size() > 1 && allList) parts.addAll(ls);
+            else parts.add(blocks[0].trim());
+        }
+        JSONArray projects = host.state().projects;
+        for (String p : parts) {
+            String body = p;
+            String cwd = "";
+            if (p.startsWith("@")) {
+                int sp = p.indexOf(' ');
+                if (sp > 1) {
+                    String needle = p.substring(1, sp).toLowerCase();
+                    String rest = p.substring(sp + 1).trim();
+                    if (projects != null) {
+                        for (int i = 0; i < projects.length(); i++) {
+                            JSONObject pr = projects.optJSONObject(i);
+                            if (pr == null) continue;
+                            String dir = pr.optString("dir", "");
+                            String base = dir.replaceAll("[\\\\/]+$", "");
+                            int slash = Math.max(base.lastIndexOf('/'), base.lastIndexOf('\\'));
+                            if (slash >= 0) base = base.substring(slash + 1);
+                            String[] names = {pr.optString("id"), pr.optString("name"), pr.optString("rel"), base};
+                            boolean hit = false;
+                            for (String n : names) if (n != null && n.toLowerCase().equals(needle)) hit = true;
+                            if (hit && !dir.isEmpty()) {
+                                body = rest;
+                                cwd = dir;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if (!body.isEmpty()) out.add(new String[]{body, cwd});
+        }
+        return out;
+    }
+
+    private void hideKeyboard() {
+        try {
+            android.view.inputmethod.InputMethodManager imm =
+                    (android.view.inputmethod.InputMethodManager) ctx.getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) imm.hideSoftInputFromWindow(root.getWindowToken(), 0);
+            composer.clearFocus();
+        } catch (Exception ignored) {}
+    }
+
+    void onStateChanged() {
+        updateTargets();
+        scheduleRender(false);
+    }
+
+    private void scheduleRender(boolean immediate) {
+        long now = System.currentTimeMillis();
+        if (immediate || now - lastRenderAt > 120) {
+            lastRenderAt = now;
+            ui.removeCallbacks(renderRunnable);
+            ui.post(renderRunnable);
+        } else {
+            ui.removeCallbacks(renderRunnable);
+            ui.postDelayed(renderRunnable, 120);
+        }
+    }
+
+    private void updateTargets() {
+        AppState s = host.state();
+        List<String> cwds = new ArrayList<>();
+        List<String> labels = new ArrayList<>();
+        if (!s.workspaceRoot.isEmpty()) {
+            cwds.add(s.workspaceRoot);
+            labels.add("工作目录 · " + Ui.shortDir(s.workspaceRoot));
+        }
+        JSONArray ps = s.projects;
+        if (ps != null) {
+            for (int i = 0; i < ps.length(); i++) {
+                JSONObject p = ps.optJSONObject(i);
+                if (p == null) continue;
+                String dir = p.optString("dir", "");
+                if (dir.isEmpty() || cwds.contains(dir)) continue;
+                cwds.add(dir);
+                labels.add(p.optString("name", Ui.shortDir(dir)));
+            }
+        }
+        if (selectedCwd.isEmpty() && !cwds.isEmpty()) selectedCwd = cwds.get(0);
+        if (!cwds.equals(targetCwds) || !labels.equals(targetLabels)) {
+            targetCwds.clear();
+            targetCwds.addAll(cwds);
+            targetLabels.clear();
+            targetLabels.addAll(labels);
+            targetAdapter.notifyDataSetChanged();
+            int idx = targetCwds.indexOf(selectedCwd);
+            if (idx >= 0) targetSpinner.setSelection(idx);
+        }
+    }
+
+    private boolean isAttention(String st) {
+        return "needs_human".equals(st) || "interrupted".equals(st) || "failed".equals(st);
+    }
+
+    private boolean isActive(String st) {
+        return "waiting".equals(st) || "running".equals(st) || "committing".equals(st);
+    }
+
+    private boolean matchFilter(JSONObject t) {
+        String st = t.optString("status", "");
+        switch (filter) {
+            case "active": return isActive(st);
+            case "queued": return "queued".equals(st);
+            case "review": return "review".equals(st);
+            case "attention": return isAttention(st);
+            case "done": return "done".equals(st);
+            default: return true;
+        }
+    }
+
+    private List<JSONObject> visibleTasks() {
+        AppState s = host.state();
+        List<JSONObject> out = new ArrayList<>();
+        for (JSONObject t : s.tasks) {
+            if (matchFilter(t)) out.add(t);
+        }
+        final String f = filter;
+        out.sort((a, b) -> {
+            if (!"all".equals(f)) {
+                return b.optString("createdAt", "").compareTo(a.optString("createdAt", ""));
+            }
+            int oa = statusOrder(a.optString("status", ""));
+            int ob = statusOrder(b.optString("status", ""));
+            if (oa != ob) return oa - ob;
+            return b.optString("createdAt", "").compareTo(a.optString("createdAt", ""));
+        });
+        return out;
+    }
+
+    private int statusOrder(String st) {
+        switch (st) {
+            case "review": return 0;
+            case "needs_human":
+            case "failed":
+            case "interrupted": return 1;
+            case "committing":
+            case "running": return 2;
+            case "waiting": return 3;
+            case "queued": return 4;
+            case "done": return 5;
+            default: return 9;
+        }
+    }
+
+    private String filterCountKey(String f) {
+        return f;
+    }
+
+    private boolean hasMore() {
+        AppState s = host.state();
+        if (s.taskFetching || !s.connected) return false;
+        int total = s.count(filterCountKey(filter));
+        int visible = visibleTasks().size();
+        return s.taskCursor < s.taskTotal && visible < total;
+    }
+
+    private void loadMore() {
+        AppState s = host.state();
+        if (s.taskFetching || !s.connected || s.taskCursor >= s.taskTotal) return;
+        s.taskFetching = true;
+        JSONObject msg = new JSONObject();
+        try {
+            msg.put("type", "tasks_list");
+            msg.put("offset", s.taskCursor);
+            msg.put("limit", 20);
+        } catch (Exception ignored) {}
+        host.send(msg);
+        scheduleRender(true);
+    }
+
+    private String statusLabel(String st) {
+        switch (st == null ? "" : st) {
+            case "queued": return "排队中";
+            case "waiting": return "等待执行";
+            case "running": return "进行中";
+            case "committing": return "提交中";
+            case "review": return "待验收";
+            case "done": return "已完成";
+            case "needs_human": return "需人工";
+            case "interrupted": return "已中断";
+            case "failed": return "失败";
+            default: return st == null ? "" : st;
+        }
+    }
+
+    private int statusColor(String st) {
+        switch (st == null ? "" : st) {
+            case "review": return Ui.REVIEW_HI;
+            case "needs_human":
+            case "waiting":
+            case "interrupted": return Ui.WARN;
+            case "failed": return Ui.DANGER;
+            case "done": return Ui.RUN;
+            case "running":
+            case "committing": return 0xFF7FB2FF;
+            case "queued": return Ui.MUTED;
+            default: return Ui.MUTED;
+        }
+    }
+
+    private int statusStroke(String st) {
+        switch (st == null ? "" : st) {
+            case "review": return 0xFF6B5BA8;
+            case "needs_human":
+            case "failed": return 0xFF6B5A2A;
+            case "running":
+            case "committing":
+            case "waiting": return 0xFF2F5A8A;
+            case "done": return 0xFF2B4A44;
+            default: return Ui.LINE;
+        }
+    }
+
+    private void renderNow() {
+        rendering = true;
+        pendingScrollRestore = false;
+        savedScrollY = listScroll.getScrollY();
+        try {
+            AppState s = host.state();
+            renderQueueBar(s);
+            renderFilters(s);
+            listBox.removeAllViews();
+            List<JSONObject> list = visibleTasks();
+            if (list.isEmpty()) {
+                TextView empty = Ui.text(ctx, emptyText(s), 13, Ui.MUTED);
+                empty.setGravity(Gravity.CENTER);
+                empty.setPadding(0, Ui.dp(ctx, 54), 0, Ui.dp(ctx, 24));
+                listBox.addView(empty);
+            } else {
+                for (JSONObject t : list) {
+                    listBox.addView(buildCard(t));
+                }
+            }
+            if (hasMore()) {
+                int visible = list.size();
+                int total = s.count(filter);
+                Button more = Ui.ghostButton(ctx, s.taskFetching ? "加载中…" : ("加载更多（已加载 " + visible + " / 共 " + total + "）"));
+                more.setEnabled(!s.taskFetching && s.connected);
+                more.setOnClickListener(v -> loadMore());
+                LinearLayout.LayoutParams mlp = Ui.lpMatchWrap();
+                mlp.topMargin = Ui.dp(ctx, 8);
+                listBox.addView(more, mlp);
+            }
+            pendingScrollRestore = true;
+        } finally {
+            rendering = false;
+        }
+        listScroll.post(() -> {
+            if (pendingScrollRestore) {
+                pendingScrollRestore = false;
+                listScroll.scrollTo(0, savedScrollY);
+            }
+        });
+    }
+
+    private String emptyText(AppState s) {
+        if (s.taskTotal == 0) return "还没有需求\n在上面输入需求，点「派发需求」或「入队列」";
+        if (visibleTasks().isEmpty() && s.count(filter) > 0) return "这个筛选下的记录还没加载\n点上面筛选对应按钮 / 稍后自动加载";
+        if ("queued".equals(filter)) return "暂存队列是空的";
+        return "这个筛选下没有需求";
+    }
+
+    private void renderQueueBar(AppState s) {
+        int queued = s.count("queued");
+        queueInfo.setText("暂存队列 " + queued + " 条" + (s.autoRun ? " · 自动执行中" : ""));
+        autoBtn.setText(s.autoRun ? "关闭自动执行" : "自动执行");
+        autoBtn.setTextColor(s.autoRun ? Ui.RUN : Ui.TEXT);
+        boolean show = queued > 0 || s.autoRun;
+        queueBar.setVisibility(show ? View.VISIBLE : View.GONE);
+    }
+
+    private void renderFilters(AppState s) {
+        filterRow.removeAllViews();
+        String[][] defs = {
+            {"all", "全部"}, {"active", "进行中"}, {"queued", "排队中"},
+            {"review", "待验收"}, {"attention", "需处理"}, {"done", "已完成"}
+        };
+        for (String[] d : defs) {
+            final String key = d[0];
+            int count = s.count(key);
+            boolean on = key.equals(filter);
+            Button b = Ui.smallButton(ctx, d[1] + " " + count, on ? Ui.TEXT : Ui.MUTED);
+            b.setBackground(Ui.rounded(on ? Ui.ACCENT_SOFT : Ui.INPUT, on ? 0xFF3B6CB5 : Ui.LINE, 8, ctx));
+            b.setPadding(Ui.dp(ctx, 10), Ui.dp(ctx, 6), Ui.dp(ctx, 10), Ui.dp(ctx, 6));
+            LinearLayout.LayoutParams lp = Ui.lpWrapWrap();
+            lp.rightMargin = Ui.dp(ctx, 5);
+            filterRow.addView(b, lp);
+            b.setOnClickListener(v -> {
+                if (key.equals(filter)) return;
+                filter = key;
+                scheduleRender(true);
+                AppState st = host.state();
+                if (visibleTasks().isEmpty() && st.taskCursor < st.taskTotal) loadMore();
+            });
+        }
+    }
+
+    private String projectLabel(JSONObject t) {
+        String p = t.optString("project", "");
+        if (!p.isEmpty()) return p;
+        String cwd = t.optString("cwd", "");
+        if (cwd.isEmpty()) return "";
+        int i = Math.max(cwd.lastIndexOf('/'), cwd.lastIndexOf('\\'));
+        return i >= 0 ? cwd.substring(i + 1) : cwd;
+    }
+
+    private String fmtTime(String iso) {
+        if (iso == null || iso.isEmpty()) return "";
+        try {
+            String s = iso.length() > 19 ? iso.substring(0, 19) : iso;
+            SimpleDateFormat in = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US);
+            Date d = in.parse(s);
+            SimpleDateFormat day = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
+            boolean today = day.format(d).equals(day.format(new Date()));
+            SimpleDateFormat out = new SimpleDateFormat(today ? "HH:mm" : "MM-dd HH:mm", Locale.US);
+            return out.format(d);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private boolean needsCommit(JSONObject t) {
+        JSONObject git = t.optJSONObject("git");
+        return git != null && git.optBoolean("isRepo", false) && !git.optBoolean("clean", true);
+    }
+
+    private boolean isImageFile(String name) {
+        String n = name == null ? "" : name.toLowerCase(Locale.US);
+        return n.endsWith(".png") || n.endsWith(".jpg") || n.endsWith(".jpeg") || n.endsWith(".webp")
+                || n.endsWith(".gif") || n.endsWith(".bmp");
+    }
+
+    private boolean isMdFile(String name) {
+        String n = name == null ? "" : name.toLowerCase(Locale.US);
+        return n.endsWith(".md") || n.endsWith(".markdown") || n.endsWith(".mdx");
+    }
+
+    private LinearLayout buildCard(JSONObject t) {
+        final String id = t.optString("id", "");
+        final String st = t.optString("status", "");
+        LinearLayout card = Ui.column(ctx);
+        card.setBackground(Ui.rounded(Ui.PANEL, statusStroke(st), 10, ctx));
+        card.setPadding(Ui.dp(ctx, 12), Ui.dp(ctx, 10), Ui.dp(ctx, 12), Ui.dp(ctx, 10));
+        LinearLayout.LayoutParams clp = Ui.lpMatchWrap();
+        clp.bottomMargin = Ui.dp(ctx, 8);
+        card.setLayoutParams(clp);
+
+        // 第一行：状态 / 项目 / 时间 / 关闭
+        LinearLayout top = Ui.row(ctx);
+        TextView chip = Ui.bold(ctx, "● " + statusLabel(st), 11.5f, statusColor(st));
+        top.addView(chip);
+        TextView proj = Ui.text(ctx, projectLabel(t), 11.5f, Ui.MUTED);
+        proj.setPadding(Ui.dp(ctx, 8), 0, 0, 0);
+        proj.setSingleLine(true);
+        proj.setEllipsize(TextUtils.TruncateAt.END);
+        top.addView(proj, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        TextView time = Ui.text(ctx, fmtTime(t.optString("createdAt", "")), 11, Ui.DIM);
+        top.addView(time);
+        if (!"running".equals(st) && !"waiting".equals(st) && !"committing".equals(st)) {
+            Button del = Ui.smallButton(ctx, "×", Ui.MUTED);
+            del.setMinWidth(Ui.dp(ctx, 30));
+            del.setMinimumWidth(Ui.dp(ctx, 30));
+            del.setPadding(Ui.dp(ctx, 8), Ui.dp(ctx, 2), Ui.dp(ctx, 8), Ui.dp(ctx, 2));
+            LinearLayout.LayoutParams dlp = Ui.lpWrapWrap();
+            dlp.leftMargin = Ui.dp(ctx, 6);
+            top.addView(del, dlp);
+            del.setOnClickListener(v -> dismissTask(id));
+        }
+        card.addView(top, Ui.lpMatchWrap());
+
+        // 需求正文
+        TextView text = Ui.text(ctx, t.optString("text", ""), 13.5f, Ui.TEXT);
+        boolean exp = expandedIds.contains(id);
+        text.setMaxLines(exp ? 200 : 3);
+        text.setEllipsize(exp ? null : TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams tlp = Ui.lpMatchWrap();
+        tlp.topMargin = Ui.dp(ctx, 6);
+        card.addView(text, tlp);
+        text.setOnClickListener(v -> {
+            if (expandedIds.contains(id)) expandedIds.remove(id);
+            else expandedIds.add(id);
+            scheduleRender(true);
+        });
+
+        // 结果块
+        String summary = t.optString("summary", "");
+        String reason = t.optString("reason", "");
+        String body = !summary.isEmpty() ? summary : reason;
+        if (!body.isEmpty()) {
+            LinearLayout block = Ui.column(ctx);
+            int blockBg;
+            int blockBorder;
+            switch (st) {
+                case "review": blockBg = 0xFF262235; blockBorder = 0xFF54478A; break;
+                case "needs_human":
+                case "failed":
+                case "interrupted": blockBg = 0xFF2B2418; blockBorder = 0xFF6B5A2A; break;
+                case "done": blockBg = 0xFF1D2B29; blockBorder = 0xFF2B4A44; break;
+                default: blockBg = 0xFF20242B; blockBorder = 0xFF2F5A8A; break;
+            }
+            block.setBackground(Ui.rounded(blockBg, blockBorder, 8, ctx));
+            block.setPadding(Ui.dp(ctx, 10), Ui.dp(ctx, 8), Ui.dp(ctx, 10), Ui.dp(ctx, 8));
+            LinearLayout.LayoutParams blp = Ui.lpMatchWrap();
+            blp.topMargin = Ui.dp(ctx, 8);
+            block.setLayoutParams(blp);
+            String bTitle;
+            if ("needs_human".equals(st)) bTitle = "需要人工接入";
+            else if ("failed".equals(st)) bTitle = "失败原因";
+            else if ("interrupted".equals(st)) bTitle = "已中断";
+            else if ("review".equals(st)) bTitle = "验收摘要";
+            else if ("done".equals(st)) bTitle = "已完成";
+            else bTitle = "运行摘要";
+            block.addView(Ui.bold(ctx, bTitle, 11.5f, statusColor(st)));
+            TextView bText = Ui.text(ctx, body, 12, Ui.BODY);
+            boolean bexp = expandedBlockIds.contains(id);
+            bText.setMaxLines(bexp ? 200 : 4);
+            bText.setEllipsize(bexp ? null : TextUtils.TruncateAt.END);
+            bText.setPadding(0, Ui.dp(ctx, 4), 0, 0);
+            block.addView(bText, Ui.lpMatchWrap());
+            block.setOnClickListener(v -> {
+                if (expandedBlockIds.contains(id)) expandedBlockIds.remove(id);
+                else expandedBlockIds.add(id);
+                scheduleRender(true);
+            });
+            card.addView(block);
+        }
+
+        // 验收证据
+        JSONArray evidence = t.optJSONArray("evidence");
+        if (evidence != null && evidence.length() > 0) {
+            LinearLayout evBox = Ui.column(ctx);
+            LinearLayout.LayoutParams evlp = Ui.lpMatchWrap();
+            evlp.topMargin = Ui.dp(ctx, 8);
+            evBox.setLayoutParams(evlp);
+            evBox.addView(Ui.bold(ctx, "验收证据", 11.5f, Ui.TEXT));
+            List<String> images = new ArrayList<>();
+            List<String> files = new ArrayList<>();
+            for (int i = 0; i < evidence.length(); i++) {
+                String name = evidence.optString(i, "");
+                if (name.isEmpty()) continue;
+                if (isImageFile(name)) images.add(name);
+                else files.add(name);
+            }
+            if (!images.isEmpty()) {
+                HorizontalScrollView hs = new HorizontalScrollView(ctx);
+                hs.setHorizontalScrollBarEnabled(false);
+                LinearLayout shots = Ui.row(ctx);
+                shots.setPadding(0, Ui.dp(ctx, 6), 0, Ui.dp(ctx, 4));
+                for (String name : images) {
+                    ImageView iv = new ImageView(ctx);
+                    iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                    iv.setBackground(Ui.rounded(Ui.INPUT, Ui.LINE, 6, ctx));
+                    String url = host.evidenceUrl(id, name);
+                    iv.setTag(url);
+                    loadImage(url, iv);
+                    LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(Ui.dp(ctx, 112), Ui.dp(ctx, 76));
+                    ilp.rightMargin = Ui.dp(ctx, 6);
+                    shots.addView(iv, ilp);
+                    iv.setOnClickListener(v -> showImageDialog(name, url));
+                }
+                hs.addView(shots, new HorizontalScrollView.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                evBox.addView(hs, Ui.lpMatchWrap());
+            }
+            if (!files.isEmpty()) {
+                LinearLayout fileRow = Ui.column(ctx);
+                fileRow.setPadding(0, Ui.dp(ctx, 4), 0, 0);
+                for (String name : files) {
+                    Button fb = Ui.smallButton(ctx, name + (isMdFile(name) ? "  · 预览" : ""), 0xFFCFD6E2);
+                    fb.setTypeface(Typeface.DEFAULT);
+                    LinearLayout.LayoutParams flp = Ui.lpMatchWrap();
+                    flp.topMargin = Ui.dp(ctx, 4);
+                    fileRow.addView(fb, flp);
+                    fb.setOnClickListener(v -> previewEvidenceText(id, name));
+                }
+                evBox.addView(fileRow, Ui.lpMatchWrap());
+            }
+            card.addView(evBox);
+        }
+
+        // git / 归档信息
+        JSONObject git = t.optJSONObject("git");
+        if (git != null && git.optBoolean("isRepo", false)) {
+            boolean clean = git.optBoolean("clean", true);
+            TextView gt = Ui.text(ctx, clean ? "工作区干净" : "工作区有改动待提交", 11.5f, clean ? Ui.MUTED : Ui.WARN);
+            gt.setPadding(0, Ui.dp(ctx, 6), 0, 0);
+            card.addView(gt);
+        }
+        if ("done".equals(st)) {
+            JSONObject archive = t.optJSONObject("archive");
+            if (archive != null) {
+                boolean failed = "failed".equals(archive.optString("status", ""));
+                String dir = archive.optString("dir", "");
+                String title = archive.optString("title", "");
+                String line = failed ? ("自动归档失败：" + archive.optString("error", ""))
+                        : ("已自动归档：" + (dir.isEmpty() ? title : dir));
+                TextView at = Ui.text(ctx, line, 11, failed ? Ui.WARN : Ui.DIM);
+                at.setPadding(0, Ui.dp(ctx, 4), 0, 0);
+                card.addView(at);
+            }
+        }
+
+        // 底部操作按钮
+        LinearLayout foot = Ui.row(ctx);
+        foot.setPadding(0, Ui.dp(ctx, 8), 0, 0);
+        String sessionId = t.optString("sessionId", "");
+        if ("queued".equals(st)) {
+            Button run = Ui.primaryButton(ctx, "执行");
+            run.setTextSize(12);
+            run.setOnClickListener(v -> runOne(id));
+            foot.addView(run);
+            Button edit = Ui.ghostButton(ctx, "编辑");
+            edit.setTextSize(12);
+            LinearLayout.LayoutParams elp = Ui.lpWrapWrap();
+            elp.leftMargin = Ui.dp(ctx, 6);
+            foot.addView(edit, elp);
+            edit.setOnClickListener(v -> editQueued(t));
+            TextView note = Ui.text(ctx, "在暂存队列 · 点执行才会开始", 11, Ui.DIM);
+            note.setPadding(Ui.dp(ctx, 8), 0, 0, 0);
+            foot.addView(note);
+        } else if ("review".equals(st)) {
+            boolean nc = needsCommit(t);
+            if (!nc || !sessionId.isEmpty()) {
+                Button confirm = Ui.primaryButton(ctx, nc ? "确认并提交推送" : "确认验收");
+                confirm.setTextSize(12);
+                confirm.setOnClickListener(v -> confirmTask(id));
+                foot.addView(confirm);
+            }
+            if (!nc) {
+                TextView note = Ui.text(ctx, "未修改项目文件，无需提交推送", 11, Ui.DIM);
+                note.setPadding(Ui.dp(ctx, 8), 0, 0, 0);
+                foot.addView(note);
+            } else if (sessionId.isEmpty()) {
+                foot.addView(Ui.text(ctx, "会话已删除，无法提交", 11, Ui.DIM));
+            }
+        } else if ("done".equals(st)) {
+            Button fork = Ui.primaryButton(ctx, "继续对话");
+            fork.setTextSize(12);
+            fork.setOnClickListener(v -> showForkDialog(t));
+            foot.addView(fork);
+        } else if ("waiting".equals(st)) {
+            TextView note = Ui.text(ctx, "等待空位：已达并行上限（最多 " + host.state().taskMax + " 条），空出后自动开始", 11, Ui.DIM);
+            foot.addView(note);
+        }
+        if (!sessionId.isEmpty() && !"queued".equals(st)) {
+            Button open = Ui.ghostButton(ctx, "打开会话");
+            open.setTextSize(12);
+            LinearLayout.LayoutParams olp = Ui.lpWrapWrap();
+            olp.leftMargin = Ui.dp(ctx, 6);
+            foot.addView(open, olp);
+            open.setOnClickListener(v -> host.openSession(sessionId));
+        }
+        if (foot.getChildCount() > 0) card.addView(foot, Ui.lpMatchWrap());
+        return card;
+    }
+
+    private void dismissTask(String id) {
+        JSONObject m = new JSONObject();
+        try {
+            m.put("type", "task_dismiss");
+            m.put("id", id);
+        } catch (Exception ignored) {}
+        host.send(m);
+    }
+
+    private void runOne(String id) {
+        JSONObject m = new JSONObject();
+        try {
+            m.put("type", "task_run");
+            m.put("ids", new JSONArray().put(id));
+        } catch (Exception ignored) {}
+        host.send(m);
+    }
+
+    private void confirmTask(String id) {
+        JSONObject m = new JSONObject();
+        try {
+            m.put("type", "task_confirm");
+            m.put("id", id);
+        } catch (Exception ignored) {}
+        host.send(m);
+    }
+
+    private void editQueued(JSONObject t) {
+        composer.setText(t.optString("text", ""));
+        composer.setSelection(composer.getText().length());
+        String cwd = t.optString("cwd", "");
+        if (!cwd.isEmpty()) {
+            selectedCwd = cwd;
+            int idx = targetCwds.indexOf(cwd);
+            if (idx >= 0) targetSpinner.setSelection(idx);
+        }
+        dismissTask(t.optString("id", ""));
+        host.toast("已取回输入框，可直接编辑后再派发");
+    }
+
+    private void showForkDialog(JSONObject t) {
+        EditText input = Ui.input(ctx, "输入新的需求（会 fork 新会话带上原对话历史）", 14, false);
+        input.setMinLines(3);
+        input.setMaxLines(6);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        LinearLayout box = Ui.column(ctx);
+        box.setPadding(Ui.dp(ctx, 18), Ui.dp(ctx, 8), Ui.dp(ctx, 18), 0);
+        TextView orig = Ui.text(ctx, "原需求参考：" + t.optString("text", ""), 12, Ui.MUTED);
+        orig.setMaxLines(3);
+        orig.setEllipsize(TextUtils.TruncateAt.END);
+        box.addView(orig);
+        LinearLayout.LayoutParams ilp = Ui.lpMatchWrap();
+        ilp.topMargin = Ui.dp(ctx, 10);
+        box.addView(input, ilp);
+
+        AlertDialog dlg = new AlertDialog.Builder(ctx)
+                .setTitle("继续对话（fork 新会话）")
+                .setView(box)
+                .setPositiveButton("开始", null)
+                .setNegativeButton("取消", null)
+                .create();
+        dlg.setOnShowListener(d -> dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String text = input.getText().toString().trim();
+            if (text.isEmpty()) {
+                host.toast("请输入新的需求");
+                return;
+            }
+            JSONObject m = new JSONObject();
+            try {
+                m.put("type", "task_fork");
+                m.put("id", t.optString("id", ""));
+                m.put("text", text);
+            } catch (Exception ignored) {}
+            host.send(m);
+            dlg.dismiss();
+        }));
+        dlg.show();
+    }
+
+    private void loadImage(String url, ImageView iv) {
+        Bitmap cached = IMG_CACHE.get(url);
+        if (cached != null) {
+            iv.setImageBitmap(cached);
+            return;
+        }
+        io.execute(() -> {
+            byte[] bytes = Api.fetchBytes(url, 12 * 1024 * 1024);
+            if (bytes == null) return;
+            Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+            if (bmp == null) return;
+            IMG_CACHE.put(url, bmp);
+            ui.post(() -> {
+                if (url.equals(iv.getTag())) iv.setImageBitmap(bmp);
+            });
+        });
+    }
+
+    private void showImageDialog(String name, String url) {
+        ImageView iv = new ImageView(ctx);
+        iv.setAdjustViewBounds(true);
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        iv.setBackgroundColor(0xFF000000);
+        iv.setMinimumHeight(Ui.dp(ctx, 360));
+        AlertDialog dlg = new AlertDialog.Builder(ctx)
+                .setTitle(name)
+                .setView(iv)
+                .setPositiveButton("关闭", null)
+                .create();
+        dlg.show();
+        loadImage(url, iv);
+    }
+
+    private void previewEvidenceText(String taskId, String name) {
+        String url = host.evidenceUrl(taskId, name);
+        io.execute(() -> {
+            String text = Api.fetchString(url);
+            ui.post(() -> {
+                if (text == null) {
+                    host.toast("读取证据失败：" + name);
+                    return;
+                }
+                TextView tv = Ui.text(ctx, text, 12, Ui.BODY);
+                tv.setTextIsSelectable(true);
+                tv.setTypeface(Typeface.MONOSPACE);
+                tv.setLineSpacing(Ui.dp(ctx, 3), 1f);
+                ScrollView sv = new ScrollView(ctx);
+                sv.setBackgroundColor(Ui.PANEL);
+                int pad = Ui.dp(ctx, 14);
+                tv.setPadding(pad, pad, pad, pad);
+                sv.addView(tv, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                new AlertDialog.Builder(ctx)
+                        .setTitle(name)
+                        .setView(sv)
+                        .setPositiveButton("关闭", null)
+                        .show();
+            });
+        });
+    }
+}

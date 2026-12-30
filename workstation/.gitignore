@@ -5,3 +5,4 @@ release/
 *.log
 *.tmp
 mobile/android/build/
+mobile/android-native/build/

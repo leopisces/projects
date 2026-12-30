@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_app">#111214</color>
+    <color name="bg_titlebar">#15161a</color>
+    <color name="accent">#4a8df8</color>
+</resources>

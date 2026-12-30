@@ -253,6 +253,9 @@ function handleMessage(msg) {
     case 'output': {
       const pane = panes.get(msg.id);
       if (pane) {
+        // 结束暂停 / 重新 attach 时服务端会带 reset 回放缓冲：先清掉 awaitingReset 再判断冻结
+        if (msg.reset && typeof pane.onOutputReset === 'function') pane.onOutputReset();
+        if (pane.isFrozen && pane.isFrozen()) break;
         if (msg.reset) pane.term.reset();
         if (msg.data) pane.term.write(msg.data);
       }
@@ -260,12 +263,14 @@ function handleMessage(msg) {
     }
     case 'reset': {
       const pane = panes.get(msg.id);
-      if (pane) pane.term.reset();
+      if (pane && !(pane.isFrozen && pane.isFrozen())) pane.term.reset();
       break;
     }
     case 'notice': {
       const pane = panes.get(msg.id);
-      if (pane) pane.term.write(`\r\n\x1b[33m[workstation] ${msg.message}\x1b[0m\r\n`);
+      if (pane && !(pane.isFrozen && pane.isFrozen())) {
+        pane.term.write(`\r\n\x1b[33m[workstation] ${msg.message}\x1b[0m\r\n`);
+      }
       break;
     }
     case 'session_size': {

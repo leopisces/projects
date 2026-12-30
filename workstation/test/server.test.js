@@ -778,7 +778,7 @@ test('WS: 历史会话按需分页（首屏一页 + list 带 offset 取更早）
   assert.equal(client.inbox.filter((m) => m.type === 'list').length, 2);
 });
 
-test('多端同看一个会话：pty 尺寸按最小统一 + session_size 广播 + detach 恢复', async (t) => {
+test('多端同看一个会话：最后操作端接管尺寸 + session_size 广播 + detach 交还', async (t) => {
   const distDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-dist-'));
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-data-'));
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-cwd-'));
@@ -798,12 +798,13 @@ test('多端同看一个会话：pty 尺寸按最小统一 + session_size 广播
   const created = await a.waitFor((m) => m.type === 'created' && m.reqId === 1, 5000, 'created');
   const id = created.session.id;
 
-  // 客户端 A（PC 宽屏 160x42）先 attach → 统一尺寸 160x42
+  // 客户端 A（PC 宽屏 160x42）先 attach → 尺寸 160x42
   a.inbox.length = 0;
   a.send({ type: 'attach', id, cols: 160, rows: 42 });
   await a.waitFor((m) => m.type === 'session_size' && m.id === id && m.cols === 160 && m.rows === 42, 5000, 'size 160');
 
-  // 客户端 B（手机窄屏 45x22）attach → 统一按最小尺寸 45x22，两端都收到 session_size 45x22
+  // 客户端 B（手机窄屏 45x22）attach → 最后操作端接管 45x22，两端都收到 session_size 45x22
+  // （PC 端前端收到不同尺寸不会把自己拉变形，而是暂停画面 + 提示可点回切）
   const b = makeClient(`ws://127.0.0.1:${srv.port}/ws?token=sizetok`);
   t.after(() => b.close());
   await b.waitOpen();
@@ -813,15 +814,19 @@ test('多端同看一个会话：pty 尺寸按最小统一 + session_size 广播
   await b.waitFor((m) => m.type === 'session_size' && m.id === id && m.cols === 45 && m.rows === 22, 5000, 'b size 45');
   await a.waitFor((m) => m.type === 'session_size' && m.id === id && m.cols === 45 && m.rows === 22, 5000, 'a gets size 45');
 
-  // A 在 B 还连着时又发 160x42：不能把 pty 抢回 160，回发统一尺寸 45x22 让 A 对齐
+  // A 发 resize 160x42 → 抢回控制权，两端都收到 session_size 160x42
   a.inbox.length = 0;
   b.inbox.length = 0;
   a.send({ type: 'resize', id, cols: 160, rows: 42 });
-  await a.waitFor((m) => m.type === 'session_size' && m.id === id && m.cols === 45 && m.rows === 22, 5000, 'a corrected to 45');
-  await b.waitFor((m) => m.type === 'session_size' && m.id === id && m.cols === 45 && m.rows === 22, 5000, 'b stays 45');
+  await a.waitFor((m) => m.type === 'session_size' && m.id === id && m.cols === 160 && m.rows === 42, 5000, 'a reclaim 160');
+  await b.waitFor((m) => m.type === 'session_size' && m.id === id && m.cols === 160 && m.rows === 42, 5000, 'b sees 160');
 
-  // B detach（切走会话 / 手机退出终端页）→ 只剩 A，统一尺寸恢复成 A 的 160x42 并广播
+  // B 再 attach 45x22 接管 → 然后 B detach → 尺寸交还给还在看的 A（160x42），A 收到 session_size 自动恢复
+  a.inbox.length = 0;
+  b.inbox.length = 0;
+  b.send({ type: 'attach', id, cols: 45, rows: 22 });
+  await a.waitFor((m) => m.type === 'session_size' && m.id === id && m.cols === 45 && m.rows === 22, 5000, 'a sees b takeover');
   a.inbox.length = 0;
   b.send({ type: 'detach', id });
-  await a.waitFor((m) => m.type === 'session_size' && m.id === id && m.cols === 160 && m.rows === 42, 5000, 'recover 160');
+  await a.waitFor((m) => m.type === 'session_size' && m.id === id && m.cols === 160 && m.rows === 42, 5000, 'handoff back 160');
 });

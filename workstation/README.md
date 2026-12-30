@@ -32,11 +32,11 @@ npm run serve            # 只起服务（node server/index.js，默认 127.0.0.
 
 ## 手机端（APK / 远程访问）
 
-- **APK（应用名「工作台」）**：`release/WorkstationMobile.apk`（Android 7+）；首次打开**只需输入访问密码**（默认服务器 `http://workstation.yaowoo.top` 已填好，服务器地址 / 配对令牌在「高级设置」），验证通过自动换取访问令牌并加载电脑上的 Workstation 完整界面（提交需求 / 验收确认 / 会话终端 / 附件上传）。
+- **APK（应用名「工作台」）**：全原生 Android UI 版 `release/WorkstationNative.apk`（`npm run build:apk:native`，纯 Java + 原生控件 + 自绘 Canvas 终端 + OkHttp WebSocket，**不用 WebView**，同包名可覆盖安装旧 WebView 版 `release/WorkstationMobile.apk` 并保留登录令牌）；首次打开**只需输入访问密码**（默认服务器 `http://workstation.yaowoo.top` 已填好，服务器地址 / 配对令牌在「高级设置」），验证通过自动换取访问令牌并加载电脑上的 Workstation 完整界面（提交需求 / 验收确认 / 会话终端 / 附件上传）。
 - **电脑端**：侧栏底部「手机访问」→ 开启远程访问（默认 `127.0.0.1:7790` 给 frp 转发，或允许局域网直连）、设置访问密码、查看二维码 / 配对链接 / frpc 配置片段。
 - **外网**：`frpc` 把子域名 `workstation` 转发到本机 7790（frps `subDomainHost = yaowoo.top` → `http://workstation.yaowoo.top`；示例配置在弹窗里可直接复制）。
 - **授权**：所有静态页 / 接口 / WebSocket 都要令牌或密码登录后的 HttpOnly cookie；登录页输入访问密码（只存 scrypt 哈希）→ `POST /api/login` 换令牌；错误按 IP 限速。
-- **多端同看**：手机 / PC 同时打开同一个会话时，pty 尺寸按两端里最小的列×行统一并广播 `session_size`，各端 xterm 对齐（避免手机改窄后 PC 端终端错位刷绿块）；切走终端自动 detach。手机端终端支持单指拖动 + 惯性滚动（pi 备用屏映射 F9/F10 逐行滚动）。
+- **多端同看**：手机 / PC 同时打开同一个会话时，最后打开/操作的一端接管 pty 尺寸并广播 `session_size`；其它端**保持自己的终端布局不变**，暂停画面并在顶部显示可点击的提示条（PC：「手机端正在使用此会话 · 切回电脑显示」；手机：「电脑端正在使用此会话 · 用手机接管」），点一下抢回；切走终端 / 手机切后台自动 detach 并交还尺寸。手机端终端支持单指拖动 + 惯性滚动；打开会话不会自动弹输入法（想输入时点一下终端）。
 
 ## 架构（C/S）
 

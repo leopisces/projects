@@ -1,9 +1,15 @@
 <template>
-  <div ref="host" class="term-pane"></div>
+  <div class="term-wrap">
+    <div ref="host" class="term-pane"></div>
+    <div v-if="frozen" class="term-frozen" role="status">
+      <span class="term-frozen-text">{{ frozenText }}</span>
+      <button type="button" class="term-frozen-btn" @click.stop="claimOwnership">{{ frozenAction }}</button>
+    </div>
+  </div>
 </template>
 
 <script setup>
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
@@ -36,6 +42,23 @@ let offResize = null;
 let resizeTimer = null;
 let applyingServerSize = false;
 let paneInfo = null;
+/**
+ * 多端同看同一个会话的「最后操作端接管」模式：
+ * - 服务端 pty 尺寸跟最后一次 attach/resize 的端走，并广播 session_size；
+ * - 尺寸跟自己的不一样 → 不把自己终端拉变形，而是暂停画面（frozen）并显示可点击的切回提示；
+ * - 点提示 / 点终端 / 窗口重新聚焦 → 以自己的自然尺寸重新 attach 抢回控制权；
+ * - 手机切后台（visibility hidden）→ detach，让尺寸自动交还给 PC（PC 收到匹配的 session_size 自动恢复）。
+ */
+const frozen = ref(false);
+const frozenCols = ref(0);
+let awaitingReset = false;
+let isTouchLike = false;
+const frozenText = computed(() =>
+  isTouchLike
+    ? `电脑端正在使用此会话（${frozenCols.value} 列），手机端画面已暂停`
+    : `手机端 / 其它端正在使用此会话（${frozenCols.value} 列），电脑端画面已暂停`
+);
+const frozenAction = computed(() => (isTouchLike ? '用手机接管' : '切回电脑显示'));
 
 function doFit() {
   if (!host.value) return false;
@@ -53,7 +76,8 @@ function activate() {
     if (!term) return;
     doFit();
     attach(props.sessionId);
-    term?.focus();
+    // 手机端不要自动 focus（会立刻弹起输入法把终端压扁/触发连续 resize）；桌面端保持自动聚焦
+    if (!isTouchLike) term?.focus();
   });
 }
 
@@ -64,21 +88,55 @@ function deactivate() {
   detachSession(props.sessionId);
 }
 
-/** 服务端按多端最小尺寸下发统一终端尺寸：跟着 resize xterm（不要回发 resize，否则来回来去） */
+/** 重新 attach 拿服务端缓冲回放（暂停期间漏掉的输出靠它补齐） */
+function resyncAfterUnfreeze() {
+  if (!term || !paneInfo) return;
+  awaitingReset = true;
+  paneInfo.attached = false;
+  attach(props.sessionId);
+}
+
+/** 本端抢回会话尺寸控制权：按容器自然尺寸 fit + 重新 attach（服务端会把它当 owner 并回放缓冲） */
+function claimOwnership() {
+  if (!term) return;
+  cancelFling();
+  clearPendingScroll();
+  frozen.value = false;
+  frozenCols.value = 0;
+  awaitingReset = true;
+  try {
+    doFit();
+  } catch {}
+  if (paneInfo) {
+    paneInfo.attached = false;
+    attach(props.sessionId);
+  }
+}
+
+/**
+ * 服务端广播当前 pty 尺寸（最后操作端决定）：
+ * - 与自己的 xterm 尺寸一致 → 自己是 owner（或已对齐）；如果之前是暂停状态就解冻并回放缓冲；
+ * - 不一致 → 别的端在用这个会话：保持自己的布局不动，暂停画面 + 显示提示（不再强行 resize 把自己变窄）。
+ */
 function applyServerSize(cols, rows) {
   if (!term) return;
   const c = Math.round(Number(cols));
   const r = Math.round(Number(rows));
   if (!Number.isFinite(c) || !Number.isFinite(r) || c < 20 || r < 5) return;
-  if (term.cols === c && term.rows === r) return;
-  applyingServerSize = true;
-  try {
-    term.resize(c, r);
-  } catch {
-  } finally {
-    applyingServerSize = false;
+  if (term.cols === c && term.rows === r) {
+    if (frozen.value) {
+      frozen.value = false;
+      frozenCols.value = 0;
+      resyncAfterUnfreeze();
+    }
+    return;
   }
-  if (props.active) nextTick(() => term?.focus());
+  // 本端刚好有本地布局变化、resize 还在防抖队列里（马上会把自己的尺寸发出去抢回控制权）：先别冻结
+  if (resizeTimer) return;
+  frozen.value = true;
+  frozenCols.value = c;
+  cancelFling();
+  clearPendingScroll();
 }
 
 function installClipboard() {
@@ -172,6 +230,11 @@ function scrollKind() {
 
 function onWheel(ev) {
   if (!term) return;
+  if (frozen.value) {
+    ev.preventDefault();
+    claimOwnership();
+    return;
+  }
   const { piScreen, pageFallback } = scrollKind();
   if (!piScreen && !pageFallback) return;
   ev.preventDefault();
@@ -272,6 +335,10 @@ function lineHeightPx() {
 
 function onTouchStart(ev) {
   if (!term) return;
+  if (frozen.value) {
+    claimOwnership();
+    return;
+  }
   if (ev.touches.length !== 1) {
     touchState = null;
     cancelFling();
@@ -382,8 +449,38 @@ function onClickCapture(ev) {
   }
 }
 
+function onPointerDownCapture() {
+  if (frozen.value) claimOwnership();
+}
+
+function onWindowFocus() {
+  if (props.active && frozen.value) claimOwnership();
+}
+
+function onVisibilityChange() {
+  if (!term) return;
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+    // 手机切后台 / 锁屏：摘掉订阅，释放会话尺寸占用（PC 端收到 session_size 会自动恢复实时画面）
+    cancelFling();
+    clearPendingScroll();
+    frozen.value = false;
+    if (paneInfo && paneInfo.attached) {
+      paneInfo.attached = false;
+      detachSession(props.sessionId);
+    }
+    return;
+  }
+  if (props.active && paneInfo && !paneInfo.attached) {
+    frozen.value = false;
+    activate();
+  }
+}
+
 onMounted(() => {
-  const coarse = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
+  const coarse =
+    (typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches) ||
+    (typeof window !== 'undefined' && !!window.WorkstationAndroid);
+  isTouchLike = coarse;
   term = new Terminal({
     fontFamily: XTERM_FONT_FAMILY,
     fontSize: 14,
@@ -426,6 +523,10 @@ onMounted(() => {
     doFit,
     applyServerSize,
     isActive: () => props.active,
+    isFrozen: () => frozen.value || awaitingReset,
+    onOutputReset: () => {
+      awaitingReset = false;
+    },
     attached: false,
   };
   registerPane(props.sessionId, paneInfo);
@@ -436,11 +537,14 @@ onMounted(() => {
   ro.observe(host.value);
 
   host.value.addEventListener('wheel', onWheel, { passive: false, capture: true });
+  host.value.addEventListener('pointerdown', onPointerDownCapture, { capture: true });
   host.value.addEventListener('touchstart', onTouchStart, { passive: true, capture: true });
   host.value.addEventListener('touchmove', onTouchMove, { passive: false, capture: true });
   host.value.addEventListener('touchend', onTouchEnd, { passive: true, capture: true });
   host.value.addEventListener('touchcancel', onTouchCancel, { passive: true, capture: true });
   host.value.addEventListener('click', onClickCapture, { capture: true });
+  window.addEventListener('focus', onWindowFocus);
+  document.addEventListener('visibilitychange', onVisibilityChange);
 
   if (props.active) activate();
 });
@@ -450,8 +554,11 @@ onBeforeUnmount(() => {
   cancelFling();
   clearPendingScroll();
   const el = host.value;
+  window.removeEventListener('focus', onWindowFocus);
+  document.removeEventListener('visibilitychange', onVisibilityChange);
   if (el) {
     el.removeEventListener('wheel', onWheel, { capture: true });
+    el.removeEventListener('pointerdown', onPointerDownCapture, { capture: true });
     el.removeEventListener('touchstart', onTouchStart, { capture: true });
     el.removeEventListener('touchmove', onTouchMove, { capture: true });
     el.removeEventListener('touchend', onTouchEnd, { capture: true });

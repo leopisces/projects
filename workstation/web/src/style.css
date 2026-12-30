@@ -1091,6 +1091,15 @@ button:focus:not(:focus-visible) {
   overflow: clip;
 }
 
+.term-wrap {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  overflow: clip;
+}
+
 .term-pane {
   flex: 1 1 0;
   min-width: 0;
@@ -1102,6 +1111,44 @@ button:focus:not(:focus-visible) {
   -webkit-user-select: none;
   user-select: none;
   -webkit-touch-callout: none;
+}
+
+/* 多端同看同一个会话：别的端在用这个会话时，本端不把自己的终端拉变形，只暂停画面 + 顶部提示可点回切 */
+.term-frozen {
+  position: absolute;
+  left: 50%;
+  top: 10px;
+  transform: translateX(-50%);
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 20px);
+  padding: 7px 10px;
+  border: 1px solid #3c3f48;
+  border-radius: 10px;
+  background: rgba(27, 28, 32, 0.96);
+  color: var(--text);
+  font-size: 11.5px;
+  line-height: 1.4;
+  box-shadow: var(--shadow-2);
+  user-select: none;
+}
+
+.term-frozen-text {
+  min-width: 0;
+}
+
+.term-frozen-btn {
+  flex: none;
+  padding: 4px 9px;
+  border: 1px solid rgba(110, 170, 255, 0.5);
+  border-radius: 6px;
+  background: linear-gradient(180deg, #4f93fb, #2f76e0);
+  color: #fff;
+  font-family: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
 }
 
 .main.drag-over {
