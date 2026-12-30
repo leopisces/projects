@@ -41,7 +41,7 @@ test('原生 APK：全原生 UI（无 WebView）+ Canvas 终端 + 原生安卓�
   assert.match(terminal, /requestFocus\(\)/, '点击终端才弹键盘');
   assert.match(terminal, /COMPLEX_UNIT_SP, 8f/, '终端字号调小到 8sp（多看内容）');
   assert.match(tasks, /11f, Ui\.TEXT/, '任务卡片正文调小到 11sp');
-  assert.match(manifest, /versionCode="3"/, '原生版小字号版本 versionCode 3 (v2.0.1)');
+  assert.match(manifest, /versionCode="4"/, '原生版图片预览 versionCode 4 (v2.0.2)');
   assert.match(sessions, /new NativeTerminalView\(/, '会话详情用原生终端视图');
   assert.match(sessions, /输入消息发给会话/, '会话详情底部原生对话输入框（字号更大）');
   assert.match(sessions, /sendSessionInput/, '对话输入框发送到 pty');
@@ -54,6 +54,11 @@ test('原生 APK：全原生 UI（无 WebView）+ Canvas 终端 + 原生安卓�
   assert.match(tasks, /splitItems/, '多需求拆分');
   assert.match(tasks, /粘贴图/, '输入区支持粘贴剪贴板图片');
   assert.match(tasks, /保存到相册/, '验收证据图片可保存到手机相册');
+  assert.match(tasks, /decodeSampled/, '证据图片按需下采样解码（缩略图/大图预览）');
+  assert.match(tasks, /iv\.setTag\(key\)/, 'loadImage 设置 tag（修复异步回来 tag 为空导致预览黑屏）');
+  assert.match(tasks, /loadBitmap\(url, 2000/, '预览大图使用大图分辨率');
+  assert.match(tasks, /new ZoomImageView\(/, '图片预览用自定义全屏深色查看器（可缩放）');
+  assert.match(tasks, /双指缩放/, '预览支持双指缩放 / 双击 / 拖动');
   assert.match(main, /pasteClipboardImage/, '读取系统剪贴板图片并上传');
   assert.match(terminal, /measureText\("0000000000"\) \/ 10f/, '格宽用数字平均 advance 测量（避免 M 过宽导致排版空隙）');
   assert.match(tasks, /确认并提交推送/, '验收确认按钮');
@@ -64,7 +69,7 @@ test('原生 APK：全原生 UI（无 WebView）+ Canvas 终端 + 原生安卓�
   assert.match(ws, /newWebSocket/, 'OkHttp WebSocket 实时通道');
   // 包信息 / 同包覆盖安装 / 名称 工作台
   assert.match(manifest, /package="com\.leopisces\.workstation\.mobile"/, '同包名覆盖安装（保留登录令牌）');
-  assert.match(manifest, /versionCode="3"/);
+  assert.match(manifest, /versionCode="4"/);
   assert.match(manifest, /android:label="@string\/app_name"/);
   assert.match(read('mobile/android-native/res/values/strings.xml'), /app_name">工作台</, '应用名称 工作台');
   assert.match(manifest, /usesCleartextTraffic="true"/);

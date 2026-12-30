@@ -1,6 +1,10 @@
 package com.leopisces.workstation.mobile;
 
 import android.app.AlertDialog;
+import android.app.Dialog;
+import android.graphics.drawable.ColorDrawable;
+import android.view.Window;
+import android.view.WindowManager;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -16,6 +20,7 @@ import android.view.ViewGroup;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -757,8 +762,7 @@ final class TasksView {
                     iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
                     iv.setBackground(Ui.rounded(Ui.INPUT, Ui.LINE, 6, ctx));
                     String url = host.evidenceUrl(id, name);
-                    iv.setTag(url);
-                    loadImage(url, iv);
+                    loadImage(url, iv, 320);
                     LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(Ui.dp(ctx, 84), Ui.dp(ctx, 56));
                     ilp.rightMargin = Ui.dp(ctx, 6);
                     shots.addView(iv, ilp);
@@ -938,45 +942,123 @@ final class TasksView {
         dlg.show();
     }
 
-    private void loadImage(String url, ImageView iv) {
-        Bitmap cached = IMG_CACHE.get(url);
+    /** 按需下采样解码（缩略图 320px / 大图预览 2000px），避免多张 1272×2800 原图把内存吃爆。 */
+    private static Bitmap decodeSampled(byte[] bytes, int maxDim) {
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
+        int sample = 1;
+        int max = Math.max(bounds.outWidth, bounds.outHeight);
+        while (max / sample > maxDim * 2 && sample < 16) sample *= 2;
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inSampleSize = sample;
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+    }
+
+    private interface ImgCb {
+        void onResult(Bitmap bmp);
+    }
+
+    private void loadBitmap(String url, int maxDim, ImgCb cb) {
+        final String key = url + "#" + maxDim;
+        Bitmap cached = IMG_CACHE.get(key);
         if (cached != null) {
-            iv.setImageBitmap(cached);
+            cb.onResult(cached);
             return;
         }
         io.execute(() -> {
-            byte[] bytes = Api.fetchBytes(url, 12 * 1024 * 1024);
-            if (bytes == null) return;
-            Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
-            if (bmp == null) return;
-            IMG_CACHE.put(url, bmp);
-            ui.post(() -> {
-                if (url.equals(iv.getTag())) iv.setImageBitmap(bmp);
-            });
+            byte[] bytes = Api.fetchBytes(url, 16 * 1024 * 1024);
+            Bitmap bmp = bytes == null ? null : decodeSampled(bytes, maxDim);
+            if (bmp != null) IMG_CACHE.put(key, bmp);
+            final Bitmap result = bmp;
+            ui.post(() -> cb.onResult(result));
+        });
+    }
+
+    private void loadImage(String url, ImageView iv, int maxDim) {
+        final String key = url + "#" + maxDim;
+        iv.setTag(key);
+        loadBitmap(url, maxDim, bmp -> {
+            if (bmp != null && key.equals(iv.getTag()) && !bmp.isRecycled()) iv.setImageBitmap(bmp);
         });
     }
 
     private void showImageDialog(String name, String url) {
-        ImageView iv = new ImageView(ctx);
-        iv.setAdjustViewBounds(true);
-        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        iv.setBackgroundColor(0xFF000000);
-        iv.setMinimumHeight(Ui.dp(ctx, 360));
-        AlertDialog dlg = new AlertDialog.Builder(ctx)
-                .setTitle(name)
-                .setView(iv)
-                .setPositiveButton("关闭", null)
-                .setNegativeButton("保存到相册", (d, w) -> saveImageToGallery(url, name))
-                .create();
+        final Dialog dlg = new Dialog(ctx);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout root = Ui.column(ctx);
+        root.setBackgroundColor(0xFF0B0C0E);
+
+        // 顶部栏：文件名 + 保存 + 关闭（和 app 深色风格一致，不用系统灰色 AlertDialog 壳）
+        LinearLayout top = Ui.row(ctx);
+        top.setBackgroundColor(0xFF111318);
+        top.setPadding(Ui.dp(ctx, 14), Ui.dp(ctx, 9), Ui.dp(ctx, 8), Ui.dp(ctx, 9));
+        TextView title = Ui.text(ctx, name == null ? "图片预览" : name, 13, Ui.TEXT);
+        title.setSingleLine(true);
+        title.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        top.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        Button saveBtn = Ui.smallButton(ctx, "保存到相册", Ui.TEXT);
+        LinearLayout.LayoutParams slp = Ui.lpWrapWrap();
+        slp.leftMargin = Ui.dp(ctx, 8);
+        top.addView(saveBtn, slp);
+        Button closeBtn = Ui.smallButton(ctx, "关闭", Ui.TEXT);
+        LinearLayout.LayoutParams clp = Ui.lpWrapWrap();
+        clp.leftMargin = Ui.dp(ctx, 6);
+        top.addView(closeBtn, clp);
+        saveBtn.setOnClickListener(v -> saveImageToGallery(url, name));
+        closeBtn.setOnClickListener(v -> dlg.dismiss());
+        root.addView(top, Ui.lpMatchWrap());
+
+        // 图片区域：纯黑底 + 可双指缩放/双击放大/拖动查看
+        FrameLayout stage = new FrameLayout(ctx);
+        stage.setBackgroundColor(0xFF000000);
+        ZoomImageView iv = new ZoomImageView(ctx);
+        stage.addView(iv, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        TextView tip = Ui.text(ctx, "加载中…", 12, Ui.MUTED);
+        tip.setGravity(Gravity.CENTER);
+        stage.addView(tip, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        root.addView(stage, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+
+        TextView hint = Ui.text(ctx, "双指缩放 · 双击放大 / 还原 · 放大后拖动查看", 11, Ui.DIM);
+        hint.setGravity(Gravity.CENTER);
+        hint.setPadding(0, Ui.dp(ctx, 7), 0, Ui.dp(ctx, 9));
+        hint.setBackgroundColor(0xFF0B0C0E);
+        root.addView(hint, Ui.lpMatchWrap());
+
+        dlg.setContentView(root);
+        Window win = dlg.getWindow();
+        if (win != null) {
+            win.setBackgroundDrawable(new ColorDrawable(0xFF0B0C0E));
+            win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+            try {
+                win.setStatusBarColor(0xFF0B0C0E);
+                win.setNavigationBarColor(0xFF0B0C0E);
+            } catch (Exception ignored) {}
+        }
+        dlg.setOnShowListener(d -> {
+            Window w = dlg.getWindow();
+            if (w != null) {
+                w.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT);
+            }
+        });
         dlg.show();
-        loadImage(url, iv);
+        loadBitmap(url, 2000, bmp -> {
+            if (bmp == null) {
+                tip.setText("图片加载失败");
+                return;
+            }
+            tip.setVisibility(View.GONE);
+            iv.setImageBitmap(bmp);
+        });
     }
 
     /** 把验收证据图片保存到手机相册（Android 10+ 走 MediaStore，不需要额外权限）。 */
     private void saveImageToGallery(String url, String name) {
         io.execute(() -> {
             byte[] bytes = Api.fetchBytes(url, 16 * 1024 * 1024);
-            Bitmap bmp = bytes == null ? null : BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+            Bitmap bmp = bytes == null ? null : decodeSampled(bytes, 3000);
             if (bmp == null) {
                 ui.post(() -> host.toast("图片加载失败，无法保存"));
                 return;
