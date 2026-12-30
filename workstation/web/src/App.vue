@@ -5,6 +5,9 @@
          Overlay 画在右侧，底色与这里一致。整条栏是可拖动区（-webkit-app-region: drag），
          往里面加可点击控件必须单独 no-drag。 -->
     <header class="winbar">
+      <button type="button" class="winbar-menu" title="打开菜单" aria-label="打开菜单" @click="drawerOpen = !drawerOpen">
+        <Icon name="menu" :size="16" />
+      </button>
       <span class="winbar-logo"><Icon name="terminal" :size="12" /></span>
       <span class="winbar-title">Workstation</span>
       <span class="brand-sub winbar-status" :class="{ online: state.connected }">
@@ -12,9 +15,20 @@
       </span>
       <span class="winbar-sep"></span>
       <span class="winbar-view">{{ viewLabel }}</span>
+      <span class="winbar-grow"></span>
+      <button
+        v-if="isAndroidApp"
+        type="button"
+        class="winbar-server"
+        title="更换连接的电脑 / 服务器设置"
+        @click="openAndroidSettings"
+      >
+        <Icon name="phone" :size="12" /><span>服务器</span>
+      </button>
     </header>
 
-    <aside class="sidebar">
+    <div v-if="drawerOpen" class="drawer-mask" @click="drawerOpen = false"></div>
+    <aside class="sidebar" :class="{ open: drawerOpen }">
       <div class="view-tabs">
         <button class="view-tab" :class="{ active: state.view === 'tasks' }" @click="switchView('tasks')">
           <Icon name="list" :size="13" /><span>需求</span>
@@ -164,7 +178,16 @@
         <div class="task-side-hint">并行上限 {{ state.taskMax }} 条 · 与入队列无关</div>
       </div>
 
-      <div class="sidebar-foot">本地 · 仅监听 127.0.0.1</div>
+      <button
+        type="button"
+        class="sidebar-foot sidebar-foot-btn"
+        :class="{ on: state.remote.enabled }"
+        :title="state.remote.error || '手机访问：开启远程访问、查看访问令牌 / 配对二维码 / frp 配置'"
+        @click="openMobileDialog"
+      >
+        <Icon name="phone" :size="12" />
+        <span>{{ remoteSummary }}</span>
+      </button>
     </aside>
 
     <main
@@ -300,6 +323,19 @@
           :session-id="id"
           :active="id === state.activeId && state.view === 'sessions'"
         />
+      </div>
+
+      <div v-if="state.view === 'sessions' && active" class="mobile-keys" aria-label="终端辅助按键">
+        <button
+          v-for="k in MOBILE_KEYS"
+          :key="k.label"
+          type="button"
+          class="mkey"
+          :title="k.title"
+          @click="sendMobileKey(k.seq)"
+        >
+          {{ k.label }}
+        </button>
       </div>
 
       <div v-show="state.view === 'projects'" class="projects-view">
@@ -442,6 +478,7 @@
     <WorkspaceDialog v-if="showWorkspace" @close="showWorkspace = false" />
     <RenameDialog v-if="renameTarget" :session="renameTarget" @close="renameTarget = null" />
     <TaskForkDialog v-if="forkTarget" :task="forkTarget" @close="forkTarget = null" />
+    <MobileAccessDialog v-if="showMobile" @close="showMobile = false" />
   </div>
 </template>
 
@@ -457,6 +494,7 @@ import TaskForkDialog from './TaskForkDialog.vue';
 import DiffPane from './DiffPane.vue';
 import FilePreviewPane from './FilePreviewPane.vue';
 import TaskPane from './TaskPane.vue';
+import MobileAccessDialog from './MobileAccessDialog.vue';
 import {
   state,
   initClient,
@@ -484,13 +522,49 @@ import {
 import { formatDroppedPaths } from './drop.js';
 import { clampMenuPosition } from './context-menu.js';
 import { parseDayCollapse, migrateLegacyCollapsed, isDayCollapsed, toggleDayCollapsed } from './session-collapse.js';
+import { remoteStatusSummary } from './remote-access.js';
 
 const showWorkspace = ref(false);
+const showMobile = ref(false);
+const drawerOpen = ref(false);
 const renameTarget = ref(null);
 const forkTarget = ref(null);
 /** 标题栏里显示当前视图名（需求调度 / 会话 / 项目） */
 const VIEW_LABEL = { tasks: '需求调度', sessions: '会话', projects: '项目' };
 const viewLabel = computed(() => VIEW_LABEL[state.view] || '');
+const remoteSummary = computed(() => remoteStatusSummary(state.remote));
+/** Android WebView 壳注入的 JS 桥（window.WorkstationAndroid）：用于「服务器设置」返回配对页 */
+const isAndroidApp = typeof window !== 'undefined' && !!window.WorkstationAndroid;
+function openAndroidSettings() {
+  try {
+    window.WorkstationAndroid.openSettings();
+  } catch {}
+}
+function openMobileDialog() {
+  drawerOpen.value = false;
+  showMobile.value = true;
+}
+/** 手机终端辅助按键：软键盘打不出的 Esc / Tab / Ctrl+C / 方向键 / pi 滚上滚下（F9/F10） */
+const MOBILE_KEYS = [
+  { label: 'Esc', title: 'Esc', seq: '' },
+  { label: 'Tab', title: 'Tab', seq: '	' },
+  { label: '^C', title: 'Ctrl+C', seq: '' },
+  { label: '↑', title: '方向上', seq: '[A' },
+  { label: '↓', title: '方向下', seq: '[B' },
+  { label: '←', title: '方向左', seq: '[D' },
+  { label: '→', title: '方向右', seq: '[C' },
+  { label: '滚上', title: 'pi 终端向上滚（F9）', seq: '[20~' },
+  { label: '滚下', title: 'pi 终端向下滚（F10）', seq: '[21~' },
+];
+function sendMobileKey(seq) {
+  if (state.activeId) sendInput(state.activeId, seq);
+}
+watch(
+  () => [state.view, state.activeId, state.activeProjectId],
+  () => {
+    drawerOpen.value = false;
+  }
+);
 /** 右侧区域的预览：null = 日志终端；{ kind:'diff'|'file', id, path, dir } */
 const preview = ref(null);
 const FILES_OPEN_KEY = 'workstation.filesOpen';
@@ -594,6 +668,7 @@ function onTaskToastClick(t) {
 
 function switchView(view) {
   setView(view);
+  drawerOpen.value = false;
   if (view === 'projects') refreshProjects();
 }
 

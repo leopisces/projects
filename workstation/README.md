@@ -26,13 +26,22 @@ npm run start:web        # 构建前端 + 起服务 + 自动开浏览器
 npm run serve            # 只起服务（node server/index.js，默认 127.0.0.1:7788，占用时向后找）
 ```
 
+手机端 APK：`npm run build:apk`（产物 `release/WorkstationMobile.apk`，详见 `mobile/android/README.md`）。
+
 其它命令：`npm run build`（只构建前端到 `web/dist/`）、`npm run dev:web`（Vite dev server 5173，代理到 7788，URL 需带 `?token=`）、`npm test`（node:test 全量：会话存储 / PTY / WS 全流程 / 启动链路；改完只需跑 `node --test test/<本次相关>.test.js …` 定向用例，不必跑全量）。
+
+## 手机端（APK / 远程访问）
+
+- **APK**：`release/WorkstationMobile.apk`（Android 7+）；首次打开**只需输入访问密码**（默认服务器 `http://workstation.yaowoo.top` 已填好，服务器地址 / 配对令牌在「高级设置」），验证通过自动换取访问令牌并加载电脑上的 Workstation 完整界面（提交需求 / 验收确认 / 会话终端 / 附件上传）。
+- **电脑端**：侧栏底部「手机访问」→ 开启远程访问（默认 `127.0.0.1:7790` 给 frp 转发，或允许局域网直连）、设置访问密码、查看二维码 / 配对链接 / frpc 配置片段。
+- **外网**：`frpc` 把子域名 `workstation` 转发到本机 7790（frps `subDomainHost = yaowoo.top` → `http://workstation.yaowoo.top`；示例配置在弹窗里可直接复制）。
+- **授权**：所有静态页 / 接口 / WebSocket 都要令牌或密码登录后的 HttpOnly cookie；登录页输入访问密码（只存 scrypt 哈希）→ `POST /api/login` 换令牌；错误按 IP 限速。
 
 ## 架构（C/S）
 
 - **客户端**：Electron（`electron/main.cjs`）开独立窗口，启动时用本机 node 拉起本地服务子进程（`electron/launch.cjs`），解析服务打印的 `[workstation] url=…` 后加载到窗口；关窗/退出时用 `taskkill /T` 结束服务及其 cmd 进程树。
 - **打包后的 exe**：不用系统 Node —— 客户端以 `ELECTRON_RUN_AS_NODE=1` 方式把自己当 Node 用，跑 `resources/server/index.js`；`server/`、`web/dist/`、`node_modules/{ws,node-pty}` 作为 extraResources 打进 `resources/`。
-- **服务**：只监听 `127.0.0.1`（随机端口/7788），`/ws` 与 `/api/pi-dirs` 都要启动时随机生成的 token。
+- **服务**：默认只监听 `127.0.0.1`（随机端口/7788），`/ws` 与 `/api/pi-dirs` 都要启动时随机生成的 token；手机远程访问是显式开关（侧栏底部「手机访问」），开启后另起 7790 端口（默认只绑定回环给 frp 转发，也可允许局域网），全部页面 / 接口 / WebSocket 都需要授权（访问密码登录换令牌 + HttpOnly cookie，或持久化远程令牌）。
 - **数据**：会话列表存 `sessions.json` —— 开发/浏览器模式在 `workstation/data/sessions.json`；打包 exe 在 `%APPDATA%\Workstation\data\sessions.json`（`WORKSTATION_DATA_DIR` 可覆盖）；项目配置文件档位选择存同目录 `project-profiles.json`。
 
 ## 功能

@@ -1,4 +1,5 @@
 import { reactive } from 'vue';
+import { normalizeRemoteState, buildPairUrl } from './remote-access.js';
 
 export const state = reactive({
   token: '',
@@ -38,6 +39,8 @@ export const state = reactive({
   notifyPermission: 'default',
   /* 点侧标「排队中」时自增，需求页监听后把暂存队列区滚进视野（同时展开） */
   taskQueueFocusTick: 0,
+  /* 手机访问 / 远程访问状态（WS remote_status 下发） */
+  remote: normalizeRemoteState(null),
 });
 
 /** id -> { term, fit, doFit, attached } */
@@ -54,6 +57,7 @@ const pendingWorkspace = new Map();
 const pendingSessions = new Map();
 const pendingTaskFork = new Map();
 const pendingSessionFork = new Map();
+const pendingRemote = new Map();
 let messageTimer = null;
 
 export function showMessage(text) {
@@ -75,19 +79,16 @@ export function initClient() {
   const fromUrl = url.searchParams.get('token');
   if (fromUrl) sessionStorage.setItem('workstation.token', fromUrl);
   state.token = fromUrl || sessionStorage.getItem('workstation.token') || '';
-  if (!state.token) {
-    showMessage('缺少访问 token：请用启动终端里打印的链接打开（带 ?token=…）');
-    return;
-  }
+  // 没有 token 时也发起连接：登录页 / 配对链接拿到的 HttpOnly cookie 同样可以鉴权
+  // （新标签页 / 刷新后不用再把 ?token= 带在地址栏里）
   connect();
 }
 
 function connect() {
   clearTimeout(reconnectTimer);
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const ws = new WebSocket(
-    `${proto}//${location.host}/ws?token=${encodeURIComponent(state.token)}`
-  );
+  const wsUrl = `${proto}//${location.host}/ws${state.token ? `?token=${encodeURIComponent(state.token)}` : ''}`;
+  const ws = new WebSocket(wsUrl);
   socket = ws;
 
   ws.onopen = () => {
@@ -98,6 +99,7 @@ function connect() {
     send({ type: 'list' });
     send({ type: 'projects_list' });
     send({ type: 'tasks_list' });
+    send({ type: 'remote_status_get' });
     for (const pane of panes.values()) pane.attached = false;
     for (const id of state.openIds) attach(id);
     for (const id of projectPanes.keys()) send({ type: 'project_logs', id });
@@ -128,11 +130,13 @@ function connect() {
     pendingSessions.clear();
     for (const [, resolve] of pendingSessionFork) resolve(null);
     pendingSessionFork.clear();
+    for (const [, resolve] of pendingRemote) resolve(null);
+    pendingRemote.clear();
     state.sessionFetching = false;
     state.taskFetching = false;
     reconnectAttempts += 1;
     if (reconnectAttempts === 4) {
-      showMessage('连接已断开：token 可能已失效，请用启动终端里打印的新链接重新打开');
+      showMessage('连接失败：需要访问令牌或令牌已失效，请用配对链接重新打开 / 在登录页输入访问令牌');
     }
     reconnectTimer = setTimeout(connect, Math.min(5000, 500 * reconnectAttempts));
   };
@@ -383,6 +387,15 @@ function handleMessage(msg) {
       if (pane) {
         if (msg.reset) pane.reset();
         if (msg.data) pane.term.write(msg.data);
+      }
+      break;
+    }
+    case 'remote_status': {
+      if (msg.remote) state.remote = normalizeRemoteState(msg.remote);
+      if (msg.reqId && pendingRemote.has(msg.reqId)) {
+        const cb = pendingRemote.get(msg.reqId);
+        pendingRemote.delete(msg.reqId);
+        cb(msg);
       }
       break;
     }
@@ -1021,6 +1034,53 @@ export async function createProjectEntry({ id, dir = '', name, type }) {
   }
 }
 
+/** 手机访问 / 远程访问设置（enabled / lan / port / publicUrl / rotateToken） */
+export function updateRemote(patch = {}) {
+  return new Promise((resolve) => {
+    const reqId = ++reqSeq;
+    pendingRemote.set(reqId, resolve);
+    const msg = { type: 'remote_set', reqId };
+    if (patch.enabled !== undefined) msg.enabled = patch.enabled === true;
+    if (patch.lan !== undefined) msg.lan = patch.lan !== false;
+    if (patch.port !== undefined) msg.port = patch.port;
+    if (patch.publicUrl !== undefined) msg.publicUrl = patch.publicUrl;
+    if (patch.password !== undefined) msg.password = patch.password;
+    if (patch.rotateToken === true) msg.rotateToken = true;
+    if (!send(msg)) {
+      pendingRemote.delete(reqId);
+      showMessage('保存失败：服务未连接，稍后再试');
+      resolve(null);
+    }
+  });
+}
+
+/** 手机访问弹窗里的配对地址（优先服务端算好的 primaryUrl） */
+export function remotePrimaryUrl() {
+  const r = state.remote;
+  if (r.primaryUrl) return r.primaryUrl;
+  if (r.publicUrl && r.token) return buildPairUrl(r.publicUrl, r.token);
+  const lan = r.lanUrls && r.lanUrls[0];
+  return lan ? lan.url : '';
+}
+
+/** 上传附件（手机相册 / 拍照 / 文件选择）到电脑 dataDir/uploads，返回 { ok, path, ... } 或 { error } */
+export async function uploadAttachment(file) {
+  if (!file) return { error: '没有选择文件' };
+  try {
+    const q = new URLSearchParams({ token: state.token, name: file.name || 'upload.bin' });
+    const res = await fetch(`/api/upload?${q.toString()}`, {
+      method: 'POST',
+      headers: { 'Content-Type': file.type || 'application/octet-stream' },
+      body: file,
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) return { error: (data && data.error) || `上传失败（${res.status}）` };
+    return data || { error: '返回为空' };
+  } catch {
+    return { error: '网络错误' };
+  }
+}
+
 export function selectProject(id) {
   state.view = 'projects';
   state.activeProjectId = id;
@@ -1043,9 +1103,22 @@ export function setProjectProfile(id, profile) {
   send({ type: 'project_set_profile', id, profile });
 }
 
+/** 项目的访问地址：手机上不能再用 localhost（那是手机自己），要用电脑的地址 */
+export function projectUrlFor(project) {
+  if (!project || !project.port) return '';
+  const port = project.port;
+  const host = typeof location !== 'undefined' ? location.hostname : '';
+  const isLocal = !host || /^(localhost|127\.0\.0\.1|\[?::1\]?)$/i.test(host);
+  if (!isLocal && location.protocol === 'http:') return `http://${host}:${port}`;
+  const lan = state.remote && Array.isArray(state.remote.lanUrls) ? state.remote.lanUrls[0] : null;
+  if (lan && lan.host) return `http://${lan.host}:${port}`;
+  if (!isLocal) return `http://${host}:${port}`;
+  return `http://localhost:${port}`;
+}
+
 export function openProjectUrl(project) {
-  if (!project || !project.port) return;
-  window.open(`http://localhost:${project.port}`, '_blank');
+  const url = projectUrlFor(project);
+  if (url) window.open(url, '_blank');
 }
 
 export function registerProjectPane(id, pane) {

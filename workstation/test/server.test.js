@@ -121,9 +121,31 @@ test('HTTP: 静态页 + /api/pi-dirs 鉴权 + 目录穿越拒绝', async (t) => 
     safeRm(dataDir, { recursive: true, force: true });
   });
 
-  const root = await fetch(`http://127.0.0.1:${srv.port}/`);
+  // 静态页 / 静态资源也要授权：没 token → 401 登录页；带 token → 200 + 下发 HttpOnly cookie
+  const noAuthRoot = await fetch(`http://127.0.0.1:${srv.port}/`);
+  assert.equal(noAuthRoot.status, 401);
+  assert.match(await noAuthRoot.text(), /需要访问密码/);
+
+  const root = await fetch(`http://127.0.0.1:${srv.port}/?token=testtoken`);
   assert.equal(root.status, 200);
   assert.match(await root.text(), /workstation-ok/);
+  const setCookie = root.headers.get('set-cookie') || '';
+  assert.match(setCookie, /ws_token=testtoken/);
+  assert.match(setCookie, /HttpOnly/);
+  assert.match(setCookie, /SameSite=Lax/);
+  const cookie = setCookie.split(';')[0];
+
+  // 浏览器加载 /assets/* 带不上 ?token= → 靠 cookie；没 cookie → 401
+  fs.writeFileSync(path.join(distDir, 'app.js'), 'console.log(1);');
+  const asset = await fetch(`http://127.0.0.1:${srv.port}/app.js`, { headers: { cookie } });
+  assert.equal(asset.status, 200);
+  assert.match(await asset.text(), /console\.log/);
+  const assetNoAuth = await fetch(`http://127.0.0.1:${srv.port}/app.js`);
+  assert.equal(assetNoAuth.status, 401);
+
+  const badTokenRoot = await fetch(`http://127.0.0.1:${srv.port}/?token=wrong`);
+  assert.equal(badTokenRoot.status, 401);
+  assert.match(await badTokenRoot.text(), /访问令牌无效/);
 
   const unauth = await fetch(`http://127.0.0.1:${srv.port}/api/pi-dirs`);
   assert.equal(unauth.status, 401);
@@ -132,7 +154,7 @@ test('HTTP: 静态页 + /api/pi-dirs 鉴权 + 目录穿越拒绝', async (t) => 
   assert.equal(auth.status, 200);
   assert.ok(Array.isArray(await auth.json()));
 
-  const traversal = await fetch(`http://127.0.0.1:${srv.port}/..%2f..%2fpackage.json`);
+  const traversal = await fetch(`http://127.0.0.1:${srv.port}/..%2f..%2fpackage.json?token=testtoken`);
   assert.ok([403, 404].includes(traversal.status));
 });
 

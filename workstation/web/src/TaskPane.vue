@@ -25,7 +25,7 @@
           class="composer-input"
           rows="2"
           spellcheck="false"
-          placeholder="把需求贴在这里… 多条空一行，或写成列表（1. / -）；可拖入 / Ctrl+V 粘贴文件，Alt+V 粘贴截图"
+          placeholder="把需求贴在这里… 多条空一行，或写成列表（1. / -）；可拖入 / Ctrl+V 粘贴文件，Alt+V 粘贴截图，或点「附件」上传图片/文件"
           @input="autoGrow"
           @keydown="onKeydown"
           @paste="onPaste"
@@ -39,6 +39,17 @@
               </select>
               <Icon name="chevron" :size="11" class="select-arrow" />
             </label>
+            <button
+              type="button"
+              class="opt-toggle attach-btn"
+              :disabled="uploading > 0 || !state.connected"
+              title="上传附件：手机可从相册选图 / 拍照 / 选文件，上传到电脑后把路径插进需求"
+              @click="pickAttachment"
+            >
+              <Icon name="paperclip" :size="12" />
+              <span>{{ uploading > 0 ? `上传中 ${uploading}…` : '附件' }}</span>
+            </button>
+            <input ref="fileEl" class="attach-input" type="file" multiple @change="onPickFiles" />
             <span class="composer-tip">完成后先验收 · 确认后才提交推送</span>
           </div>
           <div class="composer-actions">
@@ -433,6 +444,7 @@ import {
   toggleTaskAutoRun,
   loadMoreTasks,
   showMessage,
+  uploadAttachment,
 } from './client.js';
 import { splitRequirements, parseRequirementItem } from './task-input.js';
 import { formatDroppedPaths } from './drop.js';
@@ -449,6 +461,9 @@ const filter = ref('all');
 const expanded = ref(new Set());
 const nowTick = ref(Date.now());
 const submitting = ref(false);
+const fileEl = ref(null);
+/** 正在上传的附件数量（>0 时按钮显示「上传中…」） */
+const uploading = ref(0);
 
 /* 验收证据 .md 弹窗预览（{ taskId, file } 或 null） */
 const evidencePreview = ref(null);
@@ -638,6 +653,43 @@ function autoGrow() {
   el.style.height = `${Math.min(220, Math.max(68, el.scrollHeight))}px`;
 }
 
+function pickAttachment() {
+  const el = fileEl.value;
+  if (!el) return;
+  try {
+    el.value = '';
+  } catch {}
+  el.click();
+}
+
+async function uploadFilesToDraft(files) {
+  const list = Array.from(files || []);
+  if (!list.length) return;
+  uploading.value += list.length;
+  const paths = [];
+  const errors = [];
+  try {
+    for (const f of list) {
+      const r = await uploadAttachment(f);
+      if (r && r.ok && r.path) paths.push(r.path);
+      else errors.push((r && r.error) || `上传失败：${(f && f.name) || '文件'}`);
+      uploading.value = Math.max(0, uploading.value - 1);
+    }
+  } finally {
+    uploading.value = 0;
+  }
+  if (paths.length) {
+    insertIntoDraft(formatDroppedPaths(paths));
+    showMessage(`已上传 ${paths.length} 个附件，路径已插入需求`);
+  }
+  if (errors.length) showMessage(errors[0]);
+}
+
+function onPickFiles(ev) {
+  const files = ev && ev.target ? ev.target.files : null;
+  uploadFilesToDraft(files);
+}
+
 function onKeydown(ev) {
   if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') {
     ev.preventDefault();
@@ -746,10 +798,12 @@ function onPaste(ev) {
     if (paths.length) insertIntoDraft(formatDroppedPaths(paths));
     return;
   }
-  // 剪贴板里的截图 / 图片：Chromium 给的 File 没有磁盘路径 → 字节送主进程落临时 PNG 再插入真实路径
+  // 剪贴板里的截图 / 图片：Electron 里字节送主进程落临时 PNG 再插入真实路径；
+  // 手机浏览器 / WebView 没有 Electron preload → 直接上传到电脑 dataDir/uploads 再插入路径
   const api = workstationApi();
   if (!api || typeof api.saveClipboardImage !== 'function') {
     if (paths.length) insertIntoDraft(formatDroppedPaths(paths));
+    if (imageFiles.length) uploadFilesToDraft(imageFiles);
     return;
   }
   Promise.all(

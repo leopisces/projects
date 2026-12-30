@@ -32,6 +32,8 @@ import {
 } from './task-settings.js';
 import { buildTaskPrompt, classifySettledText } from './task-prompt.js';
 import { archiveTaskSession, defaultTaskArchiveScript, resolveTaskPiSessionFile } from './task-archive.js';
+import { RemoteAccess, DEFAULT_REMOTE_PORT, normalizeRemotePort } from './remote-access.js';
+import { readBodyBuffer, saveUpload, UPLOAD_MAX_BYTES } from './uploads.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const ROOT = path.resolve(path.dirname(__filename), '..');
@@ -58,6 +60,7 @@ const MIME_TYPES = {
   '.woff': 'font/woff',
   '.woff2': 'font/woff2',
   '.map': 'application/json',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
 };
 
 function json(res, status, body) {
@@ -223,6 +226,7 @@ export async function startServer(options = {}) {
   const requestedPort = options.port ?? 7788;
   const dataDir = path.resolve(options.dataDir ?? DEFAULT_DATA_DIR);
   const distDir = path.resolve(options.distDir ?? DEFAULT_DIST_DIR);
+  const uploadMaxBytes = options.uploadMaxBytes ?? UPLOAD_MAX_BYTES;
   const token = options.token ?? crypto.randomBytes(16).toString('hex');
   const homeDir = options.homeDir ?? os.homedir();
   // 终端滚轮（pi fullscreen）走 F9/F10 逐行滚动：保证用户 pi keybindings 里这两个动作有绑定（幂等合并，不覆盖自定义）
@@ -965,6 +969,8 @@ export async function startServer(options = {}) {
   const taskExtensionPath =
     options.taskExtensionPath ?? path.join(path.dirname(__filename), 'pi-ext', 'workstation-auto-task.js');
   let boundPort = null;
+  /** 手机远程访问（默认关闭；dataDir/remote-access.json 持久化） */
+  let remoteAccess = null;
   let closing = false;
   let pumpTimer = null;
   let autoRunTimer = null;
@@ -2306,6 +2312,43 @@ export async function startServer(options = {}) {
         return;
       }
 
+      case 'remote_status_get': {
+        send(ws, { type: 'remote_status', remote: remoteAccess.status() });
+        return;
+      }
+
+      case 'remote_set': {
+        // 手机远程访问设置：enabled / port / publicUrl / rotateToken（校验失败回 error 且不改配置）
+        const patch = {};
+        if (msg.enabled !== undefined) patch.enabled = msg.enabled === true;
+        if (msg.lan !== undefined) patch.lan = msg.lan !== false;
+        if (msg.port !== undefined) patch.port = msg.port;
+        if (msg.publicUrl !== undefined) patch.publicUrl = msg.publicUrl;
+        if (msg.password !== undefined) patch.password = msg.password;
+        if (msg.rotateToken === true) patch.rotateToken = true;
+        remoteAccess
+          .applyPatch(patch)
+          .then((out) => {
+            send(ws, {
+              type: 'remote_status',
+              reqId: msg.reqId,
+              ok: out.ok,
+              error: out.error || '',
+              remote: out.status,
+            });
+          })
+          .catch((err) => {
+            send(ws, {
+              type: 'remote_status',
+              reqId: msg.reqId,
+              ok: false,
+              error: String((err && err.message) || err),
+              remote: remoteAccess.status(),
+            });
+          });
+        return;
+      }
+
       default:
         send(ws, { type: 'error', message: `未知消息类型：${msg.type}` });
     }
@@ -2324,6 +2367,7 @@ export async function startServer(options = {}) {
       total: sessionsPage.total,
     });
     send(ws, tasksPayload());
+    send(ws, { type: 'remote_status', remote: remoteAccess ? remoteAccess.status() : null });
     ws.on('message', (raw) => {
       let msg;
       try {
@@ -2399,7 +2443,213 @@ export async function startServer(options = {}) {
     fs.createReadStream(filePath).pipe(res);
   }
 
-  const server = http.createServer((req, res) => {
+  function safeTokenEqual(a, b) {
+    if (typeof a !== 'string' || typeof b !== 'string') return false;
+    const ba = Buffer.from(a);
+    const bb = Buffer.from(b);
+    if (ba.length !== bb.length) return false;
+    try {
+      return crypto.timingSafeEqual(ba, bb);
+    } catch {
+      return false;
+    }
+  }
+
+  /** 本地 token（每次启动随机）或手机远程访问 token（持久化）都算通过鉴权（常量时间比较） */
+  function isAuthorized(t) {
+    if (typeof t !== 'string' || !t) return false;
+    if (safeTokenEqual(t, token)) return true;
+    const remoteToken = remoteAccess && remoteAccess.token();
+    return !!(remoteToken && safeTokenEqual(t, remoteToken));
+  }
+
+  /** 静态资源请求带不上 ?token=（浏览器加载 /assets/* 只带 cookie）→ 通过登录页拿到的 HttpOnly cookie 鉴权 */
+  function cookieToken(req) {
+    const raw = String((req && req.headers && req.headers.cookie) || '');
+    for (const part of raw.split(';')) {
+      const eq = part.indexOf('=');
+      if (eq < 0) continue;
+      if (part.slice(0, eq).trim() !== 'ws_token') continue;
+      const v = part.slice(eq + 1).trim();
+      try {
+        return decodeURIComponent(v);
+      } catch {
+        return v;
+      }
+    }
+    return '';
+  }
+
+  /** 登录 cookie 下发：值就是当前访问令牌（HttpOnly + SameSite=Lax，令牌重置后自动失效） */
+  function authCookieHeader(value) {
+    return `ws_token=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000`;
+  }
+
+  /* ---------- 鉴权失败限速（防公网令牌爆破；按来源 IP，frp 后面取 X-Forwarded-For 第一段） ---------- */
+  const AUTH_FAIL_WINDOW_MS = 60 * 1000;
+  const AUTH_FAIL_LIMIT = 20;
+  const AUTH_BLOCK_MS = 60 * 1000;
+  const authFailures = new Map();
+
+  function requestClientKey(req) {
+    const xff = String((req.headers && req.headers['x-forwarded-for']) || '').split(',')[0].trim();
+    return xff || (req.socket && req.socket.remoteAddress) || 'unknown';
+  }
+
+  function authBlocked(req) {
+    const rec = authFailures.get(requestClientKey(req));
+    if (!rec) return false;
+    const now = Date.now();
+    if (rec.blockedUntil && rec.blockedUntil > now) return true;
+    if (now - rec.firstAt > AUTH_FAIL_WINDOW_MS) authFailures.delete(requestClientKey(req));
+    return false;
+  }
+
+  function noteAuthFailure(req) {
+    const key = requestClientKey(req);
+    const now = Date.now();
+    let rec = authFailures.get(key);
+    if (!rec || now - rec.firstAt > AUTH_FAIL_WINDOW_MS) {
+      rec = { firstAt: now, count: 0, blockedUntil: 0 };
+    }
+    rec.count += 1;
+    if (rec.count >= AUTH_FAIL_LIMIT) rec.blockedUntil = now + AUTH_BLOCK_MS;
+    authFailures.set(key, rec);
+    if (authFailures.size > 1000) {
+      for (const [k, v] of authFailures) {
+        if ((v.blockedUntil || v.firstAt + AUTH_FAIL_WINDOW_MS) < now) authFailures.delete(k);
+      }
+    }
+  }
+
+  function noteAuthSuccess(req) {
+    authFailures.delete(requestClientKey(req));
+  }
+
+  /** 同源检查：用 cookie 免 token 访问时，浏览器请求的 Origin 必须和当前 Host 一致（防跨站 WebSocket / 请求伪造） */
+  function sameOriginRequest(req) {
+    const origin = req.headers && req.headers.origin;
+    if (!origin) return true; // curl / 原生客户端不带 Origin
+    try {
+      const u = new URL(origin);
+      const host = String((req.headers && (req.headers['x-forwarded-host'] || req.headers.host)) || '')
+        .split(',')[0]
+        .trim()
+        .toLowerCase();
+      return !!host && u.host.toLowerCase() === host;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * API / WS 鉴权：query token 有效，或者没有传 token 时用登录页下发的 HttpOnly cookie（同源才认）。
+   * 成功清零失败计数，失败累计（超限后一段时间内直接 429）。
+   */
+  function checkAuth(req, presented) {
+    if (isAuthorized(presented)) {
+      noteAuthSuccess(req);
+      return true;
+    }
+    if ((!presented || presented === '') && isAuthorized(cookieToken(req)) && sameOriginRequest(req)) {
+      noteAuthSuccess(req);
+      return true;
+    }
+    noteAuthFailure(req);
+    return false;
+  }
+
+  function escapeHtmlText(v) {
+    return String(v ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  /** 静态页鉴权失败时的登录页：输入访问密码（或配对令牌）→ /api/login 验证 → 下发 HttpOnly cookie 进入应用 */
+  function serveAuthPage(res, message = '') {
+    const errStyle = message ? '' : ' style="display:none"';
+    const html = `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Workstation · 需要访问密码</title>
+<style>
+  html,body{margin:0;height:100%;background:#111214;color:#d4d5d9;font-family:'Segoe UI','Microsoft YaHei UI',system-ui,sans-serif}
+  body{display:flex;align-items:center;justify-content:center;padding:24px}
+  .box{width:100%;max-width:360px;background:#1b1c20;border:1px solid #292a2f;border-radius:14px;padding:24px 22px;box-shadow:0 16px 40px rgba(0,0,0,.5)}
+  .logo{width:36px;height:36px;border-radius:9px;background:linear-gradient(140deg,#5a9bff,#6d5dfc);display:flex;align-items:center;justify-content:center;font-weight:700;color:#fff;margin-bottom:14px}
+  h1{margin:0 0 6px;font-size:17px;color:#f2f3f5}
+  p{margin:0 0 16px;font-size:12.5px;color:#8b8d94;line-height:1.6}
+  input{width:100%;box-sizing:border-box;padding:11px 12px;border-radius:8px;border:1px solid #3a3c43;background:#131417;color:#f2f3f5;font-size:15px;outline:none}
+  input:focus{border-color:#4a8df8;box-shadow:0 0 0 3px rgba(74,141,248,.16)}
+  button{width:100%;margin-top:12px;padding:11px 12px;border-radius:8px;border:1px solid rgba(110,170,255,.45);background:linear-gradient(180deg,#4f93fb,#2f76e0);color:#fff;font-size:14px;cursor:pointer}
+  button:disabled{opacity:.6}
+  .auth-err{color:#ffb4ba;font-size:12px;margin:10px 0 0}
+  .hint{margin:14px 0 0;font-size:11.5px;color:#64666d;line-height:1.6}
+</style>
+</head>
+<body>
+  <form id="login-form" class="box" autocomplete="on">
+    <div class="logo">W</div>
+    <h1>Workstation 需要访问密码</h1>
+    <p>请输入电脑端「手机访问」里设置的访问密码（验证通过会自动换取访问令牌）；也可以直接粘贴配对令牌。手机 APK 首次也只需要输入密码。</p>
+    <input id="password" type="password" name="password" placeholder="访问密码" autocomplete="current-password" autofocus>
+    <div id="err" class="auth-err"${errStyle}>${escapeHtmlText(message)}</div>
+    <button type="submit" id="submit">进入 Workstation</button>
+    <p class="hint">验证成功后 30 天内免输入（HttpOnly Cookie）；令牌 / 密码重置后旧授权立即失效。</p>
+  </form>
+  <script>
+    (function () {
+      var form = document.getElementById('login-form');
+      var input = document.getElementById('password');
+      var err = document.getElementById('err');
+      var btn = document.getElementById('submit');
+      function show(msg) {
+        err.textContent = msg;
+        err.style.display = 'block';
+      }
+      form.addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        var pwd = input.value.trim();
+        if (!pwd) { show('请输入访问密码'); return; }
+        btn.disabled = true;
+        btn.textContent = '验证中…';
+        fetch('/api/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password: pwd }),
+        })
+          .then(function (r) { return r.json().catch(function () { return {}; }).then(function (b) { return { ok: r.ok, body: b }; }); })
+          .then(function (res) {
+            if (res.ok && res.body && res.body.ok) { location.replace('/'); return; }
+            show((res.body && res.body.error) || '访问密码不对');
+            btn.disabled = false;
+            btn.textContent = '进入 Workstation';
+          })
+          .catch(function () {
+            show('网络错误，请稍后再试');
+            btn.disabled = false;
+            btn.textContent = '进入 Workstation';
+          });
+      });
+    })();
+  </script>
+</body>
+</html>`;
+    res.writeHead(401, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+    });
+    res.end(html);
+  }
+
+  function handleHttpRequest(req, res) {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Frame-Options', 'DENY');
     let url;
     try {
       url = new URL(req.url, 'http://localhost');
@@ -2408,8 +2658,40 @@ export async function startServer(options = {}) {
       res.end();
       return;
     }
+    if (authBlocked(req)) {
+      json(res, 429, { error: '访问尝试次数过多，请稍后再试' });
+      return;
+    }
+    if (url.pathname === '/api/login') {
+      if (req.method !== 'POST') {
+        res.writeHead(405);
+        res.end();
+        return;
+      }
+      readJsonBody(req, 16 * 1024)
+        .then((body) => {
+          const raw = typeof body?.password === 'string' ? body.password : '';
+          const password = raw.slice(0, 256).trim();
+          if (!password) {
+            json(res, 400, { ok: false, error: '请输入访问密码' });
+            return;
+          }
+          const ok = remoteAccess.verifyPassword(password) || isAuthorized(password);
+          if (!ok) {
+            noteAuthFailure(req);
+            json(res, 401, { ok: false, error: '访问密码不对' });
+            return;
+          }
+          noteAuthSuccess(req);
+          const accessToken = remoteAccess.token();
+          res.setHeader('Set-Cookie', authCookieHeader(accessToken));
+          json(res, 200, { ok: true, token: accessToken });
+        })
+        .catch((err) => json(res, 400, { ok: false, error: String((err && err.message) || err) }));
+      return;
+    }
     if (url.pathname === '/api/pi-dirs') {
-      if (url.searchParams.get('token') !== token) {
+      if (!checkAuth(req, url.searchParams.get('token'))) {
         json(res, 401, { error: 'unauthorized' });
         return;
       }
@@ -2417,7 +2699,7 @@ export async function startServer(options = {}) {
       return;
     }
     if (url.pathname === '/api/project-diff') {
-      if (url.searchParams.get('token') !== token) {
+      if (!checkAuth(req, url.searchParams.get('token'))) {
         json(res, 401, { error: 'unauthorized' });
         return;
       }
@@ -2427,7 +2709,7 @@ export async function startServer(options = {}) {
       return;
     }
     if (url.pathname === '/api/project-tree' || url.pathname === '/api/project-file') {
-      if (url.searchParams.get('token') !== token) {
+      if (!checkAuth(req, url.searchParams.get('token'))) {
         json(res, 401, { error: 'unauthorized' });
         return;
       }
@@ -2438,7 +2720,7 @@ export async function startServer(options = {}) {
       return;
     }
     if (url.pathname === '/api/project-file-save') {
-      if (url.searchParams.get('token') !== token) {
+      if (!checkAuth(req, url.searchParams.get('token'))) {
         json(res, 401, { error: 'unauthorized' });
         return;
       }
@@ -2454,7 +2736,7 @@ export async function startServer(options = {}) {
       return;
     }
     if (url.pathname === '/api/project-entry-create') {
-      if (url.searchParams.get('token') !== token) {
+      if (!checkAuth(req, url.searchParams.get('token'))) {
         json(res, 401, { error: 'unauthorized' });
         return;
       }
@@ -2469,8 +2751,34 @@ export async function startServer(options = {}) {
         .catch((err) => json(res, 400, { error: String((err && err.message) || err) }));
       return;
     }
+    if (url.pathname === '/api/upload') {
+      if (!checkAuth(req, url.searchParams.get('token'))) {
+        json(res, 401, { error: 'unauthorized' });
+        return;
+      }
+      if (req.method !== 'POST') {
+        res.writeHead(405);
+        res.end();
+        return;
+      }
+      const rawName = url.searchParams.get('name') || '';
+      const contentType = String(req.headers['content-type'] || '');
+      readBodyBuffer(req, uploadMaxBytes)
+        .then((buffer) => {
+          const saved = saveUpload({ dataDir, name: rawName, contentType, buffer });
+          json(res, 200, { ok: true, ...saved });
+        })
+        .catch((err) => {
+          if (err && err.code === 'TOO_LARGE') {
+            json(res, 413, { error: `文件太大（上限 ${Math.max(1, Math.round(uploadMaxBytes / 1024 / 1024))}MB）` });
+          } else {
+            json(res, 400, { error: String((err && err.message) || err) });
+          }
+        });
+      return;
+    }
     if (url.pathname === '/api/task-evidence') {
-      if (url.searchParams.get('token') !== token) {
+      if (!checkAuth(req, url.searchParams.get('token'))) {
         json(res, 401, { error: 'unauthorized' });
         return;
       }
@@ -2508,7 +2816,7 @@ export async function startServer(options = {}) {
       return;
     }
     if (url.pathname === '/api/task-event') {
-      if (url.searchParams.get('token') !== token) {
+      if (!checkAuth(req, url.searchParams.get('token'))) {
         json(res, 401, { error: 'unauthorized' });
         return;
       }
@@ -2528,10 +2836,38 @@ export async function startServer(options = {}) {
       res.end();
       return;
     }
+    // 静态资源也要授权：?token= 有效则下发 HttpOnly cookie（页面 /assets/* 之后靠 cookie）；
+    // 没有 / 无效 token 时给登录页（输入令牌）而不是直接吐应用壳子
+    const presented = url.searchParams.get('token');
+    let authed = false;
+    if (presented !== null && presented !== '') {
+      if (isAuthorized(presented)) {
+        authed = true;
+        noteAuthSuccess(req);
+        res.setHeader('Set-Cookie', authCookieHeader(presented));
+      } else {
+        noteAuthFailure(req);
+      }
+    } else if (isAuthorized(cookieToken(req))) {
+      authed = true;
+      noteAuthSuccess(req);
+    }
+    if (!authed) {
+      if (url.pathname === '/' || url.pathname === '/index.html') {
+        serveAuthPage(res, presented ? '访问令牌无效，请重新输入密码或令牌。' : '');
+      } else {
+        res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end('unauthorized');
+      }
+      return;
+    }
     serveStatic(req, res, url.pathname);
-  });
+  }
 
-  server.on('upgrade', (req, socket, head) => {
+  const server = http.createServer(handleHttpRequest);
+
+  /** WS 升级（本地监听与远程访问监听共用；opts.remote=true 的连接在关闭 / 重置令牌时会被踢掉） */
+  function handleUpgrade(req, socket, head, opts = {}) {
     let url;
     try {
       url = new URL(req.url, 'http://localhost');
@@ -2539,12 +2875,50 @@ export async function startServer(options = {}) {
       socket.destroy();
       return;
     }
-    if (url.pathname !== '/ws' || url.searchParams.get('token') !== token) {
+    if (authBlocked(req)) {
+      socket.write('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    if (url.pathname !== '/ws') {
+      socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    if (!checkAuth(req, url.searchParams.get('token'))) {
       socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
       socket.destroy();
       return;
     }
-    wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      if (opts.remote) ws.isRemote = true;
+      wss.emit('connection', ws, req);
+    });
+  }
+
+  server.on('upgrade', (req, socket, head) => handleUpgrade(req, socket, head, { remote: false }));
+
+  const remoteDefaultPort =
+    normalizeRemotePort(options.remotePort) ??
+    normalizeRemotePort(process.env.WORKSTATION_REMOTE_PORT) ??
+    DEFAULT_REMOTE_PORT;
+  remoteAccess = new RemoteAccess({
+    dataDir,
+    defaultPort: remoteDefaultPort,
+    onRequest: handleHttpRequest,
+    onUpgrade: (req, socket, head, opts) => handleUpgrade(req, socket, head, opts),
+    kickRemoteClients: () => {
+      for (const client of wss.clients) {
+        if (client.isRemote) {
+          try {
+            client.terminate();
+          } catch {}
+        }
+      }
+    },
+    broadcast: (status) => broadcastAll({ type: 'remote_status', remote: status }),
+    getLocalBase: () => (boundPort ? `http://127.0.0.1:${boundPort}` : ''),
+    interfaces: options.networkInterfaces,
   });
 
   // 端口被占用时依次向后找（port=0 时由系统分配）
@@ -2573,12 +2947,19 @@ export async function startServer(options = {}) {
 
   const url = `http://${host}:${actualPort}/?token=${token}`;
   boundPort = actualPort;
+  // 上次开着手机远程访问 → 恢复监听（端口被占自动往后找，失败只记 status.error，不影响本地服务）
+  try {
+    await remoteAccess.start();
+  } catch {}
   schedulePump();
   // 配置里自动执行是开着的 → 恢复定时扫描（启动时先不立即扫，等一个间隔）
   if (taskSettings.get().autoRun) scheduleAutoRunTimer();
 
   async function close() {
     closing = true;
+    try {
+      await remoteAccess.close();
+    } catch {}
     if (pumpTimer) clearTimeout(pumpTimer);
     pumpTimer = null;
     stopAutoRunTimer();
@@ -2649,6 +3030,7 @@ export async function startServer(options = {}) {
     tasks: taskStore,
     taskQueue,
     taskSettings,
+    remoteAccess,
     scanQueuedTasks,
     close,
   };

@@ -4,3 +4,4 @@ web/dist/
 release/
 *.log
 *.tmp
+mobile/android/build/
