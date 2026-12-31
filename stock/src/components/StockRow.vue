@@ -1,6 +1,7 @@
 <script setup>
 import { computed } from 'vue'
 import { fmtNumber, fmtPct, fmtBigMoney, pnlTone } from '../lib/format.js'
+import { analyzeFundamentals } from '../lib/screen.js'
 
 const props = defineProps({
   row: { type: Object, required: true },
@@ -20,6 +21,9 @@ const buyZoneText = computed(() => (plan.value?.buyZone ? `${f2(plan.value.buyZo
 const targetsText = computed(() => (plan.value?.targets?.length ? plan.value.targets.map(f2).join(' / ') : ''))
 const strengths = computed(() => score.value?.strengths || [])
 const risks = computed(() => score.value?.risks || [])
+// 逐支基本面分析：每只票逐个参数对照标准 → 评级 A/B/C/D（悬停看总结）
+const fund = computed(() => (props.mode === 'etf' ? null : analyzeFundamentals(props.row)))
+const fundLabel = { A: 'A · 全达标', B: 'B · 1 项警示', C: 'C · 2 项警示', D: 'D · 多项警示' }
 </script>
 
 <template>
@@ -47,6 +51,7 @@ const risks = computed(() => score.value?.risks || [])
         <span>时机 <b>{{ row.tech?.plan?.label || '—' }}</b></span>
       </span>
       <span class="cell-facts num" v-else>
+        <span class="fund-badge" :class="'f-' + fund.grade" :title="fund.summary">基本面 <b>{{ fund.grade }}</b><!-- {{ fundLabel[fund.grade] || '数据不足' }} --></span>
         <span>ROE <b>{{ row.roe == null ? '—' : fmtNumber(row.roe, 1) + '%' }}</b></span>
         <span>PE <b>{{ pe == null ? '—' : fmtNumber(pe, 1) }}</b></span>
         <span>股息 <b>{{ row.divYield == null ? '—' : fmtNumber(row.divYield, 2) + '%' }}</b></span>

@@ -44,11 +44,11 @@ const pendingBuy = (over = {}) => ({
   ...over,
 })
 
-const screenRow = (symbol, name, price, score = 75) => ({
+const screenRow = (symbol, name, price, score = 75, industry = '测试') => ({
   symbol,
   code: symbol.slice(2),
   name,
-  industry: '测试',
+  industry,
   price,
   score: { total: score },
   tech: {
@@ -126,7 +126,7 @@ test('applyPaperFills：挂单触发时可用资金不够 → 自动撤单、不
 
 test('generateSimPortfolio：只用可用资金；买满后再点生成不再买、不能透支', async () => {
   reset(1000)
-  screenState.rows = [screenRow('sh600236', '桂冠电力', 9.75, 74.2), screenRow('sh603444', '吉比特', 338.42, 81.2)]
+  screenState.rows = [screenRow('sh600236', '桂冠电力', 9.75, 74.2, '电力'), screenRow('sh603444', '吉比特', 338.42, 81.2, '游戏Ⅱ')]
   const first = await generateSimPortfolio({ capitalTotal: 1000, maxPositions: 10 })
   assert.ok(first)
   assert.equal(first.cashAvailable, 1000)

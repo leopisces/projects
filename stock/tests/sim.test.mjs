@@ -34,7 +34,7 @@ function row(over = {}) {
     symbol: over.symbol || 'sh600000',
     code: '600000',
     name: over.name || '案例银行',
-    industry: '银行',
+    industry: over.industry || '银行',
     price: over.price ?? 10,
     score: { total: over.score ?? 80 },
     tech: over.tech === null ? null : { ok: true, plan, levels: { resistance: [11, 11.8] } },
@@ -48,11 +48,11 @@ test('默认口径：总资金 100 万、最多 10 只、留 5% 现金、单只�
   assert.equal(SIM_DEFAULTS.maxWeightPct, 20)
 })
 
-test('planSimOrders：资金自适应（1 手铺底 → 余钱按评分加权加仓，单只 20% 上限）+ stance 定委托类型', () => {
+test('planSimOrders：资金自适应（1 手铺底 → 余钱按 评分×波动率倒数 加权加仓，单只 20% / 单笔风险 2% 上限）+ stance 定委托类型', () => {
   const rows = [
-    row({ symbol: 'sh600000', name: '回踩到位股', price: 10, score: 80 }),
-    row({ symbol: 'sh600001', name: '等回踩股', price: 12, score: 60, plan: { stance: 'wait_pullback', label: '等回踩', buyZone: [10.5, 11.0], targets: [14, 15] } }),
-    row({ symbol: 'sh600002', name: '等突破股', price: 9.5, score: 20, plan: { stance: 'breakout_watch', label: '等突破', buyZone: null, targets: [10.4, 11] } }),
+    row({ symbol: 'sh600000', name: '回踩到位股', price: 10, score: 80, industry: '银行' }),
+    row({ symbol: 'sh600001', name: '等回踩股', price: 12, score: 60, industry: '白酒', plan: { stance: 'wait_pullback', label: '等回踩', buyZone: [10.5, 11.0], targets: [14, 15] } }),
+    row({ symbol: 'sh600002', name: '等突破股', price: 9.5, score: 20, industry: '电力', plan: { stance: 'breakout_watch', label: '等突破', buyZone: null, targets: [10.4, 11] } }),
     row({ symbol: 'sh600003', name: '观望股', price: 8, score: 90, plan: { stance: 'avoid', label: '观望（趋势走坏）' } }),
     row({ symbol: 'sh600004', name: '无数据', price: 20, score: 70, tech: null }),
   ]
@@ -77,15 +77,15 @@ test('planSimOrders：资金自适应（1 手铺底 → 余钱按评分加权加
   const lim = orders[1]
   assert.equal(lim.orderType, 'limit')
   assert.equal(lim.triggerPrice, 11)
-  assert.ok(lim.budget <= 200000)
-  assert.ok(lim.qty >= 18000, '评分第二 → 也加到接近 20 万上限')
+  assert.equal(lim.qty, 11100, '止损距离 16.4% → 单笔风险 ≤ 2% 总资金（2 万）封顶：11100 × (11−9.2) ≤ 20000')
+  assert.equal(lim.budget, 122136.47)
   assert.match(lim.reason, /挂限价 11/)
 
   const stop = orders[2]
   assert.equal(stop.orderType, 'stop')
   assert.equal(stop.triggerPrice, 10.4)
-  assert.ok(stop.budget <= 200000 && stop.budget > 100000, '评分最低 → 按权重分到约 11.9 万')
-  assert.ok(stop.qty >= 11400)
+  assert.equal(stop.qty, 10200)
+  assert.equal(stop.budget, 106112.32)
   assert.match(stop.reason, /等突破/)
 
   assert.equal(orders[3].status, 'skipped')
@@ -93,8 +93,8 @@ test('planSimOrders：资金自适应（1 手铺底 → 余钱按评分加权加
   assert.equal(orders[4].status, 'skipped')
   assert.match(orders[4].reason, /数据不足/)
 
-  assert.equal(allocated, 515708.27, '余钱按 80:60:20 权重加仓后的实际投入')
-  assert.equal(simAllocated(orders), 515708.27)
+  assert.equal(allocated, 427305.28, '1 手铺底 + 余钱按 评分×波动率倒数 加仓（受单只 20% / 单笔风险 2% 约束）')
+  assert.equal(simAllocated(orders), 427305.28)
 })
 
 test('planSimOrders：不固定只数 / 不硬摊——小资金按推荐优先级买到买得起为止', () => {
@@ -115,9 +115,9 @@ test('planSimOrders：不固定只数 / 不硬摊——小资金按推荐优先�
 
   // 2 万：逐只 1 手，能买 2 只（美的 9444 + 桂冠 980），不硬摊
   const r2 = planSimOrders([
-    row({ symbol: 'sh600900', name: '贵', price: 94.39, score: 77.7 }),
-    row({ symbol: 'sh600901', name: '中', price: 47.13, score: 77.5 }),
-    row({ symbol: 'sh600902', name: '便宜', price: 9.75, score: 74.2 }),
+    row({ symbol: 'sh600900', name: '贵', price: 94.39, score: 77.7, industry: '家电', plan: { stopLoss: 86.84, targets: [99, 105] } }),
+    row({ symbol: 'sh600901', name: '中', price: 47.13, score: 77.5, industry: '白酒', plan: { stopLoss: 43.25, targets: [49, 52] } }),
+    row({ symbol: 'sh600902', name: '便宜', price: 9.75, score: 74.2, industry: '电力', plan: { stopLoss: 8.97, targets: [10.2, 10.9] } }),
   ], { capitalTotal: 20000 })
   const on2 = r2.orders.filter((o) => o.status === 'pending')
   assert.deepEqual(on2.map((o) => [o.name, o.qty]), [['贵', 100], ['中', 100], ['便宜', 200]], '2 万 → 3 只（各 1 手铺底，余钱给便宜的多加 1 手）')
@@ -133,6 +133,65 @@ test('planSimOrders：不固定只数 / 不硬摊——小资金按推荐优先�
   assert.equal(r3.allocated, 0)
 })
 
+test('仓位管理：同行业最多 2 只（蛋不能放一个篮子），超出的候选直接不买并说明', () => {
+  const bank = (i, price, score) => row({ symbol: `sh60000${i}`, name: `银行${i}`, price, score, industry: '银行' })
+  const rows = [
+    bank(1, 10, 80),
+    bank(2, 10.2, 78),
+    bank(3, 10.4, 76),
+    bank(4, 10.6, 74),
+    row({ symbol: 'sh600011', name: '电力1', price: 10, score: 70, industry: '电力' }),
+  ]
+  const { orders } = planSimOrders(rows, { capitalTotal: 100000, accountTotal: 100000, maxPerIndustry: 2 })
+  const pending = orders.filter((o) => o.status === 'pending')
+  assert.deepEqual(pending.map((o) => o.name).sort(), ['电力1', '银行1', '银行2'].sort(), '银行最多 2 只 + 别的行业 1 只')
+  const blocked = orders.filter((o) => o.name === '银行3' || o.name === '银行4').map((o) => o.reason)
+  assert.equal(blocked.length, 2)
+  assert.match(blocked[0], /同行业名额已满/)
+  // 已持仓同类行业 2 只 → 该行业再便宜也不买
+  const r2 = planSimOrders(rows, { capitalTotal: 100000, accountTotal: 100000, maxPerIndustry: 2, heldIndustries: { 银行: 2 } })
+  assert.equal(r2.orders.some((o) => o.status === 'pending' && o.industry === '银行'), false, '已持有 2 只银行的行业不再买')
+  assert.equal(r2.orders.some((o) => o.status === 'pending' && o.name === '电力1'), true, '买别的行业')
+})
+
+test('仓位管理：单笔最大亏损 ≤ 2% 总资金（Van Tharp percent risk model）封顶股数', () => {
+  // 10 元 → 止损 6 元（每股风险 4 元）：100 万总资金单笔风险额度 2 万 → 最多 5000 股（而不是 20 万上限的 19900 股）
+  const risky = row({ symbol: 'sh600000', name: '高波动股', price: 10, score: 80, plan: { stopLoss: 6, targets: [13, 15] } })
+  const { orders } = planSimOrders([risky], { capitalTotal: 1000000, accountTotal: 1000000 })
+  const o = orders[0]
+  assert.equal(o.status, 'pending')
+  assert.equal(o.qty, 5000, '5000 × (10−6) = 20000 = 2% × 100 万')
+  assert.ok(o.budget < 60000, `单笔风险约束后只花 ${o.budget} 元，而不是 20 万上限`)
+  // 止损近（每股风险 0.5 元）→ 风险不约束，20% 单只上限约束
+  const steady = row({ symbol: 'sh600000', name: '低波动股', price: 10, score: 80, plan: { stopLoss: 9.5, targets: [11, 12] } })
+  const o2 = planSimOrders([steady], { capitalTotal: 1000000, accountTotal: 1000000 }).orders[0]
+  assert.ok(o2.qty > 10000, `低波动股仓位大得多：${o2.qty} 股`)
+  assert.ok(o2.budget <= 200000, '单只 ≤ 20% 总资金')
+})
+
+test('仓位管理：加仓按 评分×波动率倒数（风险平价）+ 单只上限按账户总资金', () => {
+  // 同分两只：A 止损距离 4%（低波动）B 止损距离 20%（高波动）→ A 配得多
+  const rows = [
+    row({ symbol: 'sh600000', name: '低波', price: 10, score: 60, industry: '银行', plan: { stopLoss: 9.6, targets: [11, 12] } }),
+    row({ symbol: 'sh600001', name: '高波', price: 10, score: 60, industry: '电力', plan: { stopLoss: 8, targets: [12, 14] } }),
+  ]
+  const { orders } = planSimOrders(rows, { capitalTotal: 1000000, accountTotal: 1000000 })
+  const low = orders.find((o) => o.name === '低波')
+  const high = orders.find((o) => o.name === '高波')
+  assert.ok(low.qty > high.qty, `低波动配得多：${low.qty} > ${high.qty}`)
+  assert.equal(high.qty, 10000, '高波动股受单笔风险 2% 封顶：10000 × (10−8) = 20000')
+
+  // 已持仓 98 万、本轮只有 3 万可用：单只上限按总资金 100 万算 = 20 万（不是 3 万 × 20% = 6000）
+  const r2 = planSimOrders([row({ symbol: 'sh600002', name: '新票', price: 10, score: 80, industry: '医药', plan: { stopLoss: 9.2, targets: [11, 12] } })], {
+    capitalTotal: 30000,
+    accountTotal: 1000000,
+  })
+  const o = r2.orders[0]
+  assert.equal(o.status, 'pending')
+  assert.ok(o.budget > 6000, `单只上限按总资金（20 万），不按本轮 3 万：花 ${o.budget} 元`)
+  assert.ok(o.budget <= 30000, '但只能花本轮可用资金')
+})
+
 test('planSimOrders：分到 1 手钱够就买 1 手；maxPositions 是上限不是目标；空输入', () => {
   // 10 万只有 1 只 900 元的股票：铺底预算 95000 ≥ 1 手 90023.4 → 直接买 1 手（不再因为「分配额 < 1 手」被跳过）
   const rows = [row({ symbol: 'sh600519', name: '贵股', price: 900, score: 1 })]
@@ -142,7 +201,7 @@ test('planSimOrders：分到 1 手钱够就买 1 手；maxPositions 是上限不
   assert.equal(orders[0].budget, 90023.4)
 
   // maxPositions = 3 是「最多」，只给 3 只建仓
-  const many = Array.from({ length: 5 }, (_, i) => row({ symbol: `sh60000${i}`, name: `票${i}` }))
+  const many = Array.from({ length: 5 }, (_, i) => row({ symbol: `sh60000${i}`, name: `票${i}`, industry: `行业${i}` }))
   const r2 = planSimOrders(many, { maxPositions: 3 })
   assert.equal(r2.orders.length, 3)
   assert.equal(r2.orders.every((o) => o.status === 'pending' && o.qty >= 100), true)
@@ -153,9 +212,9 @@ test('planSimOrders：分到 1 手钱够就买 1 手；maxPositions 是上限不
 test('matchSimOrders：限价单要跌到挂单价才成交；突破单要涨到触发价；市价单直接成交', () => {
   const { orders } = planSimOrders(
     [
-      row({ symbol: 'sh600000', price: 10, score: 80 }),
-      row({ symbol: 'sh600001', price: 12, score: 60, plan: { stance: 'wait_pullback', buyZone: [10.5, 11], targets: [14, 15] } }),
-      row({ symbol: 'sh600002', price: 9.5, score: 40, plan: { stance: 'breakout_watch', buyZone: null, targets: [10.4, 11] } }),
+      row({ symbol: 'sh600000', price: 10, score: 80, industry: '银行' }),
+      row({ symbol: 'sh600001', price: 12, score: 60, industry: '白酒', plan: { stance: 'wait_pullback', buyZone: [10.5, 11], targets: [14, 15] } }),
+      row({ symbol: 'sh600002', price: 9.5, score: 40, industry: '电力', plan: { stance: 'breakout_watch', buyZone: null, targets: [10.4, 11] } }),
     ],
     { now: 1000 }
   )

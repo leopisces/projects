@@ -332,6 +332,46 @@ export const REFERENCES = [
     use: 'A 股财报阅读顺序：先看现金流与负债、警惕「利润好看现金难看」→ 现金流质量硬指标与风险标签',
   },
   {
+    id: 'demiguel2009',
+    kind: 'paper',
+    short: 'DeMiguel, Garlappi & Uppal 2009',
+    cite: 'DeMiguel, V., Garlappi, L., & Uppal, R. (2009). Optimal versus naive diversification: How inefficient is the 1/N portfolio strategy? Review of Financial Studies, 22(5), 1915–1953.',
+    doi: '10.1093/rfs/hhm075',
+    use: '1/N 等权分散不输复杂的均值方差优化 → 蛋不能放一个篮子：最多只数、已持仓不重复买、1 手铺底分散到不同股票',
+  },
+  {
+    id: 'choueifaty2008',
+    kind: 'paper',
+    short: 'Choueifaty & Coignard 2008',
+    cite: 'Choueifaty, Y., & Coignard, Y. (2008). Toward maximum diversification. Journal of Portfolio Management, 35(1), 40–51.',
+    doi: '10.3905/jpm.2008.35.1.40',
+    use: '分散化比率（加权平均波动 / 组合波动）→ 组合构建要限制单只与行业集中：单只 ≤ 20%、同行业最多 2 只且 ≤ 40%',
+  },
+  {
+    id: 'maillard2010',
+    kind: 'paper',
+    short: 'Maillard, Roncalli & Teïletche 2010',
+    cite: 'Maillard, S., Roncalli, T., & Teïletche, J. (2010). The properties of equally weighted risk contribution portfolios. Journal of Portfolio Management, 36(4), 60–70.',
+    doi: '10.3905/jpm.2010.36.4.060',
+    use: '等风险贡献（风险平价）：每只贡献同样风险 → 余钱加仓按「评分 × 波动率倒数」加权（止损距离作波动代理，波动大配得少）',
+  },
+  {
+    id: 'moreira2017',
+    kind: 'paper',
+    short: 'Moreira & Muir 2017',
+    cite: 'Moreira, A., & Muir, T. (2017). Volatility-managed portfolios. Journal of Finance, 72(4), 1611–1644.',
+    doi: '10.1111/jofi.12513',
+    use: '按波动率缩放仓位能提高风险调整后收益 → 加仓金额按波动率倒数缩放（波动越大买得越少）',
+  },
+  {
+    id: 'tharp2008',
+    kind: 'book',
+    short: 'Van Tharp《Definitive Guide to Position Sizing》',
+    cite: 'Tharp, V. K. (2008). Definitive Guide to Position Sizing: How to Evaluate Your System and Use Position Sizing to Meet Your Objectives. IITM, Cary, NC.',
+    publisher: 'International Institute of Trading Mastery (IITM)',
+    use: 'Percent Risk Model：单笔风险 = 股数 × 止损距离 ≤ 总资金 2% → 每只买入股数受「单笔最大亏损 ≤ riskPerTradePct% 总资金」约束',
+  },
+  {
     id: 'sseRules',
     kind: 'rule',
     short: '上交所 / 深交所交易规则',
@@ -601,6 +641,70 @@ export function scoreRow(row, weights) {
 }
 
 // ---------- 硬门槛 ----------
+
+/** 成交额流动性下限（亿元）：成交额太小容易失真、滑点大 */
+export const MIN_AMOUNT_YI = 1
+
+/**
+ * 逐支基本面分析：把一只票的公开参数逐项对照体系标准 → 达标/警示/无数据 + 评级 A~D + 亮点/风险
+ * 参数：ROE、毛利率、每股经营现金流 vs EPS、营收/净利同比、PE、PB、股息率、市值、上市年限、成交额、换手率、60 日涨幅
+ */
+export function analyzeFundamentals(row, thresholds, { now = Date.now() } = {}) {
+  const t = normalizeThresholds(thresholds)
+  const src = row && typeof row === 'object' ? row : {}
+  const numOf = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v))
+  const pct = (v) => `${Number(v).toFixed(2)}%`
+  const f2 = (v) => Number(v).toFixed(2)
+  const items = []
+  const push = (key, label, value, text, rule, ok) => {
+    const v = numOf(value)
+    items.push({ key, label, value: v, text: v == null ? '—' : text, rule, verdict: v == null ? 'na' : ok ? 'good' : 'warn' })
+  }
+
+  const roe = numOf(src.roe)
+  push('roe', 'ROE（净资产收益率）', roe, pct(roe), `≥ ${t.minRoe}%`, roe != null && roe >= t.minRoe)
+  const gm = numOf(src.grossMargin)
+  push('grossMargin', '毛利率', gm, pct(gm), '≥ 25%（高毛利＝定价权，Novy-Marx 2013）', gm != null && gm >= 25)
+  const ocf = numOf(src.ocfPerShare)
+  const eps = numOf(src.eps)
+  const cashOk = ocf != null && (eps != null && eps > 0 ? ocf >= eps : ocf > 0)
+  push('cash', '每股经营现金流 vs EPS', ocf, ocf == null ? '—' : `${f2(ocf)}（EPS ${eps == null ? '—' : f2(eps)}）`, '经营现金流 ≥ EPS（利润有现金撑腰）', cashOk)
+  const rg = numOf(src.revenueGrowth)
+  push('revenueGrowth', '营收同比', rg, pct(rg), '≥ 0%（不萎缩）', rg != null && rg >= 0)
+  const pg = numOf(src.profitGrowth)
+  push('profitGrowth', '净利同比', pg, pct(pg), '≥ 0%（不萎缩）', pg != null && pg >= 0)
+  const pe = numOf(src.peTTM ?? src.pe)
+  push('pe', '市盈率 PE(TTM)', pe, pe == null ? '—' : `${f2(pe)} 倍`, `0 < PE ≤ ${t.maxPe} 倍（亏损为负不达标）`, pe != null && pe > 0 && pe <= t.maxPe)
+  const pb = numOf(src.pb)
+  push('pb', '市净率 PB', pb, pb == null ? '—' : `${f2(pb)} 倍`, `0 < PB ≤ ${t.maxPb} 倍`, pb != null && pb > 0 && pb <= t.maxPb)
+  const dy = numOf(src.divYield)
+  push('divYield', '股息率', dy, pct(dy), `≥ ${t.minDivYield}%`, dy != null && dy >= t.minDivYield)
+  const capRaw = numOf(src.marketCap)
+  const capYi = capRaw == null ? null : capRaw / 1e8 // marketCap 单位是元（东财 f20），显示成亿元
+  push('marketCap', '总市值', capYi, capYi == null ? '—' : `${fmtNumber(capYi, 0)} 亿`, `≥ ${t.minMarketCap} 亿`, capYi != null && capYi >= t.minMarketCap)
+  const years = listYears(src.listDate, now)
+  push('listYears', '上市年限', years, years == null ? '—' : `${years.toFixed(1)} 年`, `≥ ${t.minListYears} 年（避开新股）`, years != null && years >= t.minListYears)
+  const amtRaw = numOf(src.amount)
+  const amtYi = amtRaw == null ? null : amtRaw / 1e8
+  push('amount', '成交额（流动性）', amtYi, amtYi == null ? '—' : `${fmtNumber(amtYi, 2)} 亿`, `≥ ${MIN_AMOUNT_YI} 亿（太小易失真、滑点大）`, amtYi != null && amtYi >= MIN_AMOUNT_YI)
+  const to = numOf(src.turnover)
+  push('turnover', '换手率', to, to == null ? '—' : pct(to), '0.3% ~ 15%（过低冷清，>15% 过热）', to != null && to >= 0.3 && to <= 15)
+  const c60 = numOf(src.chg60)
+  push('chg60', '60 日涨幅', c60, c60 == null ? '—' : pct(c60), '≤ 60%（防追高 / 过热）', c60 != null && c60 <= 60)
+
+  const avail = items.filter((i) => i.verdict !== 'na')
+  const warns = avail.filter((i) => i.verdict === 'warn')
+  const grade = avail.length < 3 ? '—' : warns.length === 0 ? 'A' : warns.length === 1 ? 'B' : warns.length === 2 ? 'C' : 'D'
+  const strengths = items.filter((i) => i.verdict === 'good').map((i) => `${i.label} ${i.text}`)
+  const risks = warns.map((i) => `${i.label} ${i.text}（标准 ${i.rule}）`)
+  const summary =
+    avail.length < 3
+      ? '公开参数不足 3 项，没法逐支判断（可能是非 A 股 / 缺财报）'
+      : `基本面 ${grade}：${avail.length} 项里 ${avail.length - warns.length} 项达标${
+          warns.length ? `，${warns.length} 项警示（${warns.map((w) => w.label).join('、')}）` : '，无警示'
+        }`
+  return { grade, items, strengths, risks, summary }
+}
 
 /** 上市年限（年）；listDate 为 8 位数字（东财 f26），缺失返回 null */
 export function listYears(listDate, now = Date.now()) {

@@ -25,9 +25,12 @@ import { codeOf } from './codes.js'
 
 export const SIM_DEFAULTS = {
   capitalTotal: 1_000_000, // 模拟总资金（100 万）
-  maxPositions: 10, // 参与几只（按评分排序取前 N）
-  cashReservePct: 5, // 预留现金 %
+  maxPositions: 10, // 最多持有几只（按总持仓只数算）
+  cashReservePct: 5, // 预留现金 %（按总资金算）
   maxWeightPct: 20, // 单只上限（占总资金 %）
+  maxPerIndustry: 2, // 同行业最多持有几只（蛋不能放一个篮子）
+  maxIndustryWeightPct: 40, // 同行业合计权重上限（占总资金 %）
+  riskPerTradePct: 2, // 单笔最大亏损上限（占总资金 %）：股数 × 止损距离 ≤ 它
 }
 
 /**
@@ -37,9 +40,15 @@ export const SIM_DEFAULTS = {
  */
 export function planSimOrders(rows, {
   capitalTotal = SIM_DEFAULTS.capitalTotal,
+  accountTotal = null, // 账户总资金（本金）—— 单只/行业/风险上限都按它算；默认 = 本轮预算
   maxPositions = SIM_DEFAULTS.maxPositions,
   cashReservePct = SIM_DEFAULTS.cashReservePct,
   maxWeightPct = SIM_DEFAULTS.maxWeightPct,
+  maxPerIndustry = SIM_DEFAULTS.maxPerIndustry,
+  maxIndustryWeightPct = SIM_DEFAULTS.maxIndustryWeightPct,
+  riskPerTradePct = SIM_DEFAULTS.riskPerTradePct,
+  heldIndustries = {}, // 已持仓行业只数 { 行业: 只数 }
+  heldIndustryWeight = {}, // 已持仓行业成本 { 行业: 金额 }
   now = Date.now(),
   strategyVersion = 1,
 } = {}) {
@@ -103,8 +112,59 @@ export function planSimOrders(rows, {
     drafts.push({ ...base, orderType, triggerPrice, reason })
   }
 
-  // ---------- 资金自适应分配 ----------
-  const tradable = drafts.filter((d) => d.orderType !== 'none' && Number(d.triggerPrice) > 0)
+  // ---------- 资金自适应分配 + 仓位管理 ----------
+  // 文献口径：Markowitz 1952 / DeMiguel et al. 2009（分散，1/N 不输复杂优化）；
+  //   Choueifaty & Coignard 2008（分散化比率）→ 单只上限 + 同行业只数/权重上限；
+  //   Van Tharp 2008（percent risk model）→ 单笔最大亏损 ≤ riskPerTradePct% 总资金；
+  //   Maillard et al. 2010（风险平价）/ Moreira & Muir 2017（波动率缩放）→ 加仓按「评分 × 波动率倒数」加权
+  const account = Number(accountTotal) > 0 ? round2(Number(accountTotal)) : round2(capitalTotal)
+  const indKey = (d) => String(d.industry || '').trim()
+  const industryCount = new Map() // 已持仓行业只数（含本轮已买的）
+  for (const [k, v] of Object.entries(heldIndustries && typeof heldIndustries === 'object' ? heldIndustries : {})) {
+    const key = String(k || '').trim()
+    const n = Math.round(Number(v) || 0)
+    if (key && n > 0) industryCount.set(key, n)
+  }
+  const industryWeight = new Map() // 已持仓行业成本（含本轮已买的）
+  for (const [k, v] of Object.entries(heldIndustryWeight && typeof heldIndustryWeight === 'object' ? heldIndustryWeight : {})) {
+    const key = String(k || '').trim()
+    const amt = round2(Number(v) || 0)
+    if (key && amt > 0) industryWeight.set(key, amt)
+  }
+  const indCapAmount = maxIndustryWeightPct > 0 ? round2((account * maxIndustryWeightPct) / 100) : Infinity
+  const indBlocked = (d, cnt = industryCount, wt = industryWeight) => {
+    const key = indKey(d)
+    if (!key) return false
+    if (maxPerIndustry > 0 && (cnt.get(key) || 0) >= maxPerIndustry) return true
+    if (maxIndustryWeightPct > 0 && (wt.get(key) || 0) >= indCapAmount - 0.005) return true
+    return false
+  }
+
+  let tradable = []
+  for (const d of drafts) {
+    if (d.orderType === 'none' || !(Number(d.triggerPrice) > 0)) continue
+    if (indBlocked(d)) {
+      // 蛋不能放一个篮子：同行业只数 / 权重已满 → 不买这只（写清原因）
+      Object.assign(d, {
+        orderType: 'none',
+        triggerPrice: null,
+        status: 'skipped',
+        qty: 0,
+        budget: 0,
+        weightPct: null,
+        reason: `同行业篮子已满（${indKey(d)}：已持有 ${industryCount.get(indKey(d)) || 0} 只 / 同行业最多 ${maxPerIndustry} 只、权重 ≤ ${maxIndustryWeightPct}%），不买`,
+      })
+      continue
+    }
+    tradable.push(d)
+  }
+  // 行业分散：没持有过的行业优先（组内保持推荐优先级）
+  if (industryCount.size) {
+    const fresh = tradable.filter((d) => !(industryCount.get(indKey(d)) > 0))
+    const same = tradable.filter((d) => industryCount.get(indKey(d)) > 0)
+    tradable = [...fresh, ...same]
+  }
+
   const buyFee = (price, qty) => estimateFee({ side: 'buy', price, qty, rules: FEE_RULES }).total
   const lotCostOf = (d) => {
     const p = Number(d.triggerPrice)
@@ -112,27 +172,37 @@ export function planSimOrders(rows, {
     return round2(round2(p * 100) + buyFee(p, 100))
   }
 
-  // ① 1 手铺底：按推荐优先级（drafts 顺序）逐只买 1 手，钱不够就停
+  // ① 1 手铺底：按推荐优先级（行业分散后的顺序）逐只买 1 手，钱不够 / 同行业名额满了就跳过
   const bootstrap = (budget) => {
     let left = round2(budget)
     const picked = []
+    const cnt = new Map(industryCount)
+    const wt = new Map(industryWeight)
     for (const d of tradable) {
       if (picked.length >= maxPositions) break
+      if (indBlocked(d, cnt, wt)) continue
       const cost = lotCostOf(d)
       if (cost > 0 && cost <= left + 1e-6) {
         picked.push(d)
         left = round2(left - cost)
+        const key = indKey(d)
+        if (key) {
+          cnt.set(key, (cnt.get(key) || 0) + 1)
+          wt.set(key, round2((wt.get(key) || 0) + cost))
+        }
       }
     }
     return { picked, left }
   }
 
-  const investable0 = round2(capitalTotal * (1 - cashReservePct / 100))
+  // 现金缓冲按「总资金」算（已投入的也算占用）：本轮可投 = 可用资金 − 总资金 × cashReservePct%
+  const reserve = round2(Math.min(capitalTotal, (account * cashReservePct) / 100))
+  const investable0 = round2(Math.max(0, capitalTotal - reserve))
   let { picked, left: remaining } = bootstrap(investable0)
   let investable = investable0
   let smallCapital = false
   if (!picked.length && cashReservePct > 0) {
-    // 小资金：把 5% 现金缓冲让出来，再试一次（否则 1000 元买不起 980 元的一手）
+    // 小资金：把现金缓冲让出来再试一次（否则 1000 元买不起 980 元的一手）
     const relaxed = bootstrap(capitalTotal)
     if (relaxed.picked.length) {
       picked = relaxed.picked
@@ -150,22 +220,38 @@ export function planSimOrders(rows, {
       .sort((a, b) => a.cost - b.cost)[0]
     const tip = cheapest
       ? `资金 ${round2(capitalTotal)} 元买不起任何 1 手：最便宜的一手是 ${cheapest.d.name || cheapest.d.code} 约 ${cheapest.cost} 元（100 股 + 费用）→ 把总资金调到 ≥ ${Math.ceil(cheapest.cost)} 元`
-      : '没有可买的候选（都是观望 / 数据不足）'
-    for (const d of drafts) Object.assign(d, { orderType: 'none', status: 'skipped', qty: 0, budget: 0, triggerPrice: null, weightPct: null, reason: tip })
-    return { orders: drafts.map((d) => ({ ...d })), capitalTotal: round2(capitalTotal), investable: round2(capitalTotal), allocated: 0, smallCapital: false, createdAt: now }
+      : tradable.length === 0 && drafts.some((d) => /同行业篮子已满/.test(d.reason))
+        ? '候选都属于已满的篮子（同行业只数 / 权重到上限）—— 没有新行业可买'
+        : '没有可买的候选（都是观望 / 数据不足）'
+    for (const d of drafts) {
+      if (/同行业篮子已满/.test(d.reason) && d.status === 'skipped') continue // 保留更具体的原因
+      Object.assign(d, { orderType: 'none', status: 'skipped', qty: 0, budget: 0, triggerPrice: null, weightPct: null, reason: tip })
+    }
+    return { orders: drafts.map((d) => ({ ...d })), capitalTotal: round2(capitalTotal), accountTotal: account, investable: round2(capitalTotal), allocated: 0, smallCapital: false, createdAt: now }
   }
 
   // 组装阶段结果：入围的 1 手 pending，其余 skipped（保留原因）
   const pickedSet = new Set(picked.map((d) => d.symbol))
+  const finalCnt = new Map(industryCount)
+  for (const d of picked) {
+    const key = indKey(d)
+    if (key) finalCnt.set(key, (finalCnt.get(key) || 0) + 1)
+  }
   for (const d of drafts) {
     if (!pickedSet.has(d.symbol)) {
       const wasTradable = d.orderType !== 'none' && Number(d.triggerPrice) > 0
+      const key = indKey(d)
+      const indFullNow = wasTradable && maxPerIndustry > 0 && key && (finalCnt.get(key) || 0) >= maxPerIndustry
       Object.assign(d, {
         status: 'skipped',
         qty: 0,
         budget: 0,
         weightPct: null,
-        reason: wasTradable ? `1 手铺底没排上（剩余资金不够 1 手，或超出最多 ${maxPositions} 只）` : d.reason,
+        reason: wasTradable
+          ? indFullNow
+            ? `同行业名额已满（${key} 最多 ${maxPerIndustry} 只），没排上`
+            : `1 手铺底没排上（剩余资金不够 1 手，或超出最多 ${maxPositions} 只）`
+          : d.reason,
       })
       continue
     }
@@ -178,27 +264,50 @@ export function planSimOrders(rows, {
     })
   }
 
-  // ② 余钱加仓：按评分权重分给入围股票，单只不超过 maxWeightPct% 总资金，100 股整数倍
-  const capAmount = capitalTotal * (maxWeightPct / 100)
+  // ② 余钱加仓：按「评分 × 波动率倒数」加权（风险平价 / 波动率缩放）
+  //    约束：每只 ≤ maxWeightPct% 总资金；同行业合计 ≤ maxIndustryWeightPct% 总资金；单笔最大亏损 ≤ riskPerTradePct% 总资金
+  const capAmount = round2((account * maxWeightPct) / 100)
+  const riskBudget = round2((account * riskPerTradePct) / 100)
   const winners = drafts.filter((d) => d.status === 'pending')
   if (remaining > 0 && winners.length) {
-    const scoreOf = (d) => Math.max(1, Number(d.score) || 1)
-    const sumScore = winners.reduce((a, d) => a + scoreOf(d), 0) || 1
+    const stopDistOf = (d) => {
+      const px = Number(d.triggerPrice) || 0
+      const stop = Number(d.stopLoss) || 0
+      return px > 0 && stop > 0 && stop < px ? (px - stop) / px : 0.08 // 没有止损位就按体系典型 8% 估
+    }
+    const weightOf = (d) => Math.max(1, Number(d.score) || 1) / Math.max(0.02, stopDistOf(d))
+    const sumW = winners.reduce((a, d) => a + weightOf(d), 0) || 1
+    const indSpent = new Map(industryWeight)
+    for (const d of winners) {
+      const key = indKey(d)
+      if (key) indSpent.set(key, round2((indSpent.get(key) || 0) + (Number(d.budget) || 0)))
+    }
     let spent = 0
     for (const d of winners) {
+      const price = Number(d.triggerPrice)
+      const stop = Number(d.stopLoss)
+      const perShareRisk = stop > 0 && stop < price ? price - stop : price * 0.08
+      const riskLeft = Math.max(0, riskBudget - (Number(d.qty) || 0) * perShareRisk) // 1 手铺底已用掉的风险
+      const key = indKey(d)
       const room = Math.max(0, capAmount - d.budget)
-      const want = Math.min(room, (remaining * scoreOf(d)) / sumScore)
+      const indRoom = key && maxIndustryWeightPct > 0 ? Math.max(0, indCapAmount - (indSpent.get(key) || 0)) : Infinity
+      const want = Math.min(room, indRoom, (remaining * weightOf(d)) / sumW)
       const lot = lotCostOf(d)
       if (!(want > 0) || !(lot > 0)) continue
-      const lots = Math.min(Math.floor(want / lot), Math.floor((remaining - spent) / lot))
+      const lotRisk = perShareRisk * 100
+      const lots = Math.min(
+        Math.floor(want / lot),
+        Math.floor((remaining - spent) / lot),
+        lotRisk > 0 ? Math.floor(riskLeft / lotRisk) : Infinity
+      )
       if (!(lots > 0)) continue
       const addQty = lots * 100
-      const price = Number(d.triggerPrice)
       const addCost = round2(addQty * price + buyFee(price, addQty))
       if (addCost > remaining - spent + 1e-6) continue
       d.qty += addQty
       d.budget = round2(d.budget + addCost)
       spent = round2(spent + addCost)
+      if (key) indSpent.set(key, round2((indSpent.get(key) || 0) + addCost))
     }
   }
 
@@ -206,10 +315,10 @@ export function planSimOrders(rows, {
   let allocated = 0
   for (const d of orders) {
     if (d.status !== 'pending') continue
-    d.weightPct = roundTo((d.budget / capitalTotal) * 100, 2)
+    d.weightPct = roundTo((d.budget / account) * 100, 2)
     allocated = round2(allocated + d.budget)
   }
-  return { orders, capitalTotal: round2(capitalTotal), investable, allocated, smallCapital, createdAt: now }
+  return { orders, capitalTotal: round2(capitalTotal), accountTotal: account, investable, allocated, smallCapital, createdAt: now }
 }
 
 /**

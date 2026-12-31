@@ -14,9 +14,12 @@ export const SYSTEM = {
   disclaimer: '这是规则化的纪律工具：提高胜率底子、控制单笔亏损；不保证盈利，也不构成投资建议。',
   sizing: {
     capitalTotal: SIM_DEFAULTS.capitalTotal, // 100 万模拟总资金
-    cashReservePct: SIM_DEFAULTS.cashReservePct, // 预留 5% 现金
-    maxWeightPct: SIM_DEFAULTS.maxWeightPct, // 单只上限 20%
-    maxPositions: SIM_DEFAULTS.maxPositions, // 最多 10 只
+    cashReservePct: SIM_DEFAULTS.cashReservePct, // 预留 5% 现金（按总资金）
+    maxWeightPct: SIM_DEFAULTS.maxWeightPct, // 单只上限 20%（按总资金）
+    maxPositions: SIM_DEFAULTS.maxPositions, // 最多 10 只（按总持仓只数）
+    maxPerIndustry: SIM_DEFAULTS.maxPerIndustry, // 同行业最多 2 只
+    maxIndustryWeightPct: SIM_DEFAULTS.maxIndustryWeightPct, // 同行业权重上限 40%
+    riskPerTradePct: SIM_DEFAULTS.riskPerTradePct, // 单笔最大亏损 ≤ 总资金 2%（股数 × 止损距离）
     lotSize: 100, // 100 股整数倍
   },
   trade: {
@@ -67,13 +70,14 @@ export const SYSTEM_STEPS = [
   {
     id: 'sizing',
     title: '③ 资金与风险',
-    subtitle: '模拟盘怎么分：资金自适应（1 手铺底 → 余钱评分加权）+ 单只上限 + 现金缓冲',
+    subtitle: '模拟盘怎么分（蛋不能放一个篮子）：资金自适应 + 单只 / 行业 / 单笔风险上限 + 波动率倒数加权',
     points: [
-      '总资金默认 100 万（可手动输入 1,000～1 亿）；不固定只数、不硬摊每只多少钱：按推荐优先级逐只先买 1 手铺底（买得起才买，钱不够下一只就停）',
-      '剩余资金再按评分加权加仓；单只上限 20% 总资金（100 万时 20 万），尽量预留 5% 现金；小资金买不起 1 手时自动让出缓冲（如 1000 元 → 1 手桂冠电力）',
-      '买入数量 = 100 股整数倍，预算含费用（佣金万 2.5 最低 5 元 + 过户费 0.001%，卖出再加印花税 0.05%）',
-      '每笔必须带止损：止损位 = 第二支撑位下方 3%（约 6–10% 空间）→ 单笔最大亏损 ≈ 总资金 1.6%，上限 2%',
-      '最多同时持有 10 只：任何一只出问题都不影响整体',
+      '总资金默认 100 万（可手动输入 1,000～1 亿，可追加资金）；不固定只数、不硬摊：按推荐优先级逐只先买 1 手铺底（买得起才买，钱不够下一只就停），1 手铺底已分散到不同股票',
+      '单只上限 20% 总资金（按账户总资金算）；单笔最大亏损 ≤ 2% 总资金（股数 × 止损距离，Van Tharp percent risk）；尽量预留 5% 现金（按总资金）',
+      '蛋不能放一个篮子：同行业最多持有 2 只、同行业合计权重 ≤ 40%（Choueifaty & Coignard 2008）；已持仓不重复买；最多只数按总持仓只数算（≤ 10 只）',
+      '余钱加仓按「评分 × 波动率倒数」加权（风险平价 Maillard 2010 / 波动率缩放 Moreira & Muir 2017）→ 波动大的买得少',
+      '逐支基本面分析：ROE、毛利率、经营现金流 vs EPS、营收/净利、PE、PB、股息、市值、上市年限、成交额、换手率、60 日涨幅逐项对照标准给 A~D 评级',
+      '买入 100 股整数倍、含费用（佣金万 2.5 最低 5 元 + 过户费 0.001%，卖出再加印花税 0.05%）；每笔必带止损（第二支撑位下方 3%，约 6–10%）',
     ],
   },
   {

@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  analyzeFundamentals,
+  MIN_AMOUNT_YI,
   REFERENCES,
   REF_BY_ID,
   FACTORS,
@@ -283,4 +285,74 @@ test('上市日期缺失（降级模式）：不剔除，只打「上市年限�
   // 有上市日期但不满年限 → 仍然剔除
   const young = passesThresholds(row({ listDate: 20230601 }), DEFAULT_STRATEGY.thresholds, { now: NOW })
   assert.equal(young.ok, false)
+})
+
+
+test('逐支基本面分析 analyzeFundamentals：逐项达标/警示 + A~D 评级 + 亮点/风险', () => {
+  assert.equal(MIN_AMOUNT_YI, 1, '成交额流动性下限 1 亿')
+  const good = analyzeFundamentals({
+    roe: 15.2,
+    grossMargin: 32.1,
+    ocfPerShare: 2.1,
+    eps: 1.8,
+    revenueGrowth: 12.3,
+    profitGrowth: 15.6,
+    peTTM: 18.4,
+    pb: 3.1,
+    divYield: 2.4,
+    marketCap: 800e8, // 800 亿（单位：元）
+    listDate: 20080101,
+    amount: 3.2e8,
+    turnover: 1.8,
+    chg60: 12.5,
+  })
+  assert.equal(good.grade, 'A', '全部达标 → A')
+  assert.equal(good.items.length, 13, '逐项：ROE/毛利率/现金流/营收/净利/PE/PB/股息/市值/上市年限/成交额/换手率/60日涨幅')
+  assert.ok(good.items.every((i) => i.verdict === 'good'))
+  assert.ok(good.strengths.length >= 10)
+  assert.equal(good.risks.length, 0)
+  assert.match(good.summary, /基本面 A/)
+
+  const mixed = analyzeFundamentals({
+    roe: 8.2, // < 12 → 警示
+    grossMargin: 20, // < 25 → 警示
+    ocfPerShare: 0.5,
+    eps: 1.2, // 现金流 < EPS → 警示
+    revenueGrowth: -3,
+    profitGrowth: 5,
+    peTTM: 40, // > 35 → 警示
+    pb: 2,
+    divYield: 0, // < 1 → 警示
+    marketCap: 60e8, // 60 亿 < 100 亿 → 警示
+    listDate: 20230101,
+    amount: 4e7, // 0.4 亿 < 1 亿 → 警示（流动性）
+    turnover: 22, // > 15 → 警示（过热）
+    chg60: 85, // > 60 → 警示（追高）
+  })
+  assert.equal(mixed.grade, 'D', '多项警示 → D')
+  assert.ok(mixed.risks.length >= 5)
+  assert.ok(mixed.risks.some((x) => /成交额/.test(x)), '流动性不足要标出来')
+  assert.ok(mixed.risks.some((x) => /换手率/.test(x)), '换手率过热要标出来')
+  assert.equal(mixed.items.find((i) => i.key === 'amount').verdict, 'warn')
+
+  // 缺数据 → 无数据不硬判；不足 3 项 → 评级「—」
+  const sparse = analyzeFundamentals({ roe: 14 })
+  assert.equal(sparse.grade, '—')
+  assert.equal(sparse.items.find((i) => i.key === 'pe').verdict, 'na')
+  assert.equal(sparse.items.find((i) => i.key === 'turnover').verdict, 'na')
+  assert.match(sparse.summary, /参数不足 3 项/)
+  // 亏损股 PE 为负 → 警示
+  const loss = analyzeFundamentals({ peTTM: -12, pb: 1.5, divYield: 0, revenueGrowth: 5, profitGrowth: -8, roe: -3, amount: 2e8, turnover: 2, marketCap: 200e8, listDate: 20100101 })
+  assert.equal(loss.items.find((i) => i.key === 'pe').verdict, 'warn')
+  assert.equal(analyzeFundamentals(null).grade, '—')
+})
+
+test('仓位管理文献：1/N / 分散化 / 风险平价 / 波动率缩放 / Percent Risk 都在参考文献里', () => {
+  for (const id of ['demiguel2009', 'choueifaty2008', 'maillard2010', 'moreira2017', 'tharp2008']) {
+    assert.ok(REF_BY_ID[id], `缺少仓位管理文献 ${id}`)
+    assert.ok(REF_BY_ID[id].use.length > 10)
+  }
+  assert.match(REF_BY_ID.demiguel2009.doi, /^10\.1093\/rfs\//)
+  assert.match(REF_BY_ID.maillard2010.doi, /^10\.3905\/jpm\./)
+  assert.match(REF_BY_ID.moreira2017.doi, /^10\.1111\/jofi\./)
 })

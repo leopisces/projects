@@ -2,7 +2,7 @@
 import { computed, reactive, watch } from 'vue'
 import KlineChart from './KlineChart.vue'
 import { state, detailState, ui, closeDetail, toggleWatch, inWatchlist, recordFromDetail, hasPredictionToday, showToast, addPaperTrade, paperSummary } from '../store.js'
-import { FACTORS, REFERENCES } from '../lib/screen.js'
+import { FACTORS, REFERENCES, analyzeFundamentals } from '../lib/screen.js'
 import { buildTradePlan } from '../lib/plan.js'
 import { simulateTrade, maxQty, validateQty, estimateFee } from '../lib/paper.js'
 import { canAffordBuy, lotCost } from '../lib/sim.js'
@@ -19,6 +19,9 @@ const score = computed(() => d.value?.score || null)
 const bars = computed(() => d.value?.kline || [])
 const announcements = computed(() => d.value?.announcements || [])
 const inWatch = computed(() => inWatchlist(symbol.value))
+// 逐支基本面分析：把这只票的参数逐项对照标准（达标 / 警示 / 无数据）+ 评级
+const fundAnalysis = computed(() => (d.value && !d.value.nonStock ? analyzeFundamentals(d.value.row || d.value) : null))
+const FUND_VERDICT = { good: '达标', warn: '警示', na: '无数据' }
 const predictedToday = computed(() => hasPredictionToday(symbol.value))
 
 const listYear = computed(() => {
@@ -274,6 +277,25 @@ function onPredict() {
           <dl class="fund-grid num" v-if="!d.nonStock">
             <div v-for="c in fundCells" :key="c.label"><dt>{{ c.label }}</dt><dd>{{ c.value }}</dd></div>
           </dl>
+
+          <template v-if="fundAnalysis">
+            <h4>逐支基本面分析 <span class="muted">（把这只票的每个参数逐项对照标准 → 基本面 <b class="num">{{ fundAnalysis.grade }}</b> · {{ fundAnalysis.summary }}）</span></h4>
+            <div class="table-wrap">
+              <table class="data-table fund-table">
+                <thead>
+                  <tr><th>指标</th><th class="r">这只票</th><th>标准</th><th>判定</th></tr>
+                </thead>
+                <tbody>
+                  <tr v-for="it in fundAnalysis.items" :key="it.key">
+                    <td>{{ it.label }}</td>
+                    <td class="r num">{{ it.text }}</td>
+                    <td><small class="muted">{{ it.rule }}</small></td>
+                    <td><span class="tag" :class="it.verdict === 'good' ? 'up' : it.verdict === 'warn' ? 'warn' : ''">{{ FUND_VERDICT[it.verdict] }}</span></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </template>
 
           <template v-if="score">
             <h4>因子得分 <span class="muted">（0–100，按当前策略权重加权）</span></h4>

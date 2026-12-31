@@ -14,6 +14,7 @@ import {
 } from './lib/persist.js'
 import { buildPaperBook, summarizePaper, estimateFee, validateQty, simulateTrade, maxQty } from './lib/paper.js'
 import {
+  SIM_DEFAULTS,
   planSimOrders,
   matchSimOrders,
   checkAutoSell,
@@ -665,28 +666,59 @@ export async function generateSimPortfolio({ capitalTotal = state.paperSim.capit
   if (!screenState.rows.length) {
     await loadScreen()
   }
-  const exclude = new Set(Array.isArray(excludeSymbols) ? excludeSymbols : [])
+  const sim = { ...state.paperSim, capitalTotal, maxPositions }
+  const cashAvailable = Math.max(0, round2(Number(paperSummary.value.cash) || 0))
+  // 已持仓的股票不再重复买（追加资金 / 卖出回款后的新一轮买的是「还没持有」的候选，不往同一只堆）
+  const held = paperBook.value.positions.filter((p) => Number(p.shares) > 0)
+  const heldCount = held.length
+  const exclude = new Set([...(Array.isArray(excludeSymbols) ? excludeSymbols : []), ...held.map((p) => p.symbol)])
+  // 最多只数 = 最多持有几只（按总持仓只数算，不是每轮各算一次）
+  const slots = Math.max(0, Math.round(Number(maxPositions) || 0) - heldCount)
   const rows = screenState.rows.filter((r) => r && !exclude.has(r.symbol))
-  if (!rows.length) {
-    showToast('先在「选股」页拿到候选（当前没数据）', 'warn')
-    if (auto) return { noOrder: true, reason: '没有候选可买', orders: [], allocated: 0, cashAvailable: 0, capitalTotal: round2(capitalTotal) }
+  if (slots <= 0) {
+    const reason = `已持有 ${heldCount} 只，达到最多只数 ${maxPositions} 只上限（先卖出 / 调大最多只数）`
+    if (auto) return { noOrder: true, reason, orders: [], allocated: 0, cashAvailable, capitalTotal: round2(capitalTotal) }
+    showToast(reason, 'warn', 4200)
     return null
   }
-  const sim = { ...state.paperSim, capitalTotal, maxPositions }
-  // 只能用「可用资金」= 总资金 − 已投入 + 已回款；已经买满就不能再生成买入
-  const cashAvailable = Math.max(0, round2(Number(paperSummary.value.cash) || 0))
+  if (!rows.length) {
+    const empty = screenState.rows.length ? `没有新候选可买（候选里的都持有 / 观望 / 数据不足）` : '先在「选股」页拿到候选（当前没数据）'
+    if (auto) return { noOrder: true, reason: empty, orders: [], allocated: 0, cashAvailable, capitalTotal: round2(capitalTotal) }
+    showToast(empty, 'warn')
+    return null
+  }
   if (cashAvailable < 1) {
     if (auto) return { noOrder: true, reason: `可用资金 ${cashAvailable} 元（已满仓）`, orders: [], allocated: 0, cashAvailable, capitalTotal: round2(sim.capitalTotal) }
     showToast(`可用资金 ${cashAvailable} 元（总资金 ${round2(sim.capitalTotal)} 元已全部投入）—— 不能再买；先卖出持仓 / 调大总资金 / 清空模拟账户`, 'warn', 4800)
     return null
   }
+  // 已持仓的行业分布（只数 / 成本）→ 传给 planner：同行业最多几只、同行业权重上限、同行业排后面
+  const heldIndustries = {}
+  const heldIndustryWeight = {}
+  const industryBySym = new Map(state.paperOrders.map((o) => [o.symbol, o.industry]).filter(([, ind]) => ind))
+  const screenBySym = new Map(screenState.rows.map((r) => [r.symbol, r.industry]))
+  const viewBySym = new Map(paperView.value.holdings.map((h) => [h.symbol, h]))
+  for (const p of held) {
+    const ind = String(industryBySym.get(p.symbol) || screenBySym.get(p.symbol) || '').trim()
+    if (!ind) continue
+    heldIndustries[ind] = (heldIndustries[ind] || 0) + 1
+    const h = viewBySym.get(p.symbol)
+    const cost = round2(Number(h?.cost ?? p.cost ?? 0) || 0)
+    heldIndustryWeight[ind] = round2((heldIndustryWeight[ind] || 0) + cost)
+  }
   // 清掉旧的未成交挂单（已成交的留作历史）
   const kept = state.paperOrders.filter((o) => o.status !== 'pending')
   const plan = planSimOrders(rows, {
     capitalTotal: cashAvailable,
-    maxPositions: sim.maxPositions,
+    accountTotal: sim.capitalTotal, // 单只上限 / 同行业上限 / 单笔风险上限 都按「总资金」算
+    maxPositions: slots,
     cashReservePct: sim.cashReservePct,
     maxWeightPct: sim.maxWeightPct,
+    maxPerIndustry: SIM_DEFAULTS.maxPerIndustry,
+    maxIndustryWeightPct: SIM_DEFAULTS.maxIndustryWeightPct,
+    riskPerTradePct: SIM_DEFAULTS.riskPerTradePct,
+    heldIndustries,
+    heldIndustryWeight,
     now: Date.now(),
     strategyVersion: state.strategy.version,
   })
@@ -731,7 +763,10 @@ export async function generateSimPortfolio({ capitalTotal = state.paperSim.capit
   return { orders: plan.orders, capitalTotal: plan.capitalTotal, allocated: plan.allocated, cashAvailable }
 }
 
-/** 自动买卖状态（界面展示用）：lastDate = 最近一次自动买入日期，note = 最近一次自动执行说明 */
+/**
+ * 自动买卖状态（界面展示用）：lastDate = 最近一次自动买入日期，note = 最近一次自动执行说明
+ * 追加资金 / 卖出回款后的新一轮：只买「还没持有」的候选（已持仓的不重复买），且总持仓只数 ≤ 最多只数
+ */
 export const autoTradeState = reactive({ running: false, lastDate: '', lastAt: 0, note: '' })
 
 /**
@@ -801,8 +836,10 @@ export async function autoPaperTick({ now = Date.now() } = {}) {
     autoTradeState.lastDate = today
     autoTradeState.lastAt = now
     if (!res || res.noOrder) {
-      autoTradeState.note = `今日自动买入第 ${rounds + 1} 轮没买：${res?.reason || '没有可买的候选'}`
-      showToast(`自动买卖：${autoTradeState.note}`, 'info', 4600)
+      const heldCount = paperBook.value.positions.filter((p) => Number(p.shares) > 0).length
+      const heldNote = heldCount > 0 ? `（已持有的 ${heldCount} 只不重复买）` : ''
+      autoTradeState.note = `今日自动买入第 ${rounds + 1} 轮没买：${res?.reason || '没有可买的候选'}${heldNote}`
+      showToast(`自动买卖：${autoTradeState.note}`, 'info', 4800)
       return { ran: false, reason: 'no-order', note: autoTradeState.note }
     }
     autoTradeState.note = `今日已自动买入（第 ${rounds + 1} 轮）：按今日选股找买卖点下单，持仓到止损/目标自动卖出`

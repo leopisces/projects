@@ -10,6 +10,7 @@ const { buildCashLedger } = await import('../src/lib/sim.js')
 const { normalizePaperSim, normalizeState, exportState, importState } = await import('../src/lib/persist.js')
 const {
   state,
+  autoTradeState,
   paperSummary,
   paperLedger,
   paperQuotes,
@@ -18,6 +19,7 @@ const {
   autoPaperTick,
   clearPaperAccount,
   addPaperTrade,
+  setPaperSim,
 } = await import('../src/store.js')
 
 const THU = new Date(2026, 11, 31, 10, 0).getTime()
@@ -33,11 +35,11 @@ function reset(capitalTotal = 1000) {
   screenState.rows = []
 }
 
-const screenRow = (symbol, name, price, score = 75) => ({
+const screenRow = (symbol, name, price, score = 75, industry = '测试') => ({
   symbol,
   code: symbol.slice(2),
   name,
-  industry: '测试',
+  industry,
   price,
   score: { total: score },
   tech: { ok: true, plan: { stance: 'buy_now', label: '回踩到位', stopLoss: Math.round(price * 0.92 * 100) / 100, targets: [Math.round(price * 1.04 * 100) / 100, Math.round(price * 1.11 * 100) / 100], buyZone: [price, price] } },
@@ -130,32 +132,51 @@ test('追加资金 + 手工买入/卖出：流水逐笔真实、余额始终 = �
   assert.equal(cash, 2014.48, '余额 = 总资金 2000 − 买入 980.01 + 卖出回款 994.49')
 })
 
-test('追加资金后自动买卖把新资金买进去（当天已自动买过也会再找一轮）', async () => {
+test('追加资金不会每次都买同一只：已持有的不重复买，钱够才买下一只；最多只数按总持仓算', async () => {
   reset(1000)
-  screenState.rows = [screenRow('sh603444', '吉比特', 338.42, 81.2), screenRow('sh600236', '桂冠电力', 9.75, 74.2)]
+  // 按推荐优先级：伟星股份 13.4（1 手 1345.01）→ 桂冠电力 9.75（1 手 980.01）
+  screenState.rows = [screenRow('sz002003', '伟星股份', 13.4, 77.4, '纺织制造'), screenRow('sh600236', '桂冠电力', 9.75, 74.2, '电力')]
   const r1 = await autoPaperTick({ now: THU })
   assert.equal(r1.ran, true)
   assert.equal(state.paperTrades.length, 1)
+  assert.equal(state.paperTrades[0].symbol, 'sh600236', '1000 元只买得起桂冠电力 1 手')
   assert.equal(paperSummary.value.cash, 19.99)
 
-  // 追加 1000 元 → 自动买卖立刻再找一轮（今天第 2 轮）：又买 1 手桂冠电力
-  const res = addPaperCapital(1000, { now: THU + 60_000 })
-  assert.equal(res.ok, true)
-  assert.equal(res.capitalTotal, 2000)
+  // 追加 1000：可用 1019.99 —— 桂冠已持有不重复买；下一只伟星 1 手 1345.01 还差一点 → 不买、说明原因、钱留着
+  const a1 = addPaperCapital(1000, { now: THU + 60_000 })
+  assert.equal(a1.ok, true)
+  await flush()
+  assert.equal(state.paperTrades.length, 1, '不往已持有的桂冠电力上继续堆')
+  assert.equal(paperSummary.value.cash, 1019.99, '钱不够买下一只 → 留着')
+  assert.equal(state.paperSim.autoRounds, 2)
+  assert.match(autoTradeState.note, /买不起任何 1 手/)
+  assert.match(autoTradeState.note, /已持有的 1 只不重复买/)
+
+  // 再追加 500：可用 1519.99 → 够买伟星股份 1 手（1345.01）→ 自动买「下一只」，不是桂冠
+  const a2 = addPaperCapital(500, { now: THU + 120_000 })
+  assert.equal(a2.ok, true)
   await flush()
   const buys = state.paperTrades.filter((t) => t.side === 'buy')
-  assert.equal(buys.length, 2, '追加资金后被自动买进去了')
-  assert.equal(state.paperTrades[1].symbol, 'sh600236')
-  assert.equal(state.paperTrades[1].qty, 100)
-  assert.equal(state.paperSim.autoRounds, 2)
+  assert.equal(buys.length, 2, '追加够钱后自动买了下一只候选')
+  assert.equal(buys[1].symbol, 'sz002003', '买的是还没持有的伟星股份')
+  assert.equal(buys[1].qty, 100)
+  assert.equal(buys.filter((t) => t.symbol === 'sh600236').length, 1, '桂冠电力只买过 1 次')
+  assert.equal(state.paperSim.autoRounds, 3)
   const cash = paperSummary.value.cash
-  assert.equal(cash, 39.98, '2000 − 两次买入 980.01×2 = 39.98')
+  assert.equal(cash, 174.98, '1519.99 − 1345.01')
   const asc = [...paperLedger.value].reverse()
-  assert.deepEqual(asc.map((e) => e.label).sort(), ['买入', '买入', '模拟资金注入', '追加资金'])
+  assert.deepEqual(asc.map((e) => e.label).sort(), ['买入', '买入', '模拟资金注入', '追加资金', '追加资金'].sort())
   assert.equal(asc[asc.length - 1].balance, cash, '流水最后余额 = 可用资金')
   for (let i = 1; i < asc.length; i++) {
     assert.equal(Math.round((asc[i - 1].balance + asc[i].change) * 100) / 100, asc[i].balance, `${asc[i].label} 余额连续`)
   }
+
+  // 最多只数按「总持仓只数」算：已持有 2 只、最多只数调到 1 → 不再买
+  setPaperSim({ maxPositions: 1 })
+  addPaperCapital(5000, { now: THU + 180_000 })
+  await flush()
+  assert.equal(state.paperTrades.filter((t) => t.side === 'buy').length, 2, '超过最多只数不再买')
+  assert.match(autoTradeState.note, /已持有 2 只，达到最多只数 1 只上限/)
 })
 
 test('追加资金记录会持久化 / 导出导入（不丢、不重复）', async () => {
