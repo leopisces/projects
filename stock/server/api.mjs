@@ -9,6 +9,7 @@
 //   GET /api/stock?symbol=sh600519                    个股：行情 + K 线 + 技术面 + 基本面 + 公告
 //   GET /api/kline?symbol=sh600519&limit=250          日 K（复盘回填用）
 //   GET /api/backtest?symbols=sh600519,...&horizon=20 历史回测（同一套买卖点规则逐日回放）
+//   GET /api/etf?limit=30                              ETF 池（按成交额取活跃 → 技术面 / 买卖点 → 推荐优先级）
 //   GET /api/search?q=茅台                            代码 / 名称搜索
 
 import fs from 'node:fs'
@@ -23,13 +24,15 @@ import {
   fetchQuote,
   fetchKline,
   fetchAnnouncements,
+  fetchSuggest,
+  fetchEtfList,
 } from './eastmoney.mjs'
 import { mergeRows, screenRows, strategyFromQuery, scoreRow } from '../src/lib/screen.js'
 import { analyzeTechnicals } from '../src/lib/indicators.js'
 import { buildTradePlan, sortByRecommendation, recommendBucket, STANCE_PRIORITY } from '../src/lib/plan.js'
 import { runBacktest, summarizeBacktest, benchmarkReturn, backtestVerdict } from '../src/lib/backtest.js'
 import { computeBreadth } from '../src/lib/market.js'
-import { isSymbol, normalizeSymbol } from '../src/lib/codes.js'
+import { isSymbol, normalizeSymbol, codeOf, isSgeSymbol, kindOfSymbol } from '../src/lib/codes.js'
 import { clamp } from '../src/lib/format.js'
 
 export const TTL = {
@@ -57,6 +60,8 @@ export const defaultLoaders = {
   quote: (symbol) => fetchQuote(symbol),
   kline: (symbol, limit) => fetchKline(symbol, { limit }),
   announcements: (code) => fetchAnnouncements(code),
+  suggest: (q) => fetchSuggest(q),
+  etfList: () => fetchEtfList(),
 }
 
 export function createStockApi({ loaders = {}, now = () => Date.now(), ttl = {}, cacheDir = DEFAULT_CACHE_DIR, diskCache = true } = {}) {
@@ -298,11 +303,43 @@ export function createStockApi({ loaders = {}, now = () => Date.now(), ttl = {},
         if (!symbols.length) return send(200, { ok: true, rows: [], reportDate: '', updatedAt: now() })
         const merged = await loadMerged()
         const strategy = strategyFromQuery(url.searchParams)
-        const rows = symbols.map((sym) => {
-          const row = merged.bySymbol.get(sym)
-          if (!row) return { symbol: sym, code: sym.slice(2), name: '', missing: true }
-          return { ...row, score: scoreRow(row, strategy.weights) }
-        })
+        const rows = await Promise.all(
+          symbols.map(async (sym) => {
+            const row = merged.bySymbol.get(sym)
+            if (row) return { ...row, score: scoreRow(row, strategy.weights), kind: 'A股' }
+            // 非 A 股（沪深基金 / 上金所现货）：没有财报与因子评分，用单只行情兜底（只做行情 + 技术面 / 买卖点）
+            try {
+              const q = await cached(`quote:${sym}`, T.quote, () => L.quote(sym))
+              if (q && q.price > 0) {
+                return {
+                  symbol: sym,
+                  code: codeOf(sym),
+                  name: q.name,
+                  price: q.price,
+                  changePct: q.changePct,
+                  pe: q.pe,
+                  peTTM: q.pe,
+                  pb: q.pb,
+                  marketCap: q.marketCap,
+                  floatCap: q.floatCap,
+                  industry: '',
+                  roe: null,
+                  eps: null,
+                  ocfPerShare: null,
+                  divYield: null,
+                  chg60: null,
+                  listDate: q.listDate ?? null,
+                  score: null,
+                  kind: isSgeSymbol(sym) || !/^(sh|sz)/.test(sym) ? kindOfSymbol(sym) : '基金',
+                  nonStock: true,
+                }
+              }
+            } catch {
+              /* 兜底也失败就走 missing */
+            }
+            return { symbol: sym, code: codeOf(sym), name: '', missing: true }
+          })
+        )
         // 模拟账户 / 自选行情只要价格时可带 tech=0 跳过 K 线注释（省请求）
         if (url.searchParams.get('tech') !== '0') await annotateTech(rows)
         return send(200, { ok: true, rows, reportDate: merged.reportDate, updatedAt: now() })
@@ -311,19 +348,21 @@ export function createStockApi({ loaders = {}, now = () => Date.now(), ttl = {},
       if (pathname === '/api/stock') {
         const symbol = normalizeSymbol(url.searchParams.get('symbol'))
         if (!symbol || !isSymbol(symbol)) return send(400, { ok: false, error: '股票代码格式不对，例：sh600519' })
-        const code = symbol.slice(2)
+        const code = codeOf(symbol)
         const strategy = strategyFromQuery(url.searchParams)
-        const [merged, quote, klineRes, announcements] = await Promise.all([
-          loadMerged().catch(() => null),
+        const merged = await loadMerged().catch(() => null)
+        const mergedRow = merged?.bySymbol?.get(symbol) || null
+        const [quote, klineRes, announcements] = await Promise.all([
           cached(`quote:${symbol}`, T.quote, () => L.quote(symbol)).catch(() => null),
           cached(`kline:${symbol}:250`, T.kline, () => L.kline(symbol, 250), { disk: `kline-${symbol}.json`, diskTtlMs: T.klineDisk }).catch((e) => ({ error: e })),
-          cached(`ann:${code}`, T.announcements, () => L.announcements(code)).catch(() => []),
+          // 公告只对 A 股取（指数 / 基金 / 现货 / 港股 / 美股 的 6 位代码会串到别的公司）
+          mergedRow ? cached(`ann:${code}`, T.announcements, () => L.announcements(code)).catch(() => []) : Promise.resolve([]),
         ])
         if (!quote && klineRes?.error) throw klineRes.error
         const bars = Array.isArray(klineRes?.bars) ? klineRes.bars : []
         const tech = analyzeTechnicals(bars)
         if (tech.ok) tech.plan = buildTradePlan(tech)
-        const row = merged?.bySymbol?.get(symbol) || null
+        const row = mergedRow
         const base =
           row ||
           (quote
@@ -357,11 +396,37 @@ export function createStockApi({ loaders = {}, now = () => Date.now(), ttl = {},
           name: quote?.name || row?.name || klineRes?.name || '',
           quote: quote || null,
           row: base,
-          score: base ? scoreRow(base, strategy.weights) : null,
+          nonStock: !row, // 基金 / 现货 / 指数 / 港股 / 美股：没有财报，不出因子评分
+          kind: row ? 'A股' : /^(sh|sz)/.test(symbol) ? '基金' : kindOfSymbol(symbol),
+          score: row ? scoreRow(row, strategy.weights) : null,
           tech,
           kline: bars.slice(-120),
           announcements: Array.isArray(announcements) ? announcements : [],
           reportDate: merged?.reportDate || '',
+          updatedAt: now(),
+        })
+      }
+
+      if (pathname === '/api/etf') {
+        // ETF 池：东财 ETF 板块按成交额降序取前 40 只，补技术面 / 买卖点，再按推荐优先级排序（时机 → 成交额）
+        const limit = Math.round(clamp(Number(url.searchParams.get('limit') ?? 30), 1, 60))
+        const pool = await cached('etfList', 30 * 60_000, () => L.etfList(), { disk: 'etf-list.json', diskTtlMs: 12 * 3600_000 })
+        const top = [...(Array.isArray(pool) ? pool : [])].sort((a, b) => (Number(b.amount) || 0) - (Number(a.amount) || 0)).slice(0, 40)
+        await annotateTech(top)
+        const ranked = sortByRecommendation(top).slice(0, limit)
+        const rows = ranked.map((r, i) => ({
+          ...r,
+          score: null, // ETF 没有财报与因子评分，按「时机分档 → 成交额」排
+          recommendRank: i + 1,
+          recommendBucket: recommendBucket(r),
+          stancePriority: r.tech?.plan?.stance ? STANCE_PRIORITY[r.tech.plan.stance] ?? 9 : 9,
+          kind: 'ETF',
+        }))
+        return send(200, {
+          ok: true,
+          total: Array.isArray(pool) ? pool.length : 0,
+          rows,
+          sort: 'recommendation-priority',
           updatedAt: now(),
         })
       }
@@ -448,28 +513,41 @@ export function createStockApi({ loaders = {}, now = () => Date.now(), ttl = {},
       }
 
       if (pathname === '/api/search') {
-        const q = String(url.searchParams.get('q') || '').trim().toLowerCase()
+        const qRaw = String(url.searchParams.get('q') || '').trim()
+        const q = qRaw.toLowerCase()
         if (!q) return send(200, { ok: true, rows: [] })
-        const merged = await loadMerged()
+        const merged = await loadMerged().catch(() => null)
         const hits = []
-        for (const r of merged.rows) {
+        for (const r of merged?.rows || []) {
           const codeHit = r.code.startsWith(q)
           const nameHit = r.name.toLowerCase().includes(q)
           if (!codeHit && !nameHit) continue
           hits.push({ rank: r.code === q ? 0 : codeHit ? 1 : 2, r })
         }
         hits.sort((a, b) => a.rank - b.rank || (Number(b.r.marketCap) || 0) - (Number(a.r.marketCap) || 0))
-        return send(200, {
-          ok: true,
-          rows: hits.slice(0, 12).map(({ r }) => ({
-            symbol: r.symbol,
-            code: r.code,
-            name: r.name,
-            industry: r.industry,
-            price: r.price,
-            changePct: r.changePct,
-          })),
-        })
+        const rows = hits.slice(0, 12).map(({ r }) => ({
+          symbol: r.symbol,
+          code: r.code,
+          name: r.name,
+          industry: r.industry,
+          price: r.price,
+          changePct: r.changePct,
+          kind: 'A股',
+        }))
+
+        // 东财 suggest：基金（黄金ETF等）/ 上金所现货（黄金9999 = sgeAU9999）/ 指数 —— 非 A 股也能搜到
+        const seen = new Set(rows.map((r) => r.symbol))
+        try {
+          const extra = await cached(`suggest:${q}`, 60_000, () => L.suggest(qRaw))
+          for (const s of extra || []) {
+            if (!s || !s.symbol || seen.has(s.symbol) || rows.length >= 16) continue
+            seen.add(s.symbol)
+            rows.push({ symbol: s.symbol, code: s.code, name: s.name, industry: '', price: null, changePct: null, kind: s.kind })
+          }
+        } catch {
+          /* suggest 挂了不影响 A 股搜索 */
+        }
+        return send(200, { ok: true, rows })
       }
 
       return next ? next() : undefined

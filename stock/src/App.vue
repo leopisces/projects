@@ -109,7 +109,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
             <button type="button" @click="pick(r)">
               <b>{{ r.name || r.code }}</b>
               <span class="num">{{ r.code }}</span>
-              <small class="muted">{{ r.industry || (r.direct ? '打开个股页' : '') }}</small>
+              <small class="muted">{{ r.industry || r.kind || (r.direct ? '打开个股页' : '') }}</small>
             </button>
           </li>
         </ul>

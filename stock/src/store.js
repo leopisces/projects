@@ -30,7 +30,7 @@ import {
 } from './lib/sim.js'
 import { strategyToQuery } from './lib/screen.js'
 import { evaluatePrediction, summarizeReviews, suggestAdjustments, buildEquityCurve } from './lib/review.js'
-import { isSymbol, normalizeSymbol } from './lib/codes.js'
+import { isSymbol, normalizeSymbol, codeOf } from './lib/codes.js'
 import { todayStr } from './lib/format.js'
 import { failureDigest } from './lib/lessons.js'
 
@@ -121,6 +121,25 @@ export async function loadScreen() {
   }
 }
 
+// ---------- ETF 池（按成交额取活跃 ETF → 技术面 / 买卖点 → 推荐优先级）----------
+
+export const etfState = reactive({ loading: false, error: '', rows: [], total: 0, updatedAt: 0 })
+
+export async function loadEtf() {
+  etfState.loading = true
+  etfState.error = ''
+  try {
+    const data = await fetchJson('/api/etf?limit=30')
+    etfState.rows = data.rows || []
+    etfState.total = data.total || 0
+    etfState.updatedAt = data.updatedAt || Date.now()
+  } catch (e) {
+    etfState.error = e?.message || 'ETF 数据获取失败'
+  } finally {
+    etfState.loading = false
+  }
+}
+
 // ---------- 自选 ----------
 
 export const watchState = reactive({ loading: false, error: '', rows: [], updatedAt: 0 })
@@ -205,7 +224,7 @@ export async function searchStocks(q) {
   if (!query) return []
   // 直接输入 6 位代码：不用等搜索接口
   const direct = normalizeSymbol(query)
-  if (isSymbol(direct)) return [{ symbol: direct, code: direct.slice(2), name: '', direct: true }]
+  if (isSymbol(direct)) return [{ symbol: direct, code: codeOf(direct), name: '', direct: true }]
   const data = await fetchJson(`/api/search?q=${encodeURIComponent(query)}`)
   return data.rows || []
 }
@@ -241,7 +260,7 @@ export function recordPrediction(input) {
   const pred = normalizePrediction({
     id: uid(),
     symbol,
-    code: symbol.slice(2),
+    code: codeOf(symbol),
     name: input.name || '',
     industry: input.industry || '',
     date: todayStr(),

@@ -475,6 +475,15 @@ select {
 
 /* ---------- 选股页 ---------- */
 
+.market-switch {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.market-switch .preset {
+  height: 32px;
+  padding: 0 14px;
+}
 .preset-row {
   display: flex;
   flex-wrap: wrap;

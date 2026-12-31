@@ -6,6 +6,7 @@ import { FACTORS, REFERENCES } from '../lib/screen.js'
 import { buildTradePlan } from '../lib/plan.js'
 import { simulateTrade, maxQty, validateQty, estimateFee } from '../lib/paper.js'
 import { fmtNumber, fmtPct, fmtBigMoney, fmtSignedMoney, pnlTone, round2 } from '../lib/format.js'
+import { codeOf } from '../lib/codes.js'
 
 const d = computed(() => detailState.data)
 const loading = computed(() => detailState.loading && !d.value)
@@ -123,8 +124,11 @@ function onPredict() {
         </svg>
       </button>
       <div class="detail-title">
-        <h2>{{ d?.name || '加载中…' }} <span class="num code">{{ symbol.slice(2) }}</span></h2>
-        <p class="muted">{{ row?.industry || '—' }}<template v-if="listYear"> · {{ listYear }} 年上市</template> · 策略 v{{ state.strategy.version }}</p>
+        <h2>{{ d?.name || '加载中…' }} <span class="num code">{{ codeOf(symbol) }}</span></h2>
+        <p class="muted">
+          {{ row?.industry || d?.kind || '—' }}<template v-if="listYear"> · {{ listYear }} 年上市</template>
+          <template v-if="d?.nonStock"> · 非 A 股（{{ d?.kind || '基金/现货' }}）</template> · 策略 v{{ state.strategy.version }}
+        </p>
       </div>
       <div class="detail-actions">
         <button class="btn btn-ghost btn-sm" @click="toggleWatch(symbol)">{{ inWatch ? '已自选' : '＋ 自选' }}</button>
@@ -238,7 +242,11 @@ function onPredict() {
             <h3>基本面 <small class="muted num" v-if="d.reportDate">报告期 {{ d.reportDate }}</small></h3>
             <span class="muted" v-if="score">系统评分 <b class="num score-big">{{ score.total }}</b></span>
           </header>
-          <dl class="fund-grid num">
+          <p class="muted" v-if="d.nonStock">
+            这是<template v-if="d.kind === '现货'">上海黄金交易所现货</template><template v-else>沪深基金 / ETF</template>标的：没有财报与因子评分（选股只筛 A 股），
+            页面上只展示行情、K 线、技术面与买卖点参考 —— 可以加自选、记入预测台账、放进模拟账户。
+          </p>
+          <dl class="fund-grid num" v-if="!d.nonStock">
             <div v-for="c in fundCells" :key="c.label"><dt>{{ c.label }}</dt><dd>{{ c.value }}</dd></div>
           </dl>
 

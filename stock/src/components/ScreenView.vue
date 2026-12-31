@@ -1,15 +1,32 @@
 <script setup>
 import { computed, ref } from 'vue'
 import StockRow from './StockRow.vue'
-import { state, screenState, loadScreen, openDetail, loadPresetStrategy, saveStrategy, recordFromRow, hasPredictionToday, showToast } from '../store.js'
+import { state, screenState, etfState, loadScreen, loadEtf, openDetail, loadPresetStrategy, saveStrategy, recordFromRow, hasPredictionToday, showToast } from '../store.js'
 import { PRESETS, FACTORS, REFERENCES, REF_BY_ID } from '../lib/screen.js'
 import { fmtTime } from '../lib/format.js'
 
 const showRefs = ref(false)
 const stanceFilter = ref('all')
+const market = ref('a') // 'a' = A 股因子选股；'etf' = ETF 池（技术面买卖点）
 const strategy = computed(() => state.strategy)
-const rows = computed(() => screenState.rows || [])
-const meta = computed(() => screenState.data || {})
+const isEtf = computed(() => market.value === 'etf')
+const rows = computed(() => (isEtf.value ? etfState.rows : screenState.rows) || [])
+const meta = computed(() => (isEtf.value ? etfState : screenState.data) || {})
+const loading = computed(() => (isEtf.value ? etfState.loading : screenState.loading))
+const errorMsg = computed(() => (isEtf.value ? etfState.error : screenState.error))
+
+function switchMarket(m) {
+  if (market.value === m) return
+  market.value = m
+  stanceFilter.value = 'all'
+  if (m === 'etf' && !etfState.rows.length) loadEtf()
+  if (m === 'a' && !screenState.rows.length) loadScreen()
+}
+
+function reload() {
+  if (isEtf.value) loadEtf()
+  else loadScreen()
+}
 
 const STANCE_ORDER = ['buy_now', 'wait_pullback', 'left_watch', 'breakout_watch', 'avoid']
 
@@ -55,20 +72,29 @@ async function onPredict(row) {
   <section class="view">
     <header class="view-head">
       <div>
-        <h2>选股 <span class="chip">策略 v{{ strategy.version }}</span></h2>
-        <p class="view-sub">
+        <h2>选股 <span class="chip">{{ isEtf ? 'ETF 池 · 技术面买卖点' : '策略 v' + strategy.version }}</span></h2>
+        <p class="view-sub" v-if="!isEtf">
           {{ strategy.name }}：按公开文献里的长期有效因子给全市场 A 股打分排队（不是推荐买入）。
           <b>排序 = 推荐优先级</b>：先看买入时机可执行性（回踩到位 &gt; 等回踩 &gt; 等突破 &gt; 震荡超跌），同档按综合评分降序，观望垫底 —— 越靠前越推荐。
         </p>
+        <p class="view-sub" v-else>
+          ETF 池（东财 ETF 板块按成交额取前 40 只）：ETF 没有财报与因子评分，改用<b>技术面买卖点</b>（MA20/MA60、布林、RSI、60 日涨幅）给买入区 / 止损 / 目标。
+          <b>排序 = 推荐优先级</b>：时机可执行性（回踩到位 &gt; 等回踩 &gt; 等突破 &gt; 震荡超跌）→ 同档按成交额；越靠前越推荐。
+        </p>
       </div>
       <div class="view-actions">
-        <button class="btn btn-ghost" :disabled="screenState.loading" @click="loadScreen()">
-          {{ screenState.loading ? '筛选中…' : '重新筛选' }}
+        <button class="btn btn-ghost" :disabled="loading" @click="reload()">
+          {{ loading ? (isEtf ? '拉取中…' : '筛选中…') : isEtf ? '刷新 ETF' : '重新筛选' }}
         </button>
       </div>
     </header>
 
-    <div class="preset-row" role="group" aria-label="策略模板">
+    <div class="market-switch" role="group" aria-label="标的类型">
+      <button class="preset" :class="{ on: market === 'a' }" @click="switchMarket('a')">A 股（因子选股）</button>
+      <button class="preset" :class="{ on: market === 'etf' }" @click="switchMarket('etf')">ETF（技术面买卖点）</button>
+    </div>
+
+    <div class="preset-row" role="group" aria-label="策略模板" v-if="!isEtf">
       <button
         v-for="p in PRESETS"
         :key="p.id"
@@ -94,10 +120,12 @@ async function onPredict(row) {
       >
         {{ s.label }} <b class="num">{{ s.count }}</b>
       </button>
-      <span class="stance-hint muted">推荐优先级 = 买入时机分档（回踩到位＞等回踩＞等突破＞震荡超跌＞观望）→ 同档按评分；序号即推荐顺序</span>
+      <span class="stance-hint muted">
+        推荐优先级 = 买入时机分档（回踩到位＞等回踩＞等突破＞震荡超跌＞观望）→ 同档按{{ isEtf ? '成交额' : '评分' }}；序号即推荐顺序
+      </span>
     </div>
 
-    <div class="screen-meta">
+    <div class="screen-meta" v-if="!isEtf">
       <span>命中 <b class="num">{{ meta.matched ?? '—' }}</b> / 全市场 <span class="num">{{ meta.total ?? '—' }}</span> 只</span>
       <span v-if="meta.reportDate">财报期 <span class="num">{{ meta.reportDate }}</span></span>
       <span v-if="meta.dividendYear">股息按 <span class="num">{{ meta.dividendYear }}</span> 年报</span>
@@ -108,8 +136,13 @@ async function onPredict(row) {
       </span>
       <button class="link-btn" @click="showRefs = !showRefs">{{ showRefs ? '收起策略依据' : '策略依据（文献）' }}</button>
     </div>
+    <div class="screen-meta" v-else>
+      <span>ETF 池 <span class="num">{{ meta.total ?? '—' }}</span> 只（按成交额取前 40 只算技术面）</span>
+      <span>ETF 无财报：按技术面买卖点 + 成交额排序</span>
+      <span class="muted">想找更多 ETF / 指数 / 黄金（黄金9999）等：直接用右上角搜索框（支持代码 / 名称，非 A 股也能搜到）</span>
+    </div>
 
-    <div class="refs-box" v-if="showRefs">
+    <div class="refs-box" v-if="showRefs && !isEtf">
       <h3>因子 ← 文献依据</h3>
       <ul class="factor-list">
         <li v-for="f in FACTORS" :key="f.id">
@@ -143,9 +176,9 @@ async function onPredict(row) {
       实时行情快照（push2）暂时被限流：本次用东财估值表降级数据 —— 价格 / PE / PB / 市值 / 涨跌幅照常，缺「60 日涨幅」与「上市日期」（趋势分按中性计、上市年限只提示不剔除）。
     </div>
 
-    <div v-if="screenState.error" class="error-box">
-      选股数据获取失败：{{ screenState.error }}
-      <button class="link-btn" @click="loadScreen()">重试</button>
+    <div v-if="errorMsg" class="error-box">
+      {{ isEtf ? 'ETF 数据获取失败' : '选股数据获取失败' }}：{{ errorMsg }}
+      <button class="link-btn" @click="reload()">重试</button>
     </div>
 
     <ul class="stock-list" v-else-if="visibleRows.length">
@@ -154,6 +187,7 @@ async function onPredict(row) {
         :key="x.row.symbol"
         :row="x.row"
         :rank="x.rank"
+        :mode="market"
         :predicted="hasPredictionToday(x.row.symbol)"
         @select="openDetail(x.row.symbol)"
         @predict="onPredict"
@@ -165,9 +199,9 @@ async function onPredict(row) {
       <p class="muted">切回「全部」，或换一个策略模板再筛。</p>
     </div>
 
-    <div v-else-if="screenState.loading" class="empty">
-      <p>正在拉取全市场行情 + 最新财报 …</p>
-      <p class="muted">首次请求要翻几十页上游数据（约 5–15 秒），之后 5 分钟内走缓存。</p>
+    <div v-else-if="loading" class="empty">
+      <p>{{ isEtf ? '正在拉取 ETF 池并计算技术面买卖点 …' : '正在拉取全市场行情 + 最新财报 …' }}</p>
+      <p class="muted">首次请求约几秒，之后走缓存（行情 5–10 分钟 / 财报 2 小时 / 日 K 2 小时）。</p>
     </div>
 
     <div v-else class="empty">
@@ -175,6 +209,8 @@ async function onPredict(row) {
       <p class="muted">到「复盘校准」里放宽 ROE / PE / 股息率门槛，或换一个模板再试。</p>
     </div>
 
-    <p class="fineprint" v-if="meta.updatedAt">数据更新于 {{ fmtTime(meta.updatedAt) }} · 来源：东方财富公开行情 / 业绩报表 / 分红送配</p>
+    <p class="fineprint" v-if="meta.updatedAt">
+      数据更新于 {{ fmtTime(meta.updatedAt) }} · 来源：东方财富公开行情{{ isEtf ? '（ETF 板块）' : ' / 业绩报表 / 分红送配' }}
+    </p>
   </section>
 </template>

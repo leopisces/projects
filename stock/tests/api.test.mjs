@@ -89,12 +89,14 @@ function makeLoaders(overrides = {}) {
     },
     quote: async (symbol) => {
       calls.quote++
+      if (symbol !== 'sh600519') return null // 非 A 股兜底用；测试里只给茅台
       return { symbol, code: symbol.slice(2), name: '贵州茅台', price: 1501.5, changePct: 0.6, change: 9, high: 1510, low: 1490, open: 1495, prevClose: 1492.5, turnover: 0.23, amount: 1.6e9, marketCap: 1.9e12, floatCap: 1.9e12, pe: 22.8, pb: 6.01, roe: 24.47, grossMargin: 89.58, netMargin: 50.9, debtRatio: 11.9, revenue: 1.3e11, revenueGrowth: 1.8, profitGrowth: -0.2, listDate: 20010827 }
     },
     kline: async (symbol, limit) => {
       calls.kline++
       return { symbol, name: '贵州茅台', bars: BARS.slice(-limit) }
     },
+    suggest: async () => [],
     announcements: async () => {
       calls.announcements++
       return [{ id: 'AN1', title: '贵州茅台:董事会决议公告', date: '2026-12-30', type: '董事会决议公告', url: 'https://data.eastmoney.com/notices/detail/600519/AN1.html' }]
@@ -428,4 +430,144 @@ test('/api/backtest：用历史日 K 回放买卖点规则，返回汇总 + 基�
   }
   const bad = await callApi(api, '/api/backtest?symbols=nope')
   assert.equal(bad.status, 400)
+})
+
+
+test('/api/search：A 股命中 + 东财 suggest（黄金9999 → sgeAU9999、黄金ETF → sh518880）', async () => {
+  const { loaders } = makeLoaders({
+    suggest: async (q) => {
+      if (q.includes('黄金')) {
+        return [
+          { symbol: 'sgeAU9999', code: 'AU9999', name: '黄金9999', kind: '现货', quoteId: '118.AU9999' },
+          { symbol: 'sh518880', code: '518880', name: '黄金ETF华安', kind: '基金', quoteId: '1.518880' },
+        ]
+      }
+      return []
+    },
+  })
+  const api = mkApi({ loaders })
+  const r = await callApi(api, '/api/search?q=' + encodeURIComponent('黄金9999'))
+  assert.equal(r.status, 200)
+  const syms = r.json.rows.map((x) => x.symbol)
+  assert.ok(syms.includes('sgeAU9999'), '黄金9999 要能搜到（上金所现货）')
+  const gold = r.json.rows.find((x) => x.symbol === 'sgeAU9999')
+  assert.equal(gold.name, '黄金9999')
+  assert.equal(gold.kind, '现货')
+  assert.equal(gold.code, 'AU9999')
+
+  const r2 = await callApi(api, '/api/search?q=' + encodeURIComponent('黄金'))
+  assert.ok(r2.json.rows.some((x) => x.symbol === 'sh518880' && x.kind === '基金'), '黄金ETF 也要能搜到')
+  const r3 = await callApi(api, '/api/search?q=' + encodeURIComponent('茅台'))
+  assert.equal(r3.json.rows[0].symbol, 'sh600519')
+  assert.equal(r3.json.rows[0].kind, 'A股')
+  assert.equal(r3.json.rows.filter((x) => x.symbol === 'sh600519').length, 1)
+})
+
+test('/api/quotes：非 A 股（sgeAU9999 / sh518880）走单只行情兜底，不出因子评分但带买卖点', async () => {
+  const { loaders } = makeLoaders({
+    quote: async (symbol) => {
+      if (symbol === 'sgeAU9999') return { symbol, code: 'AU9999', name: '黄金9999', price: 612.5, changePct: 0.62, pe: null, pb: null, marketCap: null, floatCap: null, listDate: null }
+      if (symbol === 'sh518880') return { symbol, code: '518880', name: '黄金ETF华安', price: 1.234, changePct: -0.4, pe: null, pb: null, marketCap: null, floatCap: null, listDate: null }
+      return null
+    },
+  })
+  const api = mkApi({ loaders })
+  const r = await callApi(api, '/api/quotes?symbols=sgeAU9999,sh518880,sh600002')
+  assert.equal(r.status, 200)
+  const gold = r.json.rows.find((x) => x.symbol === 'sgeAU9999')
+  assert.equal(gold.name, '黄金9999')
+  assert.equal(gold.price, 612.5)
+  assert.equal(gold.score, null, '非 A 股不出因子评分')
+  assert.equal(gold.kind, '现货')
+  assert.equal(gold.nonStock, true)
+  assert.ok(gold.tech && gold.tech.plan && gold.tech.plan.stance, '非 A 股也要有技术面与买卖点')
+  const etf = r.json.rows.find((x) => x.symbol === 'sh518880')
+  assert.equal(etf.kind, '基金')
+  assert.equal(etf.score, null)
+  assert.equal(etf.tech.ok, true)
+  assert.equal(r.json.rows.find((x) => x.symbol === 'sh600002').missing, true, '兜底也拿不到才 missing')
+})
+
+test('/api/stock：sgeAU9999（黄金9999）→ 行情 + K 线 + 技术面/买卖点，无财报评分', async () => {
+  const { loaders } = makeLoaders({
+    quote: async (symbol) => ({ symbol, code: 'AU9999', name: '黄金9999', price: 612.5, changePct: 0.62, change: 3.8, high: 615, low: 608, open: 609, prevClose: 608.7, turnover: null, amount: 1.2e9, marketCap: null, floatCap: null, pe: null, pb: null, roe: null, grossMargin: null, netMargin: null, debtRatio: null, revenue: null, revenueGrowth: null, profitGrowth: null, listDate: null }),
+  })
+  const api = mkApi({ loaders })
+  const r = await callApi(api, '/api/stock?symbol=sgeAU9999')
+  assert.equal(r.status, 200)
+  assert.equal(r.json.ok, true)
+  assert.equal(r.json.symbol, 'sgeAU9999')
+  assert.equal(r.json.name, '黄金9999')
+  assert.equal(r.json.quote.price, 612.5)
+  assert.equal(r.json.nonStock, true)
+  assert.equal(r.json.kind, '现货')
+  assert.equal(r.json.score, null, '非 A 股没有因子评分')
+  assert.equal(r.json.tech.ok, true)
+  assert.ok(r.json.tech.plan && r.json.tech.plan.buyZone, '黄金9999 也要有买卖点计划')
+  assert.ok(r.json.kline.length > 0)
+  const a = await callApi(api, '/api/stock?symbol=sh600519')
+  assert.equal(a.json.nonStock, false)
+  assert.ok(a.json.score.total > 60)
+})
+
+
+test('/api/etf：ETF 池按「推荐优先级（时机分档 → 成交额）」排序，带买卖点，无因子评分', async () => {
+  const { loaders, calls } = makeLoaders({
+    etfList: async () => [
+      { symbol: 'sh518880', code: '518880', name: '黄金ETF华安', price: 1.234, changePct: 0.6, amount: 2.5e9, chg60: 12, kind: 'ETF' },
+      { symbol: 'sh510300', code: '510300', name: '沪深300ETF', price: 4.12, changePct: 0.2, amount: 4.2e9, chg60: 3, kind: 'ETF' },
+      { symbol: 'sz159934', code: '159934', name: '黄金ETF易方达', price: 5.55, changePct: -0.1, amount: 1.2e8, chg60: 11, kind: 'ETF' },
+    ],
+  })
+  const api = mkApi({ loaders })
+  const r = await callApi(api, '/api/etf?limit=10')
+  assert.equal(r.status, 200)
+  assert.equal(r.json.ok, true)
+  assert.equal(r.json.sort, 'recommendation-priority')
+  assert.equal(r.json.total, 3)
+  assert.equal(r.json.rows.length, 3)
+  for (let i = 0; i < r.json.rows.length; i++) {
+    const row = r.json.rows[i]
+    assert.equal(row.recommendRank, i + 1)
+    assert.equal(row.kind, 'ETF')
+    assert.equal(row.score, null, 'ETF 没有因子评分')
+    assert.ok(row.tech && row.tech.plan && row.tech.plan.buyZone, 'ETF 也要有买卖点（买入区/止损/目标）')
+    if (i > 0) assert.ok(row.recommendBucket >= r.json.rows[i - 1].recommendBucket, '按时机分档单调')
+  }
+  assert.equal(calls.kline, 3, '每只 ETF 取一次 K 线（有缓存）')
+  const limited = await callApi(api, '/api/etf?limit=2')
+  assert.equal(limited.json.rows.length, 2)
+  assert.equal(calls.kline, 3, '第二次走缓存，不再拉 K 线')
+})
+
+test('/api/stock：指数（em1.000001）→ 行情 / K 线 / 技术面，非 A 股、不取公告、无评分', async () => {
+  const { loaders, calls } = makeLoaders({
+    quote: async (symbol) => ({ symbol, code: '000001', name: '上证指数', price: 3608.83, changePct: 0.7, change: 25.1, high: 3610, low: 3580, open: 3585, prevClose: 3583.7, turnover: null, amount: 4.5e11, marketCap: null, floatCap: null, pe: null, pb: null, roe: null, grossMargin: null, netMargin: null, debtRatio: null, revenue: null, revenueGrowth: null, profitGrowth: null, listDate: null }),
+  })
+  const api = mkApi({ loaders })
+  const before = calls.announcements
+  const r = await callApi(api, '/api/stock?symbol=em1.000001')
+  assert.equal(r.status, 200)
+  assert.equal(r.json.symbol, 'em1.000001')
+  assert.equal(r.json.name, '上证指数')
+  assert.equal(r.json.quote.price, 3608.83)
+  assert.equal(r.json.nonStock, true)
+  assert.equal(r.json.score, null)
+  assert.equal(r.json.tech.ok, true)
+  assert.ok(r.json.tech.plan, '指数也出技术面买卖点')
+  assert.equal(calls.announcements, before, '指数不该去拉 000001 的公告（那是平安银行的）')
+  assert.deepEqual(r.json.announcements, [])
+})
+
+test('/api/quotes：港股 / 指数（em 符号）走单只行情兜底，kind 正确', async () => {
+  const { loaders } = makeLoaders({
+    quote: async (symbol) => ({ symbol, code: '00700', name: '腾讯控股', price: 420.5, changePct: 1.2, pe: null, pb: null, marketCap: null, floatCap: null, listDate: null }),
+  })
+  const api = mkApi({ loaders })
+  const r = await callApi(api, '/api/quotes?symbols=em116.00700')
+  assert.equal(r.status, 200)
+  assert.equal(r.json.rows[0].name, '腾讯控股')
+  assert.equal(r.json.rows[0].kind, '港股')
+  assert.equal(r.json.rows[0].nonStock, true)
+  assert.equal(r.json.rows[0].score, null)
 })

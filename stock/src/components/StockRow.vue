@@ -8,6 +8,7 @@ const props = defineProps({
   predicted: { type: Boolean, default: false },
   showScore: { type: Boolean, default: true },
   showPredict: { type: Boolean, default: true },
+  mode: { type: String, default: 'a' }, // 'a' = A 股（因子评分）；'etf' = ETF（无财报，按时机 + 成交额）
 })
 const emit = defineEmits(['select', 'predict'])
 
@@ -27,20 +28,25 @@ const risks = computed(() => score.value?.risks || [])
       <span class="rank num">{{ rank || '·' }}</span>
       <span class="cell-name">
         <strong>{{ row.name }}</strong>
-        <small class="num">{{ row.code }}<template v-if="row.industry"> · {{ row.industry }}</template></small>
+        <small class="num">{{ row.code }}<template v-if="row.industry"> · {{ row.industry }}</template><template v-else-if="mode === 'etf'"> · ETF</template></small>
       </span>
       <span class="cell-price">
         <b class="num">{{ fmtNumber(row.price, 2) }}</b>
         <small class="num" :class="pnlTone(row.changePct)">{{ fmtPct(row.changePct) }}</small>
       </span>
-      <span class="cell-score" v-if="showScore">
+      <span class="cell-score" v-if="showScore && mode !== 'etf'">
         <template v-if="score">
           <b class="num">{{ score.total.toFixed(1) }}</b>
           <span class="bar" aria-hidden="true"><i :style="{ width: Math.max(0, Math.min(100, score.total)) + '%' }" /></span>
         </template>
         <span v-else class="num muted">—</span>
       </span>
-      <span class="cell-facts num">
+      <span class="cell-facts num" v-if="mode === 'etf'">
+        <span>成交额 <b>{{ fmtBigMoney(row.amount) }}</b></span>
+        <span>60日 <b :class="pnlTone(row.chg60)">{{ row.chg60 == null ? '—' : fmtPct(row.chg60) }}</b></span>
+        <span>今开 <b>—</b></span>
+      </span>
+      <span class="cell-facts num" v-else>
         <span>ROE <b>{{ row.roe == null ? '—' : fmtNumber(row.roe, 1) + '%' }}</b></span>
         <span>PE <b>{{ pe == null ? '—' : fmtNumber(pe, 1) }}</b></span>
         <span>股息 <b>{{ row.divYield == null ? '—' : fmtNumber(row.divYield, 2) + '%' }}</b></span>

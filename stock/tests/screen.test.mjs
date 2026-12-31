@@ -195,6 +195,10 @@ test('参数序列化：strategy → 查询串 → strategy 往返一致', () =>
   assert.deepEqual(back.weights, s.weights)
   assert.deepEqual(back.thresholds, s.thresholds)
   assert.equal(strategyFromQuery('?minRoe=9').thresholds.minRoe, 9)
+  // 没有 w 参数时不能把权重覆盖成 0（''.split(',') 会得到 [''] → Number('') = 0 的坑）
+  assert.equal(strategyFromQuery('').weights.quality, DEFAULT_STRATEGY.weights.quality)
+  assert.equal(strategyFromQuery('?symbol=sh600519').weights.quality, 30)
+  assert.deepEqual(strategyFromQuery('symbol=sh600519').weights, DEFAULT_STRATEGY.weights)
   assert.equal(weightSum({ quality: 30, growth: 20, value: 20, dividend: 15, trend: 15 }), 100)
 })
 

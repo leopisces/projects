@@ -3,7 +3,7 @@
 // 数据只在浏览器本地，不上传任何服务器；导出的 JSON 可以自己备份/迁移。
 
 import { DEFAULT_STRATEGY, normalizeStrategy, normalizeWeights, normalizeThresholds, PRESETS } from './screen.js'
-import { isSymbol, normalizeSymbol } from './codes.js'
+import { isSymbol, normalizeSymbol, codeOf } from './codes.js'
 import { todayStr, round2, round3, clamp } from './format.js'
 
 export const STORAGE_KEY = 'stock.v1'
@@ -36,7 +36,7 @@ export function normalizePrediction(raw) {
   return {
     id: String(raw.id || `${symbol}-${date}`),
     symbol,
-    code: symbol.slice(2),
+    code: codeOf(symbol),
     name: String(raw.name || '').trim().slice(0, 30),
     industry: String(raw.industry || '').slice(0, 30),
     date,
@@ -74,7 +74,7 @@ export function normalizePaperTrade(raw) {
   return {
     id: String(raw.id || `${symbol}-${date}-${side}-${qty}`),
     symbol,
-    code: symbol.slice(2),
+    code: codeOf(symbol),
     name: String(raw.name || '').trim().slice(0, 30),
     side,
     price: round3(price),
@@ -103,7 +103,7 @@ export function normalizePaperOrder(raw) {
   return {
     id: String(raw.id || `${symbol}-${num(raw.createdAt, 0)}`),
     symbol,
-    code: symbol.slice(2),
+    code: codeOf(symbol),
     name: String(raw.name || '').trim().slice(0, 30),
     industry: String(raw.industry || '').slice(0, 30),
     orderType,

@@ -457,11 +457,15 @@ export function strategyToQuery(strategy) {
 export function strategyFromQuery(query) {
   const p = typeof query === 'string' ? new URLSearchParams(query.replace(/^\?/, '')) : query
   const src = p && typeof p.get === 'function' ? p : new URLSearchParams()
-  const w = String(src.get('w') || '').split(',').map(Number)
   const weights = {}
-  WEIGHT_FIELDS.forEach((f, i) => {
-    if (Number.isFinite(w[i])) weights[f.key] = w[i]
-  })
+  // 没有 w 参数（例如 /api/stock?symbol=xxx 不带策略查询串）→ 不覆盖，后面用默认权重
+  const wRaw = src.get('w')
+  if (wRaw != null && String(wRaw).trim() !== '') {
+    const w = String(wRaw).split(',').map(Number)
+    WEIGHT_FIELDS.forEach((f, i) => {
+      if (Number.isFinite(w[i])) weights[f.key] = w[i]
+    })
+  }
   const thresholds = {}
   for (const f of THRESHOLD_FIELDS) {
     const raw = src.get(f.key)

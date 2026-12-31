@@ -19,6 +19,7 @@
 import { round2, round3, roundTo } from './format.js'
 import { maxQty, estimateFee, FEE_RULES } from './paper.js'
 import { stanceLabel } from './plan.js'
+import { codeOf } from './codes.js'
 
 export const SIM_DEFAULTS = {
   capitalTotal: 1_000_000, // 模拟总资金（100 万）
@@ -51,7 +52,7 @@ export function planSimOrders(rows, {
     const base = {
       id: `sim-${row.symbol}-${now}`,
       symbol: row.symbol,
-      code: row.code || row.symbol.slice(2),
+      code: row.code || codeOf(row.symbol),
       name: row.name || '',
       industry: row.industry || '',
       stance,
@@ -257,7 +258,7 @@ export function simFillToTrade(order, fillPrice, { now = Date.now(), date, id, r
   return {
     id: id || `simtrade-${order.symbol}-${now}`,
     symbol: order.symbol,
-    code: order.code || order.symbol.slice(2),
+    code: order.code || codeOf(order.symbol),
     name: order.name || '',
     side: 'buy',
     price,
@@ -279,7 +280,7 @@ export function simSellToTrade(sell, { now = Date.now(), date, id, seq = 0, rule
   return {
     id: id || `simsell-${sell.symbol}-${now}`,
     symbol: sell.symbol,
-    code: sell.code || sell.symbol.slice(2),
+    code: sell.code || codeOf(sell.symbol),
     name: sell.name || '',
     side: 'sell',
     price,

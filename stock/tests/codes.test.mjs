@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { inferMarket, normalizeSymbol, isSymbol, parseSymbol, secidOf, marketLabel } from '../src/lib/codes.js'
+import { inferMarket, normalizeSymbol, isSymbol, parseSymbol, secidOf, marketLabel, isSgeSymbol, marketOf, codeOf, isEmSymbol, kindOfSymbol } from '../src/lib/codes.js'
 
 test('6 位代码推断市场：只做沪深，北交所不在范围', () => {
   assert.equal(inferMarket('600519'), 'sh')
@@ -46,4 +46,55 @@ test('parseSymbol / secidOf / isSymbol / marketLabel', () => {
   assert.equal(marketLabel('sh'), '沪')
   assert.equal(marketLabel('sz'), '深')
   assert.equal(marketLabel('bj'), '')
+})
+
+
+test('上金所现货（黄金9999 = sgeAU9999）：归一 / secid 118 / 大小写保留', () => {
+  assert.equal(normalizeSymbol('sgeAU9999'), 'sgeAU9999')
+  assert.equal(normalizeSymbol('SGEau9999'), 'sgeau9999')
+  assert.equal(normalizeSymbol('sge.AU9999'), 'sgeAU9999')
+  assert.equal(normalizeSymbol('sge-iAu999'), 'sgeiAu999', '保留代码原有大小写（东财 secid 118.iAu999）')
+  assert.equal(normalizeSymbol('sge'), '')
+  assert.equal(normalizeSymbol('sgeA'), '')
+  assert.equal(isSymbol('sgeAU9999'), true)
+  assert.equal(isSgeSymbol('sgeAU9999'), true)
+  assert.equal(isSgeSymbol('sh600519'), false)
+  assert.equal(secidOf('sgeAU9999'), '118.AU9999')
+  assert.equal(secidOf('sh518880'), '1.518880', 'ETF 走沪市 secid')
+  assert.equal(secidOf('sz159934'), '0.159934', '深市黄金 ETF')
+  assert.deepEqual(parseSymbol('sgeAU9999'), { symbol: 'sgeAU9999', market: 'sge', code: 'AU9999' })
+  assert.equal(marketOf('sgeAU9999'), 'sge')
+  assert.equal(codeOf('sgeAU9999'), 'AU9999')
+  assert.equal(marketOf('sh600519'), 'sh')
+  assert.equal(codeOf('sh600519'), '600519')
+  assert.equal(marketLabel('sge'), '上金所')
+})
+
+
+test('通用东财符号 em<MktNum>.<Code>：指数 / 港股 / 美股 / 北交所', () => {
+  assert.equal(normalizeSymbol('em1.000001'), 'em1.000001')
+  assert.equal(normalizeSymbol('EM116.00700'), 'em116.00700')
+  assert.equal(normalizeSymbol('em:116.00700'), 'em116.00700')
+  assert.equal(normalizeSymbol('em105.AAPL'), 'em105.AAPL', '美股代码大小写保留')
+  assert.equal(normalizeSymbol('em0.920185'), 'em0.920185')
+  assert.equal(normalizeSymbol('em'), '')
+  assert.equal(normalizeSymbol('em1.'), '')
+  assert.equal(isSymbol('em1.000001'), true)
+  assert.equal(isEmSymbol('em1.000001'), true)
+  assert.equal(isEmSymbol('sh600519'), false)
+  assert.equal(secidOf('em1.000001'), '1.000001', '上证指数 secid')
+  assert.equal(secidOf('em116.00700'), '116.00700')
+  assert.equal(secidOf('em105.AAPL'), '105.AAPL')
+  assert.equal(codeOf('em116.00700'), '00700')
+  assert.equal(marketOf('em116.00700'), 'em')
+  assert.equal(kindOfSymbol('em116.00700'), '港股')
+  assert.equal(kindOfSymbol('em105.AAPL'), '美股')
+  assert.equal(kindOfSymbol('em1.000001'), '指数/其他')
+  assert.equal(kindOfSymbol('sgeAU9999'), '现货')
+  assert.equal(kindOfSymbol('sh600519'), '沪深')
+  // 与 A 股不冲突：sz000001 是平安银行，上证指数走 em1.000001
+  assert.equal(normalizeSymbol('000001'), 'sz000001')
+  assert.equal(normalizeSymbol('sh000001'), 'sh000001')
+  assert.equal(secidOf('sh000001'), '1.000001')
+  assert.equal(secidOf('sz000001'), '0.000001')
 })

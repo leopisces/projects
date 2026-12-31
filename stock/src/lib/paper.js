@@ -5,6 +5,7 @@
 // 全部是「纸上模拟」，不接券商、不下单；目的是把「买多少 / 亏多少 / 赚多少」提前算清楚。
 
 import { round2, round3, roundTo } from './format.js'
+import { codeOf } from './codes.js'
 
 export const FEE_RULES = {
   commissionRate: 0.00025,
@@ -113,7 +114,7 @@ export function buildPaperBook(trades = []) {
     if (!(qty > 0) || !(price > 0)) continue
     let p = map.get(t.symbol)
     if (!p) {
-      p = { symbol: t.symbol, code: t.symbol.slice(2), name: '', shares: 0, cost: 0, realized: 0, fees: 0, buys: 0, sells: 0, lastDate: '' }
+      p = { symbol: t.symbol, code: codeOf(t.symbol), name: '', shares: 0, cost: 0, realized: 0, fees: 0, buys: 0, sells: 0, lastDate: '' }
       map.set(t.symbol, p)
     }
     if (t.name && t.name.trim()) p.name = t.name.trim()

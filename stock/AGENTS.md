@@ -108,6 +108,11 @@ stock/
 - **回测不许有未来函数**：信号日 i 只用 `bars[0..i]`，成交一律在 i 之后（buy_now 次日开盘；限价/突破在 `pendingDays` 内按盘中 high/low 判触发）；同日既破止损又到目标 → 保守按止损；回测结果要明确写「历史表现不代表未来」。
 - **失败案例库**（`lessons.js`）：`collectFailures` 汇总三本账亏损样本 → `summarizeFailures` 归因 → `deriveLessons` 出教训；样本 < 3 只提示、不下结论；教训是规则化文案，不自动改参数。
 - **文献/教材依据要可查**：论文必须 DOI（Crossref 核对过）、教材 `publisher` + 作者书名、规则给官网 URL；`tests/screen.test.mjs` 守着「≥36 条、论文≥20、教材≥14、教材必须有出版社、每个因子引用可解析」。
+- **标的范围 = 多类型，不只 A 股**（2026-12-31 用户追加：「除了沪深 A 股票别的类型也要支持」「ETF 我也考虑买点」）：
+  - symbol 统一格式：`sh/sz + 6 位`（A 股 / 沪深基金 ETF/LOF）、`sge<Code>`（上金所现货，黄金9999 = `sgeAU9999`，secid `118.AU9999`）、`em<MktNum>.<Code>`（指数 `em1.000001`、港股 `em116.00700`、美股 `em105.AAPL`、北交所 `em0.920185`）。工具函数一律用 `codes.js` 的 `codeOf/marketOf/secidOf/kindOfSymbol`，**不要手写 `symbol.slice(2)`**。
+  - 只有 A 股有财报与 5 因子评分（`/api/screen`）；ETF 走 `/api/etf`（东财 clist `fs=b:MK0021` 按成交额取前 40 → `annotateTech` → `sortByRecommendation`，`score: null`）；其余类型（现货/指数/港美股/北交所）在 `/api/quotes`、`/api/stock`、`/api/kline` 用**单只行情兜底**（`L.quote(sym)` → `quoteNonStockRow`）+ 技术面/买卖点，`score: null`、`nonStock: true`、`kind`。
+  - 公告只对 A 股拉（`/api/stock` 里 `mergedRow ? 取公告 : []`），否则指数 000001 会拉到平安银行公告。
+  - `strategyFromQuery` 没带 `w` 参数时不许覆盖权重（`''.split(',')` → `Number('')=0` 的坑，已修 + 有测试）。所有 `/api/*` 都能不带策略查询串调用。
 - **「工作台」这个名字与低调外观是需求**（用户 2026-12-31：「不要叫炒股工作台 就叫工作台」「方便上班摸鱼」）：`<title>` 就是「工作台」、图标是普通文档三横线、副标题只写「研究 · 台账 · 复盘」；**别再改回带「炒股/选股」的标题或红绿 K 线图标**。老板键 `Alt+Q` 切 `CloakView`（伪装看板），伪装页里**禁止出现任何选股/行情/涨跌/股息/买入/卖出/复盘/预测字样**（`tests/cloak.test.mjs` 检查）。
 - **技术面只做纪律工具**：不参与选股打分；任何文案都不能写成「预测会涨/会跌」（用「偏多 / 中性 / 偏空」「参考位」「观察区」）。
 - `node_modules/`、`dist/` 不入库；`docs/策略方法论.md` 必须入库。

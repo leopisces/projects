@@ -23,6 +23,12 @@ import {
   marketDateCandidates,
   parseValuationRow,
   fetchValuations,
+  parseSuggest,
+  suggestToSymbol,
+  suggestKind,
+  fetchSuggest,
+  parseEtfRow,
+  fetchEtfList,
 } from '../server/eastmoney.mjs'
 
 function fakeFetch(handler) {
@@ -342,4 +348,126 @@ test('fetchValuations：今天没有表就往前找最近交易日，再翻页�
 
   const none = fakeFetch(() => ({ body: { result: { count: 0, data: [] } } }))
   await assert.rejects(fetchValuations({ fetchImpl: none }), /取不到最新估值表/)
+})
+
+
+const SUGGEST_GOLD = {
+  QuotationCodeTable: {
+    Data: [
+      { Code: 'AU9999', Name: '黄金9999', PinYin: 'HJ9999', ID: 'AU99990', JYS: 'SGE', Classify: 'SGE', MarketType: '0', SecurityTypeName: '现货', SecurityType: '18', MktNum: '118', QuoteID: '118.AU9999' },
+      { Code: 'iAu999', Name: '国际版黄金9999', Classify: 'SGE', SecurityTypeName: '现货', MktNum: '118', QuoteID: '118.iAu999' },
+      { Code: '518880', Name: '黄金ETF华安', Classify: 'Fund', SecurityTypeName: '基金', MktNum: '1', QuoteID: '1.518880' },
+      { Code: '159934', Name: '黄金ETF易方达', Classify: 'Fund', SecurityTypeName: '基金', MktNum: '0', QuoteID: '0.159934' },
+      { Code: '600519', Name: '贵州茅台', Classify: 'AStock', SecurityTypeName: '股票', MktNum: '1', QuoteID: '1.600519' },
+      { Code: '830799', Name: '北交所某股', Classify: 'AStock', MktNum: '0', QuoteID: '0.830799' },
+      { Code: 'ABC', Name: '非法币种', Classify: 'Forex', MktNum: '119', QuoteID: '119.ABC' },
+    ],
+  },
+}
+
+test('东财 suggest：黄金9999 → sgeAU9999（118.AU9999）；黄金 ETF → 沪深基金；北交所/外汇不进', () => {
+  assert.equal(suggestToSymbol({ MktNum: '118', Code: 'AU9999' }), 'sgeAU9999')
+  assert.equal(suggestToSymbol({ MktNum: '118', Code: 'iAu999' }), 'sgeiAu999')
+  assert.equal(suggestToSymbol({ MktNum: '1', Code: '518880' }), 'sh518880')
+  assert.equal(suggestToSymbol({ MktNum: '0', Code: '159934' }), 'sz159934')
+  assert.equal(suggestToSymbol({ MktNum: '119', Code: 'ABC' }), '', '不认识的 MktNum 不进')
+
+  const list = parseSuggest(SUGGEST_GOLD)
+  assert.deepEqual(list.map((x) => x.symbol), ['sgeAU9999', 'sgeiAu999', 'sh518880', 'sz159934', 'sh600519'], '北交所（MktNum 0 + 830799）不进')
+  const gold = list[0]
+  assert.equal(gold.name, '黄金9999')
+  assert.equal(gold.kind, '现货')
+  assert.equal(gold.code, 'AU9999')
+  assert.equal(list.find((x) => x.symbol === 'sh518880').kind, '基金')
+  assert.equal(list.find((x) => x.symbol === 'sh600519').kind, 'A股')
+  assert.equal(suggestKind({ SecurityTypeName: '现货' }), '现货')
+  assert.equal(suggestKind({ Classify: 'Index' }), '指数')
+  assert.deepEqual(parseSuggest(null), [])
+  assert.deepEqual(parseSuggest({}), [])
+})
+
+test('fetchSuggest：URL 带 input / type=14 / token；空关键词不请求', async () => {
+  const ff = fakeFetch(() => ({ body: SUGGEST_GOLD }))
+  const list = await fetchSuggest('黄金9999', { fetchImpl: ff })
+  assert.equal(list.length, 5)
+  assert.ok(ff.calls[0].includes('searchapi.eastmoney.com/api/suggest/get'))
+  assert.ok(ff.calls[0].includes('type=14'))
+  assert.ok(ff.calls[0].includes('token='))
+  assert.ok(decodeURIComponent(ff.calls[0]).includes('input=黄金9999'))
+  const ff2 = fakeFetch(() => ({ body: SUGGEST_GOLD }))
+  assert.deepEqual(await fetchSuggest('  ', { fetchImpl: ff2 }), [])
+  assert.equal(ff2.calls.length, 0)
+})
+
+test('上金所现货行情 / K 线：secid 118.AU9999，K 线不复权（fqt=0）', async () => {
+  const quoteFetch = fakeFetch(() => ({
+    body: { data: { f57: 'AU9999', f58: '黄金9999', f43: 612.5, f44: 615, f45: 608, f46: 609, f60: 608.7, f169: 3.8, f170: 0.62, f47: 1000, f48: 6.1e8, f168: '-' } },
+  }))
+  const q = await fetchQuote('sgeAU9999', { fetchImpl: quoteFetch })
+  assert.equal(q.symbol, 'sgeAU9999', 'parseQuote 接受已知 symbol（非 A 股 f57 推不出市场）')
+  assert.equal(q.code, 'AU9999')
+  assert.equal(q.name, '黄金9999')
+  assert.equal(q.price, 612.5)
+  assert.equal(q.prevClose, 608.7)
+  assert.equal(q.changePct, 0.62)
+  assert.ok(quoteFetch.calls[0].includes('secid=118.AU9999'))
+
+  const klineFetch = fakeFetch(() => ({
+    body: { data: { name: '黄金9999', klines: ['2026-12-30,608,610,611,607,1000,500000000,0.66,0.33,2,0.01', '2026-12-31,610,612.5,615,608,1200,600000000,1.15,0.41,2.5,0.01'] } },
+  }))
+  const k = await fetchKline('sgeAU9999', { fetchImpl: klineFetch })
+  assert.equal(k.bars.length, 2)
+  assert.equal(k.bars[1].close, 612.5)
+  assert.ok(klineFetch.calls[0].includes('secid=118.AU9999'))
+  assert.ok(klineFetch.calls[0].includes('fqt=0'), '上金所现货不复权')
+  const k2 = await fetchKline('600000', { fetchImpl: klineFetch })
+  assert.ok(klineFetch.calls[1].includes('secid=1.600000'))
+  assert.ok(klineFetch.calls[1].includes('fqt=1'))
+  assert.equal(k2.symbol, 'sh600000')
+})
+
+
+test('suggestToSymbol：指数 em1.000001 / 港股 em116.00700 / 美股 em105.AAPL / 北交所 em0.920185', () => {
+  assert.equal(suggestToSymbol({ MktNum: '1', Code: '000001', Classify: 'Index' }), 'em1.000001', '上证指数（与 sz000001 平安银行不冲突）')
+  assert.equal(suggestToSymbol({ MktNum: '0', Code: '399001', Classify: 'Index' }), 'em0.399001', '深证成指')
+  assert.equal(suggestToSymbol({ MktNum: '116', Code: '00700', Classify: 'HK' }), 'em116.00700', '腾讯控股')
+  assert.equal(suggestToSymbol({ MktNum: '105', Code: 'AAPL', Classify: 'US' }), 'em105.AAPL', '苹果')
+  assert.equal(suggestToSymbol({ MktNum: '0', Code: '920185', Classify: 'NEEQ' }), 'em0.920185', '北交所（贝特瑞）')
+  assert.equal(suggestToSymbol({ MktNum: '0', Code: '830799', Classify: 'AStock' }), '', '北交所 A 股不进选股池')
+  assert.equal(suggestToSymbol({ MktNum: '119', Code: 'USDCNY', Classify: 'Forex' }), '', '外汇不支持')
+  // 完整结果里的 kind
+  assert.equal(suggestKind({ Classify: 'HK' }), '港股')
+  assert.equal(suggestKind({ Classify: 'US' }), '美股')
+  assert.equal(suggestKind({ Classify: 'NEEQ' }), '北交所')
+  assert.equal(suggestKind({ Classify: 'Index' }), '指数')
+})
+
+test('ETF 池：parseEtfRow / fetchEtfList（东财 ETF 板块 clist，按成交额降序翻页）', async () => {
+  const row = parseEtfRow({ f12: '518880', f14: '黄金ETF华安', f2: 1.234, f3: 0.65, f6: 2.5e9, f8: 1.2, f24: 12.5, f25: 20.3, f26: 20130718 })
+  assert.equal(row.symbol, 'sh518880')
+  assert.equal(row.name, '黄金ETF华安')
+  assert.equal(row.price, 1.234)
+  assert.equal(row.amount, 2.5e9)
+  assert.equal(row.chg60, 12.5)
+  assert.equal(row.kind, 'ETF')
+  assert.equal(parseEtfRow({ f12: '12345' }), null)
+  assert.equal(parseEtfRow({ f12: '518880', f2: '-' }), null)
+
+  const ff = fakeFetch((url) => {
+    if (url.includes('pn=1&')) return { body: { data: { total: 3, diff: [{ f12: '518880', f14: '黄金ETF华安', f2: 1.234, f3: 0.65, f6: 2.5e9 }, { f12: '510300', f14: '沪深300ETF', f2: 4.12, f3: 0.2, f6: 4.2e9 }] } } }
+    if (url.includes('pn=2&')) return { body: { data: { total: 3, diff: [{ f12: '159934', f14: '黄金ETF易方达', f2: 5.55, f3: -0.1, f6: 1.2e8 }] } } }
+    return { body: { data: { total: 3, diff: [] } } }
+  })
+  const list = await fetchEtfList({ fetchImpl: ff, pageSize: 2 })
+  assert.equal(list.length, 3)
+  assert.ok(ff.calls[0].includes('fs=b:MK0021'), 'ETF 板块')
+  assert.ok(ff.calls[0].includes('fid=f6'), '按成交额排序')
+  assert.deepEqual(list.map((x) => x.symbol).sort(), ['sh510300', 'sh518880', 'sz159934'])
+})
+
+test('/api 层会用到的：ETF 行缺财报字段也能当 snapshot rows（merge 不需要）', () => {
+  // ETF 行只有行情 + 60 日涨幅，mergeRows 不参与（走 /api/etf 自己的排序）
+  const row = parseEtfRow({ f12: '510300', f14: '沪深300ETF', f2: 4.12, f3: 0.2, f6: 4.2e9, f24: 3.5 })
+  assert.equal(row.roe, undefined)
+  assert.equal(row.chg60, 3.5)
 })

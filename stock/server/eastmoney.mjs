@@ -3,7 +3,7 @@
 // 全部是公开的网页接口（行情、业绩报表、分红送配、公告），不需要 Key；
 // 上游随时可能改字段，所以解析一律「缺字段给 null，不抛错」，只有拿不到数据才报错。
 
-import { inferMarket, normalizeSymbol } from '../src/lib/codes.js'
+import { inferMarket, normalizeSymbol, secidOf, codeOf, marketOf } from '../src/lib/codes.js'
 
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
@@ -442,10 +442,11 @@ export function parseKlineResponse(json) {
 export async function fetchKline(symbol, { fetchImpl, limit = 250, fqt = 1, timeoutMs = 8000 } = {}) {
   const s = normalizeSymbol(symbol)
   if (!s) throw new Error('股票代码格式不对')
-  const secid = `${s.startsWith('sh') ? 1 : 0}.${s.slice(2)}`
+  const secid = secidOf(s)
+  const qfq = s.startsWith('sh') || s.startsWith('sz') ? fqt : 0 // 非沪深（上金所现货 / 指数 / 港股 / 美股）不复权
   const path =
     `/api/qt/stock/kline/get?secid=${secid}` +
-    `&fields1=f1,f2,f3,f4,f5,f6&fields2=${KLINE_FIELDS2}&klt=101&fqt=${fqt}&end=20500101&lmt=${Math.max(1, Math.min(1000, limit))}`
+    `&fields1=f1,f2,f3,f4,f5,f6&fields2=${KLINE_FIELDS2}&klt=101&fqt=${qfq}&end=20500101&lmt=${Math.max(1, Math.min(1000, limit))}`
   const json = await fetchPush2His(path, { fetchImpl, timeoutMs })
   const { name, bars } = parseKlineResponse(json)
   return { symbol: s, name, bars }
@@ -453,15 +454,20 @@ export async function fetchKline(symbol, { fetchImpl, limit = 250, fqt = 1, time
 
 // ---------- 单只行情快照（含 ROE / 毛利率 / 负债率等） ----------
 
-export function parseQuote(json) {
+/**
+ * 单只行情（东财 stock/get）
+ * @param opts.symbol 已知的归一符号（sh518880 / sgeAU9999）—— 非 A 股的代码 f57 推断不出市场时必须传
+ */
+export function parseQuote(json, { symbol } = {}) {
   const d = json?.data
   if (!d) return null
-  const code = String(d.f57 ?? '').trim()
-  const market = inferMarket(code)
+  const asked = symbol ? normalizeSymbol(symbol) : ''
+  const code = asked ? codeOf(asked) : String(d.f57 ?? '').trim()
+  const market = asked ? marketOf(asked) : inferMarket(code)
   const price = numOrNull(d.f43)
   if (!market || price == null) return null
   return {
-    symbol: market + code,
+    symbol: asked || market + code,
     code,
     name: cleanText(d.f58),
     price,
@@ -492,11 +498,11 @@ export function parseQuote(json) {
 export async function fetchQuote(symbol, { fetchImpl, timeoutMs = 8000 } = {}) {
   const s = normalizeSymbol(symbol)
   if (!s) throw new Error('股票代码格式不对')
-  const secid = `${s.startsWith('sh') ? 1 : 0}.${s.slice(2)}`
+  const secid = secidOf(s) // sh→1. / sz→0. / sge→118.
   const fields =
     'f43,f44,f45,f46,f47,f48,f57,f58,f60,f116,f117,f162,f167,f168,f169,f170,f173,f183,f184,f185,f186,f187,f188,f189'
   const json = await fetchPush2(`/api/qt/stock/get?secid=${secid}&fltt=2&invt=2&fields=${fields}`, { fetchImpl, timeoutMs })
-  return parseQuote(json)
+  return parseQuote(json, { symbol: s })
 }
 
 // ---------- 指数 / 批量行情 ----------
@@ -530,6 +536,120 @@ export async function fetchQuoteList(symbols, { fetchImpl, timeoutMs = 8000 } = 
     rows.push(...diffList(json).map(parseClistRow).filter(Boolean))
   }
   return rows
+}
+
+// ---------- 东财搜索建议（基金 / 上金所现货 / 指数 等非 A 股也能搜到） ----------
+
+export const SUGGEST_TOKEN = 'D43BF722C8E33BDC906FB84D85E326E8'
+
+/** 东财 suggest 的 MktNum / Code → 我们的 symbol 格式 */
+export function suggestToSymbol(d) {
+  const mkt = String(d?.MktNum ?? '')
+  const code = String(d?.Code ?? '').trim()
+  const classify = String(d?.Classify || '')
+  const okCode = /^[A-Za-z0-9._-]{1,16}$/.test(code)
+
+  if (mkt === '118' && /^[A-Za-z0-9]{2,10}$/.test(code)) return 'sge' + code // 上金所现货：黄金9999 = 118.AU9999
+  if ((mkt === '1' || mkt === '0') && /^\d{6}$/.test(code)) {
+    const want = mkt === '1' ? 'sh' : 'sz'
+    const stockOrFund = classify === 'AStock' || classify === 'Fund' || classify === ''
+    // A 股 / 沪深基金：inferMarket 对得上才用 sh/sz 前缀（北交所 43/83/87/88/920 对不上）
+    if (stockOrFund && inferMarket(code) === want) return want + code
+    if (classify === 'AStock') return '' // 北交所 A 股不进选股池
+    // 指数 / 债券 等：用通用东财符号（上证指数 = em1.000001，与 sz000001 平安银行不冲突）
+    return okCode ? `em${mkt}.${code}` : ''
+  }
+  // 港股（116）/ 美股（105-107）/ 北交所（NEEQ，MktNum 0）/ 指数：直接 em<MktNum>.<Code>；外汇等其它市场不收
+  if (['0', '1', '105', '106', '107', '116'].includes(mkt) && okCode) return `em${mkt}.${code}`
+  return ''
+}
+
+export function suggestKind(d) {
+  const c = String(d?.Classify || '')
+  if (c === 'AStock') return 'A股'
+  if (c === 'Fund') return '基金'
+  if (c === 'SGE') return '现货'
+  if (c === 'Index') return '指数'
+  if (c === 'Bond') return '债券'
+  if (c === 'HK') return '港股'
+  if (c === 'US') return '美股'
+  if (c === 'NEEQ') return '北交所'
+  return String(d?.SecurityTypeName || c || '其他')
+}
+
+export function parseSuggest(json) {
+  const list = json?.QuotationCodeTable?.Data
+  if (!Array.isArray(list)) return []
+  const out = []
+  for (const d of list) {
+    const symbol = suggestToSymbol(d)
+    if (!symbol) continue
+    out.push({
+      symbol,
+      code: String(d.Code || '').trim(),
+      name: cleanText(d.Name),
+      kind: suggestKind(d),
+      quoteId: String(d.QuoteID || ''),
+    })
+  }
+  return out
+}
+
+export async function fetchSuggest(q, { fetchImpl, timeoutMs = 6000, count = 8 } = {}) {
+  const keyword = String(q || '').trim()
+  if (!keyword) return []
+  const url = `https://searchapi.eastmoney.com/api/suggest/get?input=${encodeURIComponent(keyword)}&type=14&token=${SUGGEST_TOKEN}&count=${count}`
+  const json = await fetchJson(url, { fetchImpl, timeoutMs })
+  return parseSuggest(json)
+}
+
+// ---------- ETF 池（东财 ETF 板块：按成交额取活跃的） ----------
+
+export const ETF_FS = 'b:MK0021' // 东财 ETF 板块
+const ETF_FIELDS = 'f2,f3,f6,f8,f12,f14,f24,f25,f26'
+
+export function parseEtfRow(raw) {
+  const code = String(raw?.f12 ?? '').trim()
+  if (!/^\d{6}$/.test(code)) return null
+  const market = inferMarket(code)
+  if (!market) return null
+  const price = numOrNull(raw.f2)
+  if (price == null) return null
+  return {
+    code,
+    symbol: market + code,
+    name: cleanText(raw.f14),
+    price,
+    changePct: numOrNull(raw.f3),
+    amount: numOrNull(raw.f6), // 成交额（元）
+    turnover: numOrNull(raw.f8),
+    chg60: numOrNull(raw.f24),
+    chgYTD: numOrNull(raw.f25),
+    listDate: numOrNull(raw.f26),
+    kind: 'ETF',
+  }
+}
+
+/** ETF 池快照（东财 clist：ETF 板块按成交额降序，取前 maxPages 页） */
+export async function fetchEtfList({ fetchImpl, pageSize = 100, maxPages = 4, timeoutMs = 10000 } = {}) {
+  const pathFor = (pn) =>
+    `/api/qt/clist/get?pn=${pn}&pz=${pageSize}&po=1&np=1&fltt=2&invt=2&fid=f6&fs=${ETF_FS}&fields=${ETF_FIELDS}`
+  const first = await fetchPush2(pathFor(1), { fetchImpl, timeoutMs })
+  const total = Number(first?.data?.total) || 0
+  const pages = Math.min(maxPages, Math.max(1, Math.ceil(total / pageSize)))
+  const raw = [...diffList(first)]
+  const rest = []
+  for (let pn = 2; pn <= pages; pn++) rest.push(pn)
+  await runPool(rest, 2, async (pn) => {
+    const j = await fetchPush2(pathFor(pn), { fetchImpl, timeoutMs })
+    raw.push(...diffList(j))
+  })
+  const map = new Map()
+  for (const r of raw) {
+    const row = parseEtfRow(r)
+    if (row && !map.has(row.code)) map.set(row.code, row)
+  }
+  return [...map.values()]
 }
 
 // ---------- 公告 ----------
