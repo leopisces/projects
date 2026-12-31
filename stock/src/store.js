@@ -649,10 +649,20 @@ export async function applyPaperFills() {
   const nextTrades = [...state.paperTrades]
   // 可用资金 = 总资金 − 已买入（含费用）+ 已卖出回款；按触发顺序逐笔扣减，钱不够就撤单、不再透支买入
   let cash = round2(Number(paperSummary.value.cash) || 0)
+  // 最多只数：已持仓的 + 本批成交的 一起算（备选挂单成交时超过上限 → 自动撤单）
+  const maxPos = Math.max(0, Math.round(Number(state.paperSim?.maxPositions) || 0))
+  const heldSyms = new Set(paperBook.value.positions.filter((p) => Number(p.shares) > 0).map((p) => p.symbol))
   for (const { order, fillPrice } of triggered) {
     const trade = simFillToTrade(order, fillPrice, { now, date: todayStr(now) })
     if (!trade) continue
     const idx = nextOrders.findIndex((o) => o.id === order.id)
+    if (order.backup && maxPos > 0 && !heldSyms.has(order.symbol) && heldSyms.size >= maxPos) {
+      rejected.push({ order, cost: round2(Number(order.budget) || 0), cash, reason: `已达最多只数 ${maxPos} 只上限` })
+      if (idx >= 0) {
+        nextOrders[idx] = normalizePaperOrder({ ...order, status: 'cancelled', reason: `已达最多只数 ${maxPos} 只上限，备选挂单已自动撤单` })
+      }
+      continue
+    }
     const afford = canAffordBuy({ cash, price: trade.price, qty: trade.qty })
     if (!afford.ok) {
       rejected.push({ order, cost: afford.cost, cash: afford.cash })
@@ -666,11 +676,30 @@ export async function applyPaperFills() {
       continue
     }
     cash = round2(cash - afford.cost)
+    heldSyms.add(order.symbol)
     fills.push({ order, trade })
     if (idx >= 0) {
       nextOrders[idx] = normalizePaperOrder({ ...order, status: 'filled', filledAt: now, filledPrice: trade.price, tradeId: trade.id })
     }
     nextTrades.push(normalizePaperTrade(trade))
+  }
+  // 成交后可用资金变少：剩下的未成交挂单（含备选）里钱不够的直接撤单
+  // —— 实际券商口径：资金不够的委托不该继续挂着（用户 2026-12-31：「多挂委托单，钱不够委托应该会被撤单吧」）
+  let autoCancelled = 0
+  if (fills.length) {
+    for (let i = 0; i < nextOrders.length; i++) {
+      const o = nextOrders[i]
+      if (!o || o.status !== 'pending') continue
+      const need = round2(Number(o.budget) || 0)
+      if (need > cash + 0.005) {
+        nextOrders[i] = normalizePaperOrder({
+          ...o,
+          status: 'cancelled',
+          reason: `资金不足，挂单已自动撤单（本单需 ${need} 元，成交后可用 ${cash} 元）`,
+        })
+        autoCancelled += 1
+      }
+    }
   }
   state.paperOrders = nextOrders
   state.paperTrades = nextTrades
@@ -678,8 +707,11 @@ export async function applyPaperFills() {
   if (fills.length) {
     showToast(`模拟成交 ${fills.length} 笔：${fills.map((f) => `${f.order.name || f.order.code} ${f.order.qty} 股 @${f.trade.price}`).join('、')}`, 'info', 4200)
   }
-  if (rejected.length) {
-    showToast(`资金不足，${rejected.length} 笔挂单没成交（已自动撤单）：${rejected.map((r) => `${r.order.name || r.order.code} 需 ${r.cost} 元 / 可用 ${r.cash} 元`).join('、')}`, 'warn', 5600)
+  if (rejected.length || autoCancelled) {
+    const parts = []
+    if (rejected.length) parts.push(...rejected.map((r) => `${r.order.name || r.order.code} ${r.reason ? r.reason : `需 ${r.cost} 元 / 可用 ${r.cash} 元`}`))
+    if (autoCancelled) parts.push(`另 ${autoCancelled} 笔未成交挂单资金不足已自动撤单`)
+    showToast(`资金不足 / 超上限，${rejected.length + autoCancelled} 笔挂单已自动撤单：${parts.join('、')}`, 'warn', 5600)
   }
   snapshotPaper()
   return fills

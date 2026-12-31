@@ -129,6 +129,7 @@ export function normalizePaperOrder(raw) {
     filledPrice: num(raw.filledPrice, 0) || null,
     tradeId: String(raw.tradeId || ''),
     target1Done: Boolean(raw.target1Done),
+    backup: Boolean(raw.backup), // 备选挂单（共享可用资金，先触发先成交；钱不够 / 超最多只数自动撤单）
   }
 }
 

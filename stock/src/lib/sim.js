@@ -5,7 +5,9 @@
 //      —— 买不起 1 手的直接跳过（再好也买不起，不占名额），直到钱不够或到 maxPositions 上限；
 //      小资金连 1 手都买不起时，把现金缓冲放宽到 0 再试一次；还是买不起就明确说「最便宜的一手要多少钱」
 //   ② 余钱加仓：把剩下可投资金按评分权重分给已入围的股票（单只不超过 maxWeightPct% 总资金），以 100 股为单位加仓
-//   → 1000 元就从候选池里挑买得起的最优那 1 只，2 万买几只，100 万买 10 只再按评分加权加仓；单只 20% 上限只在大资金时起作用
+//   ③ 备选挂单（共享可用资金，先触发先成交）：钱只够铺底一部分时，其余「买得起 1 手」的候选也挂上（只挂限价 / 突破单，
+//      不当场成交、不占预留预算；触发时资金不够 / 已达最多只数 → 自动撤单）。小资金多挂几个候选，谁先到位买谁
+//   → 1000 元就从候选池里挑买得起的最优那 1 只（另外把其它买得起的也挂上备选），2 万买几只，100 万买 10 只再按评分加权加仓；单只 20% 上限只在大资金时起作用
 //
 // 买入（下单时机由买卖点 plan.stance 决定）：
 //   buy_now（回踩到位）        → 市价单：按当前价立即模拟买入
@@ -318,11 +320,42 @@ export function planSimOrders(rows, {
     }
   }
 
+  // ③ 备选挂单（共享可用资金，先触发先成交）：其余「买得起 1 手」的候选也挂上（只挂限价 / 突破单，不当场成交）
+  //    —— 用户 2026-12-31：「委托单等于还没买，为什么不多算几个委托单呢」
+  //    不占本轮预算（成交时才扣钱）；触发时资金不够 / 已达最多只数 → applyPaperFills 自动撤单
+  const freeSlots = Math.max(0, maxPositions - picked.length)
+  const backupCap = Math.min(freeSlots, 5)
+  if (backupCap > 0 && capitalTotal > 0) {
+    const cntBackup = new Map(finalCnt)
+    let added = 0
+    for (const d of tradable) {
+      if (added >= backupCap) break
+      if (d.status === 'pending') continue
+      if (d.orderType === 'none' || d.orderType === 'market' || !(Number(d.triggerPrice) > 0)) continue
+      const cost = lotCostOf(d)
+      if (!(cost > 0) || cost > capitalTotal + 1e-6) continue // 这一笔自己都买不起 → 挂也没用
+      const key = indKey(d)
+      if (maxPerIndustry > 0 && key && (cntBackup.get(key) || 0) >= maxPerIndustry) continue
+      const how = d.orderType === 'stop' ? `挂 ${Number(d.triggerPrice).toFixed(2)}，站上后模拟买入` : `挂限价 ${Number(d.triggerPrice).toFixed(2)}，最新价 ≤ 挂单价时模拟买入`
+      Object.assign(d, {
+        status: 'pending',
+        qty: 100,
+        budget: cost,
+        backup: true,
+        weightPct: null,
+        reason: `备选：${how}（共享可用资金，先触发先成交；钱不够/超最多 ${maxPositions} 只会自动撤单）`,
+      })
+      if (key) cntBackup.set(key, (cntBackup.get(key) || 0) + 1)
+      added += 1
+    }
+  }
+
   const orders = drafts.map((d) => ({ ...d }))
   let allocated = 0
   for (const d of orders) {
     if (d.status !== 'pending') continue
     d.weightPct = roundTo((d.budget / account) * 100, 2)
+    if (d.backup) continue // 备选挂单不占本轮预算（共享可用资金，成交时才扣）
     allocated = round2(allocated + d.budget)
   }
   return { orders, capitalTotal: round2(capitalTotal), accountTotal: account, investable, allocated, smallCapital, createdAt: now }

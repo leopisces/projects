@@ -541,3 +541,46 @@ test('按可支配额度选股：前面买不起的再好也跳过（不占名�
   assert.match(r3.orders[0].reason, /便宜0 约 955\.01 元/)
   assert.match(r3.orders[0].reason, /≥ 956 元/)
 })
+
+test('备选挂单（planSimOrders）：买得起 1 手但没排上的候选挂成备选；只挂限价/突破单（市价单不当备选）；没空位不挂', () => {
+  const f2 = (v) => Math.round(v * 100) / 100
+  const bk = (symbol, name, price, triggerPrice, industry, stance = 'breakout_watch') =>
+    row({
+      symbol, name, price, industry, score: 75,
+      plan: {
+        stance,
+        label: stance === 'avoid' ? '观望' : '等突破',
+        triggerPrice,
+        stopLoss: f2(price * 0.92),
+        targets: [f2(price * 1.05), f2(price * 1.12)],
+        buyZone: null,
+      },
+    })
+  const rows = [
+    bk('sz002027', '分众传媒', 5.53, 5.74, '广告营销'),
+    bk('sh600236', '桂冠电力', 9.75, 9.88, '电力'),
+    bk('sh601600', '中国铝业', 7.76, 7.9, '有色金属'),
+    bk('sh600595', '中孚实业', 4.54, 4.6, '有色金属', 'avoid'),
+  ]
+  const r = planSimOrders(rows, { capitalTotal: 1000, maxPositions: 10 })
+  const pend = r.orders.filter((o) => o.status === 'pending')
+  assert.deepEqual(pend.map((o) => o.name), ['分众传媒', '桂冠电力', '中国铝业'], '主挂单 1 + 备选 2（观望的中孚实业不挂）')
+  assert.deepEqual(pend.map((o) => Boolean(o.backup)), [false, true, true])
+  assert.equal(r.allocated, 579.01, '备选不占本轮计划投入')
+  const gd = pend.find((o) => o.name === '桂冠电力')
+  assert.equal(gd.qty, 100)
+  assert.equal(gd.budget, 993.01, '9.88 × 100 + 5.01 费')
+  assert.equal(gd.orderType, 'stop')
+  assert.match(gd.reason, /备选：挂 9\.88，站上后模拟买入（共享可用资金，先触发先成交/)
+
+  // 市价单（回踩到位）不当备选：买得起的市价单会被主挂单直接买掉，没排上的不能再挂个市价备选
+  const mkt = (symbol, name, price, industry) =>
+    row({ symbol, name, price, industry, plan: { stance: 'buy_now', label: '回踩到位', stopLoss: f2(price * 0.92), targets: [f2(price * 1.05), f2(price * 1.12)], buyZone: [price, price] } })
+  const r2 = planSimOrders([mkt('sh600001', '甲', 5, '行业A'), mkt('sh600002', '乙', 6, '行业B')], { capitalTotal: 1000, maxPositions: 10 })
+  assert.equal(r2.orders.filter((o) => o.status === 'pending').length, 1, '只买得起甲；乙是市价单不当备选')
+
+  // 没有空位（最多只数 1）→ 不设备选
+  const r3 = planSimOrders(rows, { capitalTotal: 1000, maxPositions: 1 })
+  assert.equal(r3.orders.filter((o) => o.status === 'pending').length, 1)
+  assert.equal(r3.orders.some((o) => o.backup), false)
+})

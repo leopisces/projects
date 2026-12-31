@@ -36,8 +36,11 @@ const summary = computed(() => paperSummary.value)
 const ledger = computed(() => paperLedger.value)
 const day = computed(() => paperDayPnl.value)
 const pendingOrders = computed(() => state.paperOrders.filter((o) => o.status === 'pending'))
-/** 当前挂单（待成交）冻结的预算合计 —— 只用 pending 委托，不把历史已成交的预算算进来（那会越滚越大、显示成负的） */
-const pendingBudget = computed(() => round2(pendingOrders.value.reduce((a, o) => a + (Number(o.budget) || 0), 0)))
+/** 备选挂单（共享可用资金，先触发先成交）：不占预算，单独计数 */
+const backupOrders = computed(() => pendingOrders.value.filter((o) => o.backup))
+const backupBudget = computed(() => round2(backupOrders.value.reduce((a, o) => a + (Number(o.budget) || 0), 0)))
+/** 主挂单（1 手铺底 / 加仓）的待成交预算合计 —— 不含备选挂单（备选共享可用资金，成交时才扣） */
+const pendingBudget = computed(() => round2(pendingOrders.value.filter((o) => !o.backup).reduce((a, o) => a + (Number(o.budget) || 0), 0)))
 /** 今日未参与的候选：按代码去重（同一只多轮重新生成过只留最近一轮的原因）+ 只留今天的 —— 旧 localStorage 攒下来的重复 skipped 也不再多列 */
 const skippedOrders = computed(() => todaySkippedOrders(state.paperOrders))
 /** 候选池大（最多 100 只）时未参与列表会很长：只列推荐优先级最高的前 24 只，其余给总数 */
@@ -65,6 +68,24 @@ function distText(o) {
   if (d == null) return '—'
   if (d <= 0) return '已到价'
   return `${o.orderType === 'stop' ? '还差 +' : '还等 -'}${d.toFixed(2)}%`
+}
+
+/**
+ * 挂单为什么还没成交（一句话说清触发方向，避免把「现价低于触发价」误解成「应然现在买」）：
+ *   突破单 stop：现价 < 触发价 = 还没站上压力位（右侧确认，不抄底）
+ *   限价单 limit：现价 > 挂单价 = 还没回踩到买区
+ */
+function triggerHint(o) {
+  const p = priceOf(o.symbol)
+  const t = Number(o.triggerPrice)
+  if (!(p > 0) || !(t > 0)) return ''
+  if (o.orderType === 'stop' && p < t) {
+    return `现价 ${fmtNumber(p, 2)} 还没站上 ${t.toFixed(2)} → 未触发；突破单是等价格站上确认突破的右侧买点，不是抄底。想现价买：先撤单 → 到个股页手动买入`
+  }
+  if (o.orderType === 'limit' && p > t) {
+    return `现价 ${fmtNumber(p, 2)} 还没回踩到 ${t.toFixed(2)} → 未触发；限价单等跌到挂单价才买`
+  }
+  return ''
 }
 
 /** 最多只数：手输 1 ~ 100 只（默认 10）；调大超过当前候选池（默认 60 只）时重新拉选股（按新上限拉更多候选） */
@@ -358,8 +379,8 @@ onMounted(() => {
     <!-- 委托挂单 -->
     <section class="card" v-if="pendingOrders.length">
       <header class="card-head">
-        <h3>委托挂单 <span class="chip">{{ pendingOrders.length }} 笔</span></h3>
-        <span class="muted">刷新行情时自动检查：限价单「现价 ≤ 挂单价」成交，突破单「现价 ≥ 触发价」成交</span>
+        <h3>委托挂单 <span class="chip">{{ pendingOrders.length }} 笔</span><span v-if="backupOrders.length" class="chip" :title="`备选挂单预算合计 ${fmtNumber(backupBudget)} 元（共享可用资金，不冻结）`">其中备选 {{ backupOrders.length }} 笔</span></h3>
+        <span class="muted">刷新行情时自动检查：限价单「现价 ≤ 挂单价」成交，突破单「现价 ≥ 触发价」成交；备选挂单共享可用资金，先触发先成交，钱不够 / 超最多只数会自动撤单</span>
       </header>
       <div class="table-wrap">
         <table class="data-table">
@@ -382,7 +403,7 @@ onMounted(() => {
                 <button class="link-btn" @click="openDetail(o.symbol)">{{ o.name || o.code }}</button>
                 <br /><small class="num muted">{{ o.code }}</small>
               </td>
-              <td>{{ typeLabel[o.orderType] || o.orderType }}<br /><small class="muted">{{ o.stanceLabel }}</small></td>
+              <td>{{ typeLabel[o.orderType] || o.orderType }}<br /><small class="muted">{{ o.stanceLabel }}<span v-if="o.backup" class="tag warn">备选</span></small></td>
               <td class="r num">{{ Number(o.triggerPrice).toFixed(2) }}</td>
               <td class="r"><LiveNum v-if="priceOf(o.symbol) != null" :value="priceOf(o.symbol)" :digits="2" /><span v-else class="num">—</span></td>
               <td class="r num">{{ distText(o) }}</td>
@@ -393,6 +414,8 @@ onMounted(() => {
                   {{ o.reason }}<template v-if="o.stopLoss"> · 止损 {{ o.stopLoss }}</template>
                   <template v-if="o.targets?.length"> · 目标 {{ o.targets.join(' / ') }}</template>
                 </small>
+                <br v-if="triggerHint(o)" />
+                <small class="muted" v-if="triggerHint(o)">{{ triggerHint(o) }}</small>
               </td>
               <td class="r"><button class="btn btn-ghost btn-sm" @click="cancelPaperOrder(o.id)">撤单</button></td>
             </tr>
