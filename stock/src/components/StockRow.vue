@@ -1,0 +1,68 @@
+<script setup>
+import { computed } from 'vue'
+import { fmtNumber, fmtPct, fmtBigMoney, pnlTone } from '../lib/format.js'
+
+const props = defineProps({
+  row: { type: Object, required: true },
+  rank: { type: Number, default: 0 },
+  predicted: { type: Boolean, default: false },
+  showScore: { type: Boolean, default: true },
+  showPredict: { type: Boolean, default: true },
+})
+const emit = defineEmits(['select', 'predict'])
+
+const score = computed(() => props.row.score || null)
+const plan = computed(() => props.row.tech?.plan || null)
+const pe = computed(() => props.row.peTTM ?? props.row.pe)
+const f2 = (v) => (v == null || !Number.isFinite(Number(v)) ? '—' : Number(v).toFixed(2))
+const buyZoneText = computed(() => (plan.value?.buyZone ? `${f2(plan.value.buyZone[0])}–${f2(plan.value.buyZone[1])}` : ''))
+const targetsText = computed(() => (plan.value?.targets?.length ? plan.value.targets.map(f2).join(' / ') : ''))
+const strengths = computed(() => score.value?.strengths || [])
+const risks = computed(() => score.value?.risks || [])
+</script>
+
+<template>
+  <li class="stock-row">
+    <div class="row-top" role="button" tabindex="0" @click="emit('select', row)" @keydown.enter="emit('select', row)">
+      <span class="rank num">{{ rank || '·' }}</span>
+      <span class="cell-name">
+        <strong>{{ row.name }}</strong>
+        <small class="num">{{ row.code }}<template v-if="row.industry"> · {{ row.industry }}</template></small>
+      </span>
+      <span class="cell-price">
+        <b class="num">{{ fmtNumber(row.price, 2) }}</b>
+        <small class="num" :class="pnlTone(row.changePct)">{{ fmtPct(row.changePct) }}</small>
+      </span>
+      <span class="cell-score" v-if="showScore">
+        <template v-if="score">
+          <b class="num">{{ score.total.toFixed(1) }}</b>
+          <span class="bar" aria-hidden="true"><i :style="{ width: Math.max(0, Math.min(100, score.total)) + '%' }" /></span>
+        </template>
+        <span v-else class="num muted">—</span>
+      </span>
+      <span class="cell-facts num">
+        <span>ROE <b>{{ row.roe == null ? '—' : fmtNumber(row.roe, 1) + '%' }}</b></span>
+        <span>PE <b>{{ pe == null ? '—' : fmtNumber(pe, 1) }}</b></span>
+        <span>股息 <b>{{ row.divYield == null ? '—' : fmtNumber(row.divYield, 2) + '%' }}</b></span>
+        <span>市值 <b>{{ fmtBigMoney(row.marketCap) }}</b></span>
+      </span>
+    </div>
+    <div class="row-bottom">
+      <div class="row-meta">
+        <div class="row-tags">
+          <span v-for="t in strengths" :key="'s-' + t.key" class="tag up">{{ t.label }}</span>
+          <span v-for="t in risks" :key="'r-' + t.key" class="tag warn">{{ t.label }}</span>
+        </div>
+        <div class="row-plan" v-if="plan">
+          <span class="plan-chip" :class="plan.tone">{{ plan.label }}</span>
+          <span class="plan-item" v-if="buyZoneText">买入区 <b class="num">{{ buyZoneText }}</b></span>
+          <span class="plan-item" v-if="plan.stopLoss != null">止损 <b class="num">{{ f2(plan.stopLoss) }}</b></span>
+          <span class="plan-item" v-if="targetsText">目标 <b class="num">{{ targetsText }}</b></span>
+        </div>
+      </div>
+      <button v-if="showPredict" class="btn btn-ghost btn-sm" :class="{ done: predicted }" @click="emit('predict', row)">
+        {{ predicted ? '今日已记录' : '记入预测' }}
+      </button>
+    </div>
+  </li>
+</template>

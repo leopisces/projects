@@ -1,0 +1,164 @@
+<script setup>
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import MarketStrip from './components/MarketStrip.vue'
+import ScreenView from './components/ScreenView.vue'
+import PredictionView from './components/PredictionView.vue'
+import ReviewView from './components/ReviewView.vue'
+import WatchView from './components/WatchView.vue'
+import StockDetail from './components/StockDetail.vue'
+import PaperView from './components/PaperView.vue'
+import SystemView from './components/SystemView.vue'
+import CloakView from './components/CloakView.vue'
+import { state, ui, loadMarket, loadScreen, loadWatch, loadReviews, toast, searchStocks, openDetail, closeDetail, paperView } from './store.js'
+
+const tabs = computed(() => [
+  { id: 'screen', label: '选股' },
+  { id: 'system', label: '体系' },
+  { id: 'paper', label: '模拟账户', count: paperView.value.holdings.length },
+  { id: 'predictions', label: '预测台账', count: state.predictions.length },
+  { id: 'review', label: '复盘校准' },
+  { id: 'watch', label: '自选', count: state.watchlist.length },
+])
+
+const cloaked = ref(false) // 工作台视图（老板键 Alt+Q）
+
+const query = ref('')
+const results = ref([])
+const searching = ref(false)
+const searchError = ref('')
+
+async function onSearch() {
+  searchError.value = ''
+  if (!String(query.value || '').trim()) return
+  searching.value = true
+  try {
+    results.value = await searchStocks(query.value)
+    if (!results.value.length) searchError.value = '没有找到匹配的股票'
+  } catch (e) {
+    searchError.value = e?.message || '搜索失败'
+  } finally {
+    searching.value = false
+  }
+}
+
+function pick(r) {
+  results.value = []
+  query.value = ''
+  searchError.value = ''
+  openDetail(r.symbol)
+}
+
+function onKeydown(e) {
+  // 老板键：Alt+Q 一键切到「工作台」看板；再按一次或 Esc 返回
+  if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'q' || e.key === 'Q')) {
+    e.preventDefault()
+    cloaked.value = !cloaked.value
+    return
+  }
+  if (e.key !== 'Escape') return
+  if (cloaked.value) {
+    cloaked.value = false
+    return
+  }
+  if (results.value.length) {
+    results.value = []
+    return
+  }
+  if (ui.symbol) closeDetail()
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', onKeydown)
+  loadMarket()
+  loadScreen()
+  if (state.watchlist.length) loadWatch()
+  loadReviews()
+})
+onUnmounted(() => window.removeEventListener('keydown', onKeydown))
+</script>
+
+<template>
+  <div class="app">
+    <header class="masthead">
+      <div class="brand">
+        <span class="logo" aria-hidden="true">
+          <svg viewBox="0 0 64 64" width="34" height="34">
+            <rect width="64" height="64" rx="14" fill="#2b3644" />
+            <g fill="none" stroke="#e9eef4" stroke-width="3.4" stroke-linecap="round">
+              <path d="M17 21h30M17 32h21M17 43h26" />
+            </g>
+          </svg>
+        </span>
+        <div>
+          <h1>工作台</h1>
+          <p>研究 · 台账 · 复盘</p>
+        </div>
+      </div>
+
+      <form class="search" role="search" @submit.prevent="onSearch">
+        <input
+          v-model="query"
+          type="search"
+          placeholder="代码 / 名称：600519、茅台"
+          aria-label="搜索股票"
+          @input="results = []; searchError = ''"
+        />
+        <button class="btn btn-ghost btn-sm" type="submit" :disabled="searching">{{ searching ? '搜索中' : '搜索' }}</button>
+        <ul class="search-drop" v-if="results.length">
+          <li v-for="r in results" :key="r.symbol">
+            <button type="button" @click="pick(r)">
+              <b>{{ r.name || r.code }}</b>
+              <span class="num">{{ r.code }}</span>
+              <small class="muted">{{ r.industry || (r.direct ? '打开个股页' : '') }}</small>
+            </button>
+          </li>
+        </ul>
+        <p class="search-err" v-if="searchError">{{ searchError }}</p>
+      </form>
+    </header>
+
+    <MarketStrip />
+
+    <nav class="tabs" role="tablist" aria-label="功能">
+      <button
+        v-for="t in tabs"
+        :key="t.id"
+        class="tab"
+        :class="{ on: ui.tab === t.id }"
+        role="tab"
+        :aria-selected="ui.tab === t.id"
+        @click="ui.tab = t.id"
+      >
+        {{ t.label }}<span class="tab-count num" v-if="t.count != null">{{ t.count }}</span>
+      </button>
+    </nav>
+
+    <main class="main">
+      <Transition name="page" mode="out-in">
+        <ScreenView v-if="ui.tab === 'screen'" key="screen" />
+        <SystemView v-else-if="ui.tab === 'system'" key="system" />
+        <PaperView v-else-if="ui.tab === 'paper'" key="paper" />
+        <PredictionView v-else-if="ui.tab === 'predictions'" key="predictions" />
+        <ReviewView v-else-if="ui.tab === 'review'" key="review" />
+        <WatchView v-else key="watch" />
+      </Transition>
+    </main>
+
+    <footer class="foot">
+      <p>
+        <b>免责声明：</b>数据来自东方财富公开接口，因子与规则来自公开学术文献。所有评分、信号、参考位都是基于历史数据的规则化计算，
+        <b>不是投资建议，也不能预测未来涨跌</b>。股市有风险，决策与盈亏自负。
+      </p>
+      <p class="muted">策略、预测台账、自选股只存在本地浏览器（localStorage），「复盘校准」页可导出 JSON 备份。</p>
+      <p class="muted">快捷键：<kbd>Alt</kbd>+<kbd>Q</kbd> 切换工作台视图（再按一次或 Esc 返回）。</p>
+    </footer>
+
+    <StockDetail v-if="ui.symbol" />
+
+    <CloakView v-if="cloaked" @close="cloaked = false" />
+
+    <Transition name="toast">
+      <div class="toast" v-if="toast.text" :class="toast.kind" role="status">{{ toast.text }}</div>
+    </Transition>
+  </div>
+</template>

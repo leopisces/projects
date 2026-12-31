@@ -1,0 +1,480 @@
+// 本地数据 API（vite dev / preview 挂载的中间件；测试可直接调用）
+//
+// 只做「取数 + 缓存 + 合并 + 按策略筛选」，不存任何用户数据：
+// 策略、预测台账、自选股都在浏览器 localStorage 里。
+//
+//   GET /api/market                                   指数 + 市场宽度
+//   GET /api/screen?w=30,20,20,15,15&minRoe=12&...    全市场按策略筛选打分
+//   GET /api/quotes?symbols=sh600519,sz000001&w=...   自选股批量快照（含打分）
+//   GET /api/stock?symbol=sh600519                    个股：行情 + K 线 + 技术面 + 基本面 + 公告
+//   GET /api/kline?symbol=sh600519&limit=250          日 K（复盘回填用）
+//   GET /api/backtest?symbols=sh600519,...&horizon=20 历史回测（同一套买卖点规则逐日回放）
+//   GET /api/search?q=茅台                            代码 / 名称搜索
+
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import {
+  fetchSnapshots,
+  fetchValuations,
+  fetchFundamentals,
+  fetchDividends,
+  fetchIndices,
+  fetchQuote,
+  fetchKline,
+  fetchAnnouncements,
+} from './eastmoney.mjs'
+import { mergeRows, screenRows, strategyFromQuery, scoreRow } from '../src/lib/screen.js'
+import { analyzeTechnicals } from '../src/lib/indicators.js'
+import { buildTradePlan, sortByRecommendation, recommendBucket, STANCE_PRIORITY } from '../src/lib/plan.js'
+import { runBacktest, summarizeBacktest, benchmarkReturn, backtestVerdict } from '../src/lib/backtest.js'
+import { computeBreadth } from '../src/lib/market.js'
+import { isSymbol, normalizeSymbol } from '../src/lib/codes.js'
+import { clamp } from '../src/lib/format.js'
+
+export const TTL = {
+  universe: 10 * 60_000,
+  valuations: 10 * 60_000,
+  fundamentals: 2 * 3600_000,
+  dividends: 2 * 3600_000,
+  merged: 5 * 60_000,
+  indices: 30_000,
+  quote: 15_000,
+  kline: 60_000,
+  klineDisk: 2 * 3600_000, // 日 K 一天只变一次（当日未收盘时会有下影/上影变化，2 小时够新鲜）
+  announcements: 10 * 60_000,
+}
+
+// 磁盘缓存（默认落在 stock/.cache/，gitignored）：重启 dev 服务不用重新翻一遍上游
+const DEFAULT_CACHE_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '.cache')
+
+export const defaultLoaders = {
+  universe: (symbols) => fetchSnapshots(symbols),
+  valuations: () => fetchValuations(),
+  fundamentals: () => fetchFundamentals(),
+  dividends: () => fetchDividends(),
+  indices: () => fetchIndices(),
+  quote: (symbol) => fetchQuote(symbol),
+  kline: (symbol, limit) => fetchKline(symbol, { limit }),
+  announcements: (code) => fetchAnnouncements(code),
+}
+
+export function createStockApi({ loaders = {}, now = () => Date.now(), ttl = {}, cacheDir = DEFAULT_CACHE_DIR, diskCache = true } = {}) {
+  const L = { ...defaultLoaders, ...loaders }
+  const T = { ...TTL, ...ttl }
+  const store = new Map()
+  const dir = diskCache ? cacheDir : null
+
+  const diskFile = (name) => (dir ? path.join(dir, name) : null)
+
+  function diskRead(file) {
+    if (!file) return null
+    try {
+      const raw = fs.readFileSync(file, 'utf8')
+      const j = JSON.parse(raw)
+      return j && typeof j === 'object' && j.data !== undefined ? j : null
+    } catch {
+      return null
+    }
+  }
+
+  function diskWrite(file, data) {
+    if (!file) return
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      fs.writeFileSync(file, JSON.stringify({ at: now(), data }))
+    } catch {
+      /* 写不进磁盘不影响内存缓存 */
+    }
+  }
+
+  /**
+   * 缓存：内存 TTL → 磁盘 TTL → 上游 → 失败退回内存旧值 → 失败退回磁盘旧值（任何年龄）
+   * opts.disk 给磁盘文件名；opts.diskTtlMs 给磁盘新鲜期（默认同内存 TTL）
+   */
+  async function cached(key, ms, load, opts = {}) {
+    const hit = store.get(key)
+    const t = now()
+    if (hit && hit.value !== undefined && t - hit.at < ms) return hit.value
+    if (hit && hit.pending) return hit.pending
+    const file = opts.disk ? diskFile(opts.disk) : null
+    if (file) {
+      const d = diskRead(file)
+      if (d && t - Number(d.at || 0) < (opts.diskTtlMs ?? ms)) {
+        store.set(key, { at: Number(d.at) || t, value: d.data })
+        return d.data
+      }
+    }
+    const pending = (async () => {
+      try {
+        const value = await load()
+        store.set(key, { at: now(), value })
+        if (file) diskWrite(file, value)
+        return value
+      } catch (e) {
+        const stale = store.get(key)
+        if (stale && stale.value !== undefined) return stale.value // 上游临时失败：退回内存旧缓存
+        if (file) {
+          const d = diskRead(file)
+          if (d && d.data !== undefined) return d.data // 再退回磁盘旧缓存（可能是几十分钟前）
+        }
+        store.delete(key)
+        throw e
+      }
+    })()
+    store.set(key, { ...(hit || {}), pending })
+    try {
+      return await pending
+    } finally {
+      const cur = store.get(key)
+      if (cur && cur.pending === pending) {
+        if (cur.value === undefined) store.delete(key)
+        else delete cur.pending
+      }
+    }
+  }
+
+  async function loadMerged() {
+    return cached('merged', T.merged, async () => {
+      // 先拿财报（同时拿到全部 A 股代码表），再按代码批量拉行情快照
+      const [fundamentals, dividends] = await Promise.all([
+        cached('fundamentals', T.fundamentals, () => L.fundamentals(), { disk: 'fundamentals.json', diskTtlMs: 12 * 3600_000 }),
+        cached('dividends', T.dividends, () => L.dividends(), { disk: 'dividends.json', diskTtlMs: 12 * 3600_000 }),
+      ])
+      const fmap = fundamentals?.map || {}
+      const symbols = Object.keys(fmap).map((code) => normalizeSymbol(code)).filter(isSymbol)
+
+      // 行情快照：优先 push2 批量（含 60 日涨幅 / 上市日期）；push2 被限流时退回 datacenter 估值表（少两个字段，但选股照常能用）
+      let universeRows = []
+      let degraded = false
+      try {
+        const universe = await cached(`universe:${symbols.length}`, T.universe, () => L.universe(symbols), { disk: 'universe.json', diskTtlMs: 15 * 60_000 })
+        universeRows = universe instanceof Map ? [...universe.values()] : Array.isArray(universe) ? universe : []
+        if (!universeRows.length) throw new Error('行情快照为空')
+      } catch {
+        degraded = true
+        const valuations = await cached('valuations', T.valuations, () => L.valuations(), { disk: 'valuations.json', diskTtlMs: 15 * 60_000 })
+        universeRows = Array.isArray(valuations?.rows) ? valuations.rows : Array.isArray(valuations) ? valuations : []
+      }
+
+      const rows = mergeRows(universeRows, fmap, dividends?.map || {})
+      return {
+        rows,
+        bySymbol: new Map(rows.map((r) => [r.symbol, r])),
+        reportDate: fundamentals?.reportDate || '',
+        dividendYear: dividends?.year ?? null,
+        degraded,
+      }
+    })
+  }
+
+  /** 日 K（内存 60s + 磁盘 2h），返回 bars 数组 */
+  async function klineOf(symbol) {
+    const k = await cached(`kline:${symbol}:250`, T.kline, () => L.kline(symbol, 250), {
+      disk: `kline-${symbol}.json`,
+      diskTtlMs: T.klineDisk,
+    })
+    return Array.isArray(k?.bars) ? k.bars : []
+  }
+
+  /** 一只股票的「买卖点摘要」（列表用：比 /api/stock 轻，只带计划需要的字段） */
+  async function techOf(symbol) {
+    try {
+      const bars = await klineOf(symbol)
+      const t = analyzeTechnicals(bars)
+      if (!t.ok) return { ok: false, reason: t.reason }
+      return {
+        ok: true,
+        trend: t.trend,
+        trendLabel: t.trendLabel,
+        bias: t.bias,
+        biasLabel: t.biasLabel,
+        biasScore: t.biasScore,
+        rsi: t.rsi,
+        chg60: t.chg60,
+        ma: t.ma,
+        boll: t.boll,
+        levels: t.levels,
+        signals: t.signals.slice(0, 5).map((x) => ({ level: x.level, title: x.title })),
+        plan: buildTradePlan(t),
+      }
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * 并发给列表里的每一行补 tech（K 线挂了就把该行的 tech 置 null，不影响整页）
+   * 并发压到 2 并留一点间隔：push2his 也有 IP 限流，60 只一次性打完容易被拒连；
+   * K 线本身有内存 60s + 磁盘 2h 缓存，第二次筛选不会再打上游。
+   */
+  async function annotateTech(rows, concurrency = 2) {
+    let cursor = 0
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+    const worker = async () => {
+      while (cursor < rows.length) {
+        const row = rows[cursor++]
+        if (!row || row.missing) continue
+        row.tech = await techOf(row.symbol)
+        await sleep(60)
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(concurrency, Math.max(1, rows.length)) }, worker))
+    return rows
+  }
+
+  return async function stockApi(req, res, next) {
+    let url
+    try {
+      url = new URL(req.url || '/', 'http://localhost')
+    } catch {
+      return next ? next() : undefined
+    }
+    const pathname = url.pathname
+    if (!pathname.startsWith('/api/')) return next ? next() : undefined
+
+    const send = (status, body) => {
+      res.statusCode = status
+      res.setHeader('Content-Type', 'application/json; charset=utf-8')
+      res.setHeader('Cache-Control', 'no-store')
+      res.end(JSON.stringify(body))
+    }
+    if (req.method && req.method !== 'GET' && req.method !== 'HEAD') {
+      return send(405, { ok: false, error: '只支持 GET' })
+    }
+
+    try {
+      if (pathname === '/api/market') {
+        const [indices, merged] = await Promise.all([
+          // 指数来自 push2：被限流时不该拖垮整个市场概览（宽度统计来自财报/估值表，照常可用）
+          cached('indices', T.indices, () => L.indices(), { disk: 'indices.json', diskTtlMs: 60_000 }).catch(() => []),
+          loadMerged(),
+        ])
+        return send(200, {
+          ok: true,
+          indices: Array.isArray(indices) ? indices : [],
+          breadth: computeBreadth(merged.rows),
+          reportDate: merged.reportDate,
+          updatedAt: now(),
+        })
+      }
+
+      if (pathname === '/api/screen') {
+        const strategy = strategyFromQuery(url.searchParams)
+        const limit = Math.round(clamp(Number(url.searchParams.get('limit') ?? 60), 1, 200))
+        const merged = await loadMerged()
+        const { matched, rows: scored } = screenRows(merged.rows, strategy, { limit: Math.max(limit, 60), now: now() })
+        await annotateTech(scored)
+        // 推荐优先级排序：时机可执行性（回踩到位 > 等回踩 > 等突破 > 震荡超跌 > 观望）→ 同档按评分降序
+        const ranked = sortByRecommendation(scored).slice(0, limit)
+        const rows = ranked.map((r, i) => ({
+          ...r,
+          recommendRank: i + 1,
+          recommendBucket: recommendBucket(r),
+          stancePriority: r.tech?.plan?.stance ? STANCE_PRIORITY[r.tech.plan.stance] ?? 9 : 9,
+        }))
+        return send(200, {
+          ok: true,
+          total: merged.rows.length,
+          matched,
+          rows,
+          sort: 'recommendation-priority',
+          reportDate: merged.reportDate,
+          dividendYear: merged.dividendYear,
+          degraded: !!merged.degraded,
+          updatedAt: now(),
+        })
+      }
+
+      if (pathname === '/api/quotes') {
+        const symbols = [
+          ...new Set(
+            String(url.searchParams.get('symbols') || '')
+              .split(',')
+              .map((s) => normalizeSymbol(s))
+              .filter(isSymbol)
+          ),
+        ]
+        if (!symbols.length) return send(200, { ok: true, rows: [], reportDate: '', updatedAt: now() })
+        const merged = await loadMerged()
+        const strategy = strategyFromQuery(url.searchParams)
+        const rows = symbols.map((sym) => {
+          const row = merged.bySymbol.get(sym)
+          if (!row) return { symbol: sym, code: sym.slice(2), name: '', missing: true }
+          return { ...row, score: scoreRow(row, strategy.weights) }
+        })
+        // 模拟账户 / 自选行情只要价格时可带 tech=0 跳过 K 线注释（省请求）
+        if (url.searchParams.get('tech') !== '0') await annotateTech(rows)
+        return send(200, { ok: true, rows, reportDate: merged.reportDate, updatedAt: now() })
+      }
+
+      if (pathname === '/api/stock') {
+        const symbol = normalizeSymbol(url.searchParams.get('symbol'))
+        if (!symbol || !isSymbol(symbol)) return send(400, { ok: false, error: '股票代码格式不对，例：sh600519' })
+        const code = symbol.slice(2)
+        const strategy = strategyFromQuery(url.searchParams)
+        const [merged, quote, klineRes, announcements] = await Promise.all([
+          loadMerged().catch(() => null),
+          cached(`quote:${symbol}`, T.quote, () => L.quote(symbol)).catch(() => null),
+          cached(`kline:${symbol}:250`, T.kline, () => L.kline(symbol, 250), { disk: `kline-${symbol}.json`, diskTtlMs: T.klineDisk }).catch((e) => ({ error: e })),
+          cached(`ann:${code}`, T.announcements, () => L.announcements(code)).catch(() => []),
+        ])
+        if (!quote && klineRes?.error) throw klineRes.error
+        const bars = Array.isArray(klineRes?.bars) ? klineRes.bars : []
+        const tech = analyzeTechnicals(bars)
+        if (tech.ok) tech.plan = buildTradePlan(tech)
+        const row = merged?.bySymbol?.get(symbol) || null
+        const base =
+          row ||
+          (quote
+            ? {
+                symbol,
+                code,
+                name: quote.name,
+                industry: '',
+                price: quote.price,
+                changePct: quote.changePct,
+                pe: quote.pe,
+                peTTM: quote.pe,
+                pb: quote.pb,
+                marketCap: quote.marketCap,
+                chg60: null,
+                chgYTD: null,
+                listDate: quote.listDate,
+                roe: quote.roe,
+                grossMargin: quote.grossMargin,
+                revenueGrowth: quote.revenueGrowth,
+                profitGrowth: quote.profitGrowth,
+                eps: null,
+                ocfPerShare: null,
+                divYield: null,
+                netProfit: null,
+              }
+            : null)
+        return send(200, {
+          ok: true,
+          symbol,
+          name: quote?.name || row?.name || klineRes?.name || '',
+          quote: quote || null,
+          row: base,
+          score: base ? scoreRow(base, strategy.weights) : null,
+          tech,
+          kline: bars.slice(-120),
+          announcements: Array.isArray(announcements) ? announcements : [],
+          reportDate: merged?.reportDate || '',
+          updatedAt: now(),
+        })
+      }
+
+      if (pathname === '/api/backtest') {
+        const symbols = [
+          ...new Set(
+            String(url.searchParams.get('symbols') || '')
+              .split(',')
+              .map((s) => normalizeSymbol(s))
+              .filter(isSymbol)
+          ),
+        ].slice(0, 20)
+        if (!symbols.length) return send(400, { ok: false, error: '股票代码格式不对' })
+        const horizonDays = Math.round(clamp(Number(url.searchParams.get('horizon') ?? 20), 5, 60))
+        const pendingDays = Math.round(clamp(Number(url.searchParams.get('pending') ?? 5), 1, 10))
+        const merged = await loadMerged().catch(() => null)
+        const perSymbol = []
+        const allTrades = []
+        for (const sym of symbols) {
+          const name = merged?.bySymbol?.get(sym)?.name || ''
+          try {
+            const bars = await klineOf(sym)
+            const res = runBacktest(bars, { horizonDays, pendingDays })
+            perSymbol.push({ symbol: sym, name, summary: res.summary, trades: res.trades.length })
+            for (const t of res.trades) {
+              const lastLeg = t.legs[t.legs.length - 1]
+              allTrades.push({
+                symbol: sym,
+                name,
+                signalDate: t.signalDate,
+                stance: t.stance,
+                stanceLabel: t.stanceLabel,
+                entryDate: t.entryDate,
+                entryPrice: t.entryPrice,
+                exitDate: t.exitDate,
+                exitPrice: lastLeg?.price ?? t.entryPrice,
+                days: t.days,
+                exitReason: t.exitReason,
+                halfDone: t.halfDone,
+                retPct: t.retPct,
+                pnl: t.pnl,
+              })
+            }
+          } catch (e) {
+            perSymbol.push({ symbol: sym, name, error: e?.message || 'K 线获取失败', summary: summarizeBacktest([]), trades: 0 })
+          }
+        }
+        allTrades.sort((a, b) => (a.entryDate < b.entryDate ? 1 : a.entryDate > b.entryDate ? -1 : 0))
+        const summary = summarizeBacktest(allTrades)
+        let benchmark = null
+        try {
+          const idxBars = await klineOf('sh000001')
+          if (allTrades.length) {
+            const startDate = allTrades.reduce((m, t) => (t.entryDate < m ? t.entryDate : m), allTrades[0].entryDate)
+            const endDate = allTrades.reduce((m, t) => (t.exitDate > m ? t.exitDate : m), allTrades[0].exitDate)
+            benchmark = benchmarkReturn(idxBars, startDate, endDate)
+          } else if (idxBars.length >= 2) {
+            benchmark = benchmarkReturn(idxBars, idxBars[0].date, idxBars[idxBars.length - 1].date)
+          }
+        } catch {
+          benchmark = null
+        }
+        return send(200, {
+          ok: true,
+          horizonDays,
+          pendingDays,
+          symbols,
+          perSymbol,
+          trades: allTrades.slice(0, 120),
+          summary,
+          benchmark,
+          verdict: backtestVerdict(summary, benchmark),
+          updatedAt: now(),
+        })
+      }
+
+      if (pathname === '/api/kline') {
+        const symbol = normalizeSymbol(url.searchParams.get('symbol'))
+        if (!symbol || !isSymbol(symbol)) return send(400, { ok: false, error: '股票代码格式不对' })
+        const limit = Math.round(clamp(Number(url.searchParams.get('limit') ?? 250), 30, 1000))
+        const k = await cached(`kline:${symbol}:${limit}`, T.kline, () => L.kline(symbol, limit))
+        return send(200, { ok: true, symbol, name: k?.name || '', bars: k?.bars || [], updatedAt: now() })
+      }
+
+      if (pathname === '/api/search') {
+        const q = String(url.searchParams.get('q') || '').trim().toLowerCase()
+        if (!q) return send(200, { ok: true, rows: [] })
+        const merged = await loadMerged()
+        const hits = []
+        for (const r of merged.rows) {
+          const codeHit = r.code.startsWith(q)
+          const nameHit = r.name.toLowerCase().includes(q)
+          if (!codeHit && !nameHit) continue
+          hits.push({ rank: r.code === q ? 0 : codeHit ? 1 : 2, r })
+        }
+        hits.sort((a, b) => a.rank - b.rank || (Number(b.r.marketCap) || 0) - (Number(a.r.marketCap) || 0))
+        return send(200, {
+          ok: true,
+          rows: hits.slice(0, 12).map(({ r }) => ({
+            symbol: r.symbol,
+            code: r.code,
+            name: r.name,
+            industry: r.industry,
+            price: r.price,
+            changePct: r.changePct,
+          })),
+        })
+      }
+
+      return next ? next() : undefined
+    } catch (e) {
+      return send(502, { ok: false, error: e?.message || '上游数据获取失败' })
+    }
+  }
+}

@@ -1,0 +1,734 @@
+// 前端状态：本地账本（localStorage）+ 服务端数据（行情/选股/个股/复盘回填）
+
+import { computed, reactive } from 'vue'
+import {
+  loadState,
+  saveState,
+  newStrategyVersion,
+  applyPreset,
+  normalizePrediction,
+  normalizePaperOrder,
+  normalizePaperTrade,
+  exportState,
+  importState,
+} from './lib/persist.js'
+import { buildPaperBook, summarizePaper, estimateFee, validateQty, simulateTrade, maxQty } from './lib/paper.js'
+import {
+  planSimOrders,
+  matchSimOrders,
+  checkAutoSell,
+  simFillToTrade,
+  simSellToTrade,
+  summarizeSim,
+  summarizeSimByStrategy,
+  simStrategyAdvice,
+  makeSnapshot,
+  mergeSnapshots,
+  dayPnl,
+  simAllocated,
+  buildCashLedger,
+} from './lib/sim.js'
+import { strategyToQuery } from './lib/screen.js'
+import { evaluatePrediction, summarizeReviews, suggestAdjustments, buildEquityCurve } from './lib/review.js'
+import { isSymbol, normalizeSymbol } from './lib/codes.js'
+import { todayStr } from './lib/format.js'
+import { failureDigest } from './lib/lessons.js'
+
+// ---------- 本地持久化状态 ----------
+
+export const state = reactive(loadState())
+
+export function persist() {
+  saveState(state)
+}
+
+// ---------- Toast ----------
+
+export const toast = reactive({ text: '', kind: 'info' })
+let toastTimer = null
+export function showToast(text, kind = 'info', ms = 2600) {
+  toast.text = text
+  toast.kind = kind
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => {
+    toast.text = ''
+  }, ms)
+}
+
+// ---------- 通用请求 ----------
+
+export async function fetchJson(url) {
+  const res = await fetch(url, { headers: { accept: 'application/json' } })
+  let data = null
+  try {
+    data = await res.json()
+  } catch {
+    /* 非 JSON */
+  }
+  if (!res.ok || !data || data.ok === false) throw new Error(data?.error || `接口返回 ${res.status}`)
+  return data
+}
+
+async function pool(items, limit, worker) {
+  const list = [...items]
+  let cursor = 0
+  const runners = Array.from({ length: Math.min(limit, list.length) }, async () => {
+    while (cursor < list.length) await worker(list[cursor++])
+  })
+  await Promise.all(runners)
+}
+
+function uid() {
+  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID()
+  return `${Date.now()}-${Math.random().toString(16).slice(2)}`
+}
+
+// ---------- 界面状态 ----------
+
+export const ui = reactive({ tab: 'screen', symbol: '' })
+
+// ---------- 市场概览 ----------
+
+export const marketState = reactive({ loading: false, error: '', data: null })
+
+export async function loadMarket() {
+  marketState.loading = true
+  marketState.error = ''
+  try {
+    marketState.data = await fetchJson('/api/market')
+  } catch (e) {
+    marketState.error = e?.message || '市场数据获取失败'
+  } finally {
+    marketState.loading = false
+  }
+}
+
+// ---------- 选股 ----------
+
+export const screenState = reactive({ loading: false, error: '', data: null, rows: [] })
+
+export async function loadScreen() {
+  screenState.loading = true
+  screenState.error = ''
+  try {
+    const data = await fetchJson(`/api/screen?${strategyToQuery(state.strategy)}&limit=60`)
+    screenState.data = data
+    screenState.rows = data.rows || []
+  } catch (e) {
+    screenState.error = e?.message || '选股数据获取失败'
+  } finally {
+    screenState.loading = false
+  }
+}
+
+// ---------- 自选 ----------
+
+export const watchState = reactive({ loading: false, error: '', rows: [], updatedAt: 0 })
+
+export async function loadWatch() {
+  if (!state.watchlist.length) {
+    watchState.rows = []
+    watchState.error = ''
+    return
+  }
+  watchState.loading = true
+  watchState.error = ''
+  try {
+    const data = await fetchJson(`/api/quotes?symbols=${state.watchlist.join(',')}&${strategyToQuery(state.strategy)}`)
+    watchState.rows = data.rows || []
+    watchState.updatedAt = data.updatedAt || Date.now()
+  } catch (e) {
+    watchState.error = e?.message || '自选行情获取失败'
+  } finally {
+    watchState.loading = false
+  }
+}
+
+export function inWatchlist(symbol) {
+  const s = normalizeSymbol(symbol)
+  return !!s && state.watchlist.includes(s)
+}
+
+export function toggleWatch(symbol) {
+  const s = normalizeSymbol(symbol)
+  if (!isSymbol(s)) return
+  if (state.watchlist.includes(s)) {
+    state.watchlist = state.watchlist.filter((x) => x !== s)
+    showToast('已移出自选')
+  } else {
+    state.watchlist = [...state.watchlist, s]
+    showToast('已加入自选')
+  }
+  persist()
+  loadWatch()
+}
+
+// ---------- 个股详情 ----------
+
+export const detailState = reactive({ loading: false, error: '', data: null, symbol: '' })
+
+export async function loadDetail(symbol) {
+  const s = normalizeSymbol(symbol)
+  if (!isSymbol(s)) return
+  detailState.symbol = s
+  detailState.loading = true
+  detailState.error = ''
+  detailState.data = null
+  try {
+    const data = await fetchJson(`/api/stock?symbol=${s}&${strategyToQuery(state.strategy)}`)
+    if (detailState.symbol === s) detailState.data = data
+  } catch (e) {
+    if (detailState.symbol === s) detailState.error = e?.message || '个股数据获取失败'
+  } finally {
+    if (detailState.symbol === s) detailState.loading = false
+  }
+}
+
+export function openDetail(symbol) {
+  const s = normalizeSymbol(symbol)
+  if (!isSymbol(s)) {
+    showToast('股票代码格式不对', 'warn')
+    return
+  }
+  ui.symbol = s
+  loadDetail(s)
+}
+
+export function closeDetail() {
+  ui.symbol = ''
+}
+
+// ---------- 搜索 ----------
+
+export async function searchStocks(q) {
+  const query = String(q || '').trim()
+  if (!query) return []
+  // 直接输入 6 位代码：不用等搜索接口
+  const direct = normalizeSymbol(query)
+  if (isSymbol(direct)) return [{ symbol: direct, code: direct.slice(2), name: '', direct: true }]
+  const data = await fetchJson(`/api/search?q=${encodeURIComponent(query)}`)
+  return data.rows || []
+}
+
+// ---------- 策略 ----------
+
+export function loadPresetStrategy(presetId) {
+  return applyPreset(presetId, state.strategy)
+}
+
+export function saveStrategy(next, note = '') {
+  const { strategy, entry } = newStrategyVersion(state.strategy, next, note)
+  state.strategy = strategy
+  state.strategyHistory = [...state.strategyHistory.filter((h) => h.version !== entry.version), entry].sort((a, b) => a.version - b.version)
+  persist()
+  showToast(`策略已保存为 v${strategy.version}`)
+  loadScreen()
+  if (state.watchlist.length) loadWatch()
+  return strategy
+}
+
+// ---------- 预测台账 ----------
+
+export function hasPredictionToday(symbol) {
+  const s = normalizeSymbol(symbol)
+  const today = todayStr()
+  return state.predictions.some((p) => p.symbol === s && p.date === today)
+}
+
+export function recordPrediction(input) {
+  const symbol = normalizeSymbol(input?.symbol)
+  if (!isSymbol(symbol)) throw new Error('股票代码无效')
+  const pred = normalizePrediction({
+    id: uid(),
+    symbol,
+    code: symbol.slice(2),
+    name: input.name || '',
+    industry: input.industry || '',
+    date: todayStr(),
+    createdAt: Date.now(),
+    action: input.action === 'buy' ? 'buy' : 'watch',
+    entryPrice: Number(input.price ?? input.entryPrice),
+    horizonDays: input.horizonDays || 20,
+    targetPrice: input.targetPrice ?? null,
+    stopPrice: input.stopPrice ?? null,
+    score: input.score ?? null,
+    strategyVersion: state.strategy.version,
+    bias: input.bias || 'neutral',
+    signals: input.signals || [],
+    tags: input.tags || { strengths: [], risks: [] },
+    note: input.note || '',
+    reviewNote: '',
+  })
+  if (!pred) throw new Error('记录失败：价格无效')
+  state.predictions = [pred, ...state.predictions]
+  persist()
+  return pred
+}
+
+/** 从选股列表的一行记录预测：顺手拉一次个股详情，把止损/目标/技术信号补上 */
+export async function recordFromRow(row) {
+  let detail = null
+  try {
+    detail = await fetchJson(`/api/stock?symbol=${row.symbol}&${strategyToQuery(state.strategy)}`)
+  } catch {
+    /* 详情拿不到就只记基础信息 */
+  }
+  const tech = detail?.tech
+  const pred = recordPrediction({
+    symbol: row.symbol,
+    name: row.name || detail?.name || '',
+    industry: row.industry || '',
+    price: row.price,
+    score: row.score?.total ?? null,
+    tags: { strengths: row.score?.strengths || [], risks: row.score?.risks || [] },
+    bias: tech?.ok ? tech.bias : 'neutral',
+    signals: tech?.ok ? tech.signals.map((s) => s.title).slice(0, 6) : [],
+    targetPrice: tech?.ok ? tech.levels?.takeProfit?.[0] ?? null : null,
+    stopPrice: tech?.ok ? tech.levels?.stopLoss ?? null : null,
+    horizonDays: 20,
+    action: 'buy',
+  })
+  showToast(`已记入预测台账：${pred.name || pred.code} · ${pred.entryPrice}`)
+  loadReviews()
+  return pred
+}
+
+/** 从个股详情页记录预测（带技术面参考位） */
+export function recordFromDetail(detail, { horizonDays = 20 } = {}) {
+  const tech = detail?.tech
+  const row = detail?.row || {}
+  const quote = detail?.quote || {}
+  const pred = recordPrediction({
+    symbol: detail.symbol,
+    name: detail.name || quote.name || row.name || '',
+    industry: row.industry || '',
+    price: quote.price ?? row.price,
+    score: detail.score?.total ?? null,
+    tags: { strengths: detail.score?.strengths || [], risks: detail.score?.risks || [] },
+    bias: tech?.ok ? tech.bias : 'neutral',
+    signals: tech?.ok ? tech.signals.map((s) => s.title).slice(0, 6) : [],
+    targetPrice: tech?.ok ? tech.levels?.takeProfit?.[0] ?? null : null,
+    stopPrice: tech?.ok ? tech.levels?.stopLoss ?? null : null,
+    horizonDays,
+    action: 'buy',
+  })
+  showToast(`已记入预测台账：${pred.name || pred.code} · ${pred.entryPrice}`)
+  loadReviews()
+  return pred
+}
+
+export function removePrediction(id) {
+  state.predictions = state.predictions.filter((p) => p.id !== id)
+  persist()
+  loadReviews()
+}
+
+export function updatePredictionNote(id, field, value) {
+  const p = state.predictions.find((x) => x.id === id)
+  if (!p) return
+  if (field === 'reviewNote') p.reviewNote = String(value || '').slice(0, 400)
+  if (field === 'horizonDays') p.horizonDays = Math.min(250, Math.max(1, Math.round(Number(value) || 20)))
+  persist()
+  loadReviews()
+}
+
+// ---------- 复盘（真实走势回填） ----------
+
+const klineCache = new Map()
+
+async function fetchKline(symbol, { force = false } = {}) {
+  const hit = klineCache.get(symbol)
+  if (!force && hit && Date.now() - hit.at < 60_000) return hit.bars
+  const data = await fetchJson(`/api/kline?symbol=${symbol}&limit=250`)
+  const bars = data.bars || []
+  klineCache.set(symbol, { at: Date.now(), bars })
+  return bars
+}
+
+export const reviews = reactive({ loading: false, error: '', items: [], stats: null, curve: [], suggestions: [], updatedAt: 0 })
+
+export async function loadReviews({ force = false } = {}) {
+  const preds = state.predictions
+  if (!preds.length) {
+    reviews.items = []
+    reviews.stats = summarizeReviews([])
+    reviews.curve = []
+    reviews.suggestions = suggestAdjustments(reviews.stats, state.strategy)
+    reviews.error = ''
+    reviews.updatedAt = Date.now()
+    return
+  }
+  reviews.loading = true
+  reviews.error = ''
+  try {
+    const symbols = [...new Set(preds.map((p) => p.symbol))]
+    await pool(symbols, 4, async (sym) => {
+      try {
+        await fetchKline(sym, { force })
+      } catch {
+        /* 单只取不到不影响其它 */
+      }
+    })
+    const items = preds.map((p) => evaluatePrediction(p, klineCache.get(p.symbol)?.bars || []))
+    items.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : String(b.id).localeCompare(String(a.id))))
+    reviews.items = items
+    reviews.stats = summarizeReviews(items)
+    reviews.curve = buildEquityCurve(items)
+    reviews.suggestions = suggestAdjustments(reviews.stats, state.strategy)
+    reviews.updatedAt = Date.now()
+  } catch (e) {
+    reviews.error = e?.message || '复盘数据获取失败'
+  } finally {
+    reviews.loading = false
+  }
+}
+
+// ---------- 数据导入导出 ----------
+
+export function downloadBackup() {
+  const text = exportState(state)
+  const blob = new Blob([text], { type: 'application/json' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `stock-backup-${todayStr()}.json`
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+  showToast('已导出 JSON 备份')
+}
+
+export function importBackup(text) {
+  const merged = importState(text, state)
+  state.strategy = merged.strategy
+  state.strategyHistory = merged.strategyHistory
+  state.predictions = merged.predictions
+  state.watchlist = merged.watchlist
+  state.paperTrades = merged.paperTrades
+  state.paperOrders = merged.paperOrders
+  state.paperSnapshots = merged.paperSnapshots
+  state.paperSim = merged.paperSim
+  persist()
+  showToast(`已导入：预测 ${merged.predictions.length} 条、自选 ${merged.watchlist.length} 只、模拟成交 ${merged.paperTrades.length} 笔`)
+  loadScreen()
+  loadWatch()
+  loadReviews()
+  return merged
+}
+
+
+// ================= 模拟账户（模拟组合 / 模拟持仓 / 盈亏测算）=================
+//
+// 同花顺式口径：资金注入 → 委托（市价 / 限价回踩 / 突破）→ 成交 → 持仓 → 资金流水
+// 全在本地 localStorage；纯模拟，不接券商。
+
+export const paperQuotes = reactive({}) // symbol → { price, name, changePct }
+export const paperState = reactive({ loading: false, error: '', updatedAt: 0, autoAt: 0 })
+
+export const paperBook = computed(() => buildPaperBook(state.paperTrades))
+export const paperView = computed(() => summarizePaper(paperBook.value, paperQuotes))
+export const paperSummary = computed(() =>
+  summarizeSim({ capitalTotal: state.paperSim.capitalTotal, orders: state.paperOrders, trades: state.paperTrades, view: paperView.value })
+)
+export const paperLedger = computed(() => buildCashLedger({ capitalTotal: state.paperSim.capitalTotal, trades: state.paperTrades }))
+// 策略验证（复盘校准用）：按买入时机 / 策略版本归因 + 校准建议
+export const paperValidation = computed(() => summarizeSimByStrategy({ orders: state.paperOrders, view: paperView.value }))
+export const paperAdvice = computed(() => simStrategyAdvice(paperValidation.value))
+export const paperDayPnl = computed(() => dayPnl(state.paperSnapshots))
+
+/** 当前模拟账户需要的行情代码（持仓 + 挂单） */
+function paperSymbols() {
+  const set = new Set()
+  for (const p of paperBook.value.positions) if (p.shares > 0) set.add(p.symbol)
+  for (const o of state.paperOrders) if (o.status === 'pending') set.add(o.symbol)
+  return [...set]
+}
+
+export async function loadPaperQuotes({ force = false } = {}) {
+  const symbols = paperSymbols()
+  paperState.error = ''
+  if (!symbols.length) {
+    paperState.updatedAt = Date.now()
+    return
+  }
+  paperState.loading = true
+  try {
+    const data = await fetchJson(`/api/quotes?symbols=${symbols.join(',')}&tech=0`)
+    for (const row of data.rows || []) {
+      if (row && row.symbol && !row.missing) paperQuotes[row.symbol] = { price: row.price, name: row.name, changePct: row.changePct, at: Date.now() }
+    }
+    paperState.updatedAt = Date.now()
+    await applyPaperFills()
+    applyAutoSells()
+    snapshotPaper()
+    if (force) showToast('模拟账户行情已刷新')
+  } catch (e) {
+    paperState.error = e?.message || '模拟账户行情获取失败'
+  } finally {
+    paperState.loading = false
+  }
+}
+
+/** 用最新行情检查挂单是否触发：触发就生成模拟成交（市价单立即成交，限价单等回踩，突破单等突破） */
+export async function applyPaperFills() {
+  const { triggered } = matchSimOrders(state.paperOrders, paperQuotes)
+  if (!triggered.length) return []
+  const fills = []
+  const now = Date.now()
+  const nextOrders = [...state.paperOrders]
+  const nextTrades = [...state.paperTrades]
+  for (const { order, fillPrice } of triggered) {
+    const trade = simFillToTrade(order, fillPrice, { now, date: todayStr(now) })
+    if (!trade) continue
+    fills.push({ order, trade })
+    const idx = nextOrders.findIndex((o) => o.id === order.id)
+    if (idx >= 0) {
+      nextOrders[idx] = normalizePaperOrder({ ...order, status: 'filled', filledAt: now, filledPrice: trade.price, tradeId: trade.id })
+    }
+    nextTrades.push(normalizePaperTrade(trade))
+  }
+  state.paperOrders = nextOrders
+  state.paperTrades = nextTrades
+  persist()
+  if (fills.length) {
+    showToast(`模拟成交 ${fills.length} 笔：${fills.map((f) => `${f.order.name || f.order.code} ${f.order.qty} 股 @${f.trade.price}`).join('、')}`, 'info', 4200)
+  }
+  snapshotPaper()
+  return fills
+}
+
+/**
+ * 自动卖出（策略自由买卖里的「卖」）：按已成交买单上记的止损 / 两档目标判断
+ *   现价 ≤ 止损 → 清仓；≥ 目标 2 → 清仓；≥ 目标 1 且未减半过 → 卖出一半（不足 200 股全卖）
+ */
+export function applyAutoSells() {
+  const holdings = paperView.value.holdings
+  if (!holdings.length) return []
+  const sells = checkAutoSell({ holdings, quotes: paperQuotes, orders: state.paperOrders })
+  if (!sells.length) return []
+  const now = Date.now()
+  const date = todayStr(now)
+  let seq = state.paperTrades.reduce((m, t) => Math.max(m, Number(t.seq) || 0), 0)
+  const newTrades = []
+  let nextOrders = [...state.paperOrders]
+  for (const s of sells) {
+    seq += 1
+    const trade = normalizePaperTrade(simSellToTrade(s, { now: now + newTrades.length, date, seq, id: uid() }))
+    if (!trade) continue
+    newTrades.push(trade)
+    const idx = nextOrders.findIndex((o) => o.id === s.orderId)
+    if (idx >= 0) {
+      nextOrders[idx] = normalizePaperOrder({
+        ...nextOrders[idx],
+        target1Done: s.kind === 'target1' ? true : nextOrders[idx].target1Done,
+      })
+    }
+  }
+  if (!newTrades.length) return []
+  state.paperTrades = [...state.paperTrades, ...newTrades]
+  state.paperOrders = nextOrders
+  persist()
+  snapshotPaper()
+  showToast(`模拟自动卖出 ${newTrades.length} 笔：${sells.map((s) => `${s.name || s.symbol} ${s.shares} 股 · ${s.reason}`).join('；')}`, 'info', 5200)
+  return sells
+}
+
+/** 把当前资产状态写成当天快照（同日只留最后一条） */
+export function snapshotPaper() {
+  if (!state.paperOrders.length && !state.paperTrades.length) return
+  const snap = makeSnapshot(paperSummary.value, { now: Date.now(), date: todayStr() })
+  state.paperSnapshots = mergeSnapshots(state.paperSnapshots, snap)
+  persist()
+}
+
+/**
+ * 按今日选股行生成模拟组合（总资金 capitalTotal，默认 100 万）：
+ *   按评分加权分配（单只上限 maxWeightPct%、留 cashReservePct% 现金），再按买卖点下市价 / 限价 / 突破单。
+ * @returns { orders, capitalTotal, allocated }
+ */
+export async function generateSimPortfolio({ capitalTotal = state.paperSim.capitalTotal, maxPositions = state.paperSim.maxPositions } = {}) {
+  if (!screenState.rows.length) {
+    await loadScreen()
+  }
+  const rows = screenState.rows
+  if (!rows.length) {
+    showToast('先在「选股」页拿到候选（当前没数据）', 'warn')
+    return null
+  }
+  const sim = { ...state.paperSim, capitalTotal, maxPositions }
+  // 清掉旧的未成交挂单（已成交的留作历史）
+  const kept = state.paperOrders.filter((o) => o.status !== 'pending')
+  const plan = planSimOrders(rows, {
+    capitalTotal: sim.capitalTotal,
+    maxPositions: sim.maxPositions,
+    cashReservePct: sim.cashReservePct,
+    maxWeightPct: sim.maxWeightPct,
+    now: Date.now(),
+    strategyVersion: state.strategy.version,
+  })
+  state.paperSim = sim
+  state.paperOrders = [...kept, ...plan.orders.map(normalizePaperOrder).filter(Boolean)]
+  persist()
+  // 市价单（回踩到位）立刻用当前价成交
+  const marketSymbols = plan.orders.filter((o) => o.status === 'pending' && o.orderType === 'market').map((o) => o.symbol)
+  for (const row of rows) {
+    if (marketSymbols.includes(row.symbol) && Number(row.price) > 0) {
+      paperQuotes[row.symbol] = { price: row.price, name: row.name, changePct: row.changePct, at: Date.now() }
+    }
+  }
+  const fills = await applyPaperFills()
+  snapshotPaper()
+  await loadPaperQuotes()
+  const pending = state.paperOrders.filter((o) => o.status === 'pending').length
+  const participating = plan.orders.filter((o) => o.status === 'pending').length
+  showToast(
+    `模拟组合已生成：总资金 ${sim.capitalTotal} 元，${participating} 只参与（${fills.length} 只已成交，${pending} 只挂单等待），计划投入 ${simAllocated(state.paperOrders)} 元`,
+    'info',
+    5200
+  )
+  return { orders: plan.orders, capitalTotal: plan.capitalTotal, allocated: plan.allocated }
+}
+
+/** 撤单（未成交的挂单） */
+export function cancelPaperOrder(id) {
+  state.paperOrders = state.paperOrders.map((o) => (o.id === id ? { ...o, status: 'cancelled' } : o))
+  persist()
+  snapshotPaper()
+  showToast('已撤单')
+}
+
+/** 手动模拟买入（个股页的测算器用）：返回 { ok, trade | errors } */
+export function addPaperTrade({ symbol, name, side = 'buy', price, qty, date, note = '' }) {
+  const sym = normalizeSymbol(symbol)
+  if (!isSymbol(sym)) return { ok: false, errors: ['股票代码无效'] }
+  const p = Number(price)
+  const q = Number(qty)
+  const held = paperBook.value.positions.find((x) => x.symbol === sym)?.shares || 0
+  const errors = validateQty({ side, qty: q, held })
+  if (!(p > 0)) errors.push('价格要大于 0')
+  if (errors.length) return { ok: false, errors }
+  const fee = estimateFee({ side, price: p, qty: q }).total
+  const seq = state.paperTrades.reduce((m, t) => Math.max(m, Number(t.seq) || 0), 0) + 1
+  const trade = normalizePaperTrade({
+    id: uid(),
+    symbol: sym,
+    name: name || paperQuotes[sym]?.name || '',
+    side,
+    price: p,
+    qty: q,
+    fee,
+    date: date || todayStr(),
+    seq,
+    createdAt: Date.now(),
+    note,
+  })
+  if (!trade) return { ok: false, errors: ['成交记录无效'] }
+  state.paperTrades = [...state.paperTrades, trade]
+  persist()
+  loadPaperQuotes()
+  showToast(`模拟${side === 'buy' ? '买入' : '卖出'}：${trade.name || trade.code} ${trade.qty} 股 @${trade.price}（费用 ${trade.fee} 元）`)
+  return { ok: true, trade }
+}
+
+/** 按现价一键卖出某只的全部持仓 */
+export function sellPaperPosition(symbol, price) {
+  const pos = paperBook.value.positions.find((x) => x.symbol === symbol)
+  if (!pos || !(pos.shares > 0)) {
+    showToast('没有持仓可卖', 'warn')
+    return
+  }
+  const px = Number(price) || Number(paperQuotes[symbol]?.price)
+  if (!(px > 0)) {
+    showToast('没有现价，先刷新行情', 'warn')
+    return
+  }
+  const res = addPaperTrade({ symbol, name: pos.name, side: 'sell', price: px, qty: pos.shares, note: '模拟持仓：一键卖出' })
+  if (!res.ok) showToast(res.errors[0] || '卖出失败', 'warn')
+}
+
+export function removePaperTrade(id) {
+  state.paperTrades = state.paperTrades.filter((t) => t.id !== id)
+  persist()
+  loadPaperQuotes()
+}
+
+export function clearPaperAccount() {
+  state.paperTrades = []
+  state.paperOrders = []
+  state.paperSnapshots = []
+  persist()
+  showToast('模拟账户已清空')
+}
+
+/** 导出模拟账户（给脚本 / 备份用） */
+export function paperAccountSnapshot() {
+  return {
+    quotes: { ...paperQuotes },
+    view: paperView.value,
+    summary: paperSummary.value,
+    ledger: paperLedger.value,
+    orders: state.paperOrders,
+    trades: state.paperTrades,
+  }
+}
+
+/** 个股页模拟测算器：直接算（不落库） */
+export function calcSimTrade({ price, qty, currentPrice, targetPrice, stopPrice }) {
+  return simulateTrade({ price, qty, currentPrice, targetPrice, stopPrice })
+}
+
+/** 修改模拟组合设置（每只预算 / 参与只数） */
+export function setPaperSim(patch = {}) {
+  state.paperSim = { ...state.paperSim, ...patch }
+  persist()
+}
+
+export function simCapitalTotal() {
+  return state.paperSim?.capitalTotal ?? 1000000
+}
+
+export function simMaxQty(capital, price) {
+  return maxQty({ capital, price })
+}
+
+
+// ================= 历史回测 & 失败案例库 =================
+
+export const backtestState = reactive({ loading: false, error: '', data: null })
+
+/** 用历史日 K 回测（默认用「选股」页当前候选的前 N 只） */
+export async function runBacktestNow({ symbols, horizon = 20, pending = 5 } = {}) {
+  let syms = Array.isArray(symbols) ? symbols.filter(Boolean) : []
+  if (!syms.length) {
+    if (!screenState.rows.length) await loadScreen()
+    syms = screenState.rows.slice(0, 10).map((r) => r.symbol)
+  }
+  if (!syms.length) {
+    showToast('先在「选股」页拿到候选，再回来回测', 'warn')
+    return null
+  }
+  backtestState.loading = true
+  backtestState.error = ''
+  try {
+    backtestState.data = await fetchJson(`/api/backtest?symbols=${syms.slice(0, 10).join(',')}&horizon=${horizon}&pending=${pending}`)
+    return backtestState.data
+  } catch (e) {
+    backtestState.error = e?.message || '回测失败'
+    return null
+  } finally {
+    backtestState.loading = false
+  }
+}
+
+/** 失败案例库：预测台账亏损 + 模拟账户已清仓亏损 + 回测亏损交易 → 归因 → 教训 */
+export const failureInsight = computed(() =>
+  failureDigest({
+    predictions: reviews.items,
+    paperView: paperView.value,
+    paperLedger: paperLedger.value,
+    backtestTrades: backtestState.data?.trades || [],
+    // 回测各时机总体表现：整体赚钱的时机不因亏损单被判「不赚钱」
+    stanceOverall: backtestState.data?.summary?.byStance || [],
+  })
+)

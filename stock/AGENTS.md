@@ -1,0 +1,155 @@
+# stock · 工作台
+
+**Updated:** 2026-12-31
+**版本:** 0.1.0
+
+## OVERVIEW
+个人 A 股研究工具，做的是**「选股打分 → 记下决策 → 用真实走势复盘 → 按归因校准策略」的完整闭环**：
+- **选股**：按公开学术文献里的长期因子（质量/成长/估值/分红/趋势）给全市场 A 股打分排队，硬门槛可调，4 个模板；
+- **个股**：实时行情 + 日 K 线图 + 技术指标（MA/MACD/RSI/KDJ/BOLL/ATR）+ 信号与买卖参考位 + 基本面 + 最新公告；
+- **预测台账**：把每一次「系统决策」（记录价、评分、理由标签、目标/止损参考、观察期、策略版本）记下来，到期用真实日 K 自动结算；
+- **复盘校准**：胜率 / 平均收益 / 盈亏比 / 平均最大回撤 / 等权跟投曲线 / 因子标签归因 / 按策略版本对比 / 校准建议；改权重门槛 → 存为新版本 → 对比新旧版本表现。
+
+定位是**研究 & 纪律工具**，不是预测机器、不自动交易、不构成投资建议。方法论、文献、公式、局限全部在 `docs/策略方法论.md`。
+
+技术栈：Vue 3 + Vite 6（纯前端，用户数据存浏览器 `localStorage['stock.v1']`）+ 挂在 Vite dev/preview 上的 Node 中间件 `server/`（读东方财富公开接口并缓存）。
+
+## STRUCTURE
+```text
+stock/
+├── docs/交易体系.md          # ★ 体系 v1.0：选股漏斗 → 买入三档 → 资金与风险 → 卖出纪律 → 三本账 → 失败案例库 → 教材/文献对照
+├── docs/策略方法论.md        # 因子口径 / 打分曲线 / 门槛 / 技术面规则 / 复盘口径 / 局限 / 参考文献（DOI 已核对）
+├── server/
+│   ├── eastmoney.mjs         # 东财公开接口：财报主要指标、分红送配、估值表（兜底）、批量行情快照、日 K、单只行情、指数、公告
+│   │                         #   带超时 / 换镜像 host（push2 / 82.push2 / push2delay）+ 重试
+│   └── api.mjs               # createStockApi()：vite 中间件 + 内存缓存 + 磁盘缓存（.cache/，gitignored）
+│                             #   /api/market /api/screen /api/quotes /api/stock /api/kline /api/search
+├── .cache/                   # 服务端磁盘缓存（fundamentals/dividends/universe/valuations/indices，gitignored，可随时删）
+├── src/lib/                  # 纯函数（浏览器 + node:test 共用，无 DOM / 无网络）
+│   ├── screen.js             # ★ REFERENCES / FACTORS / 打分 / 硬门槛 / 模板 / 参数序列化 / mergeRows / screenRows
+│   ├── indicators.js         # sma/ema/macd/rsi/kdj/boll/atr + analyzeTechnicals（信号、参考位、biasScore）
+│   ├── review.js             # evaluatePrediction / summarizeReviews / suggestAdjustments / buildEquityCurve
+│   ├── persist.js            # localStorage 状态归一（预测、策略版本历史、自选）+ 导出/导入
+│   ├── chart.js              # K 线 SVG 几何（蜡烛、均线路径、成交量、网格、坐标）
+│   ├── market.js             # 市场宽度（涨跌家数 / 大涨大跌 / 成交额 / 中位涨幅）
+│   ├── format.js             # 数字/金额/百分比/时间格式化、round、toNum（null → 缺失）、pnlTone（红涨绿跌）
+│   └── codes.js              # 股票代码归一（sh/sz）、secid、市场推断（北交所不入范围）
+├── src/store.js              # 响应式状态：策略、预测、复盘（拉 kline 回填）、自选、详情、toast
+├── src/App.vue               # 壳：masthead（搜索）+ MarketStrip + 4 个 tab + 详情 overlay + toast + 免责声明
+├── src/components/
+│   ├── ScreenView.vue        # 选股：模板、命中数、权重、文献依据面板、列表
+│   ├── StockRow.vue          # 列表行（选股 / 自选共用）：排名、价格、评分条、ROE/PE/股息/市值、标签、记入预测
+│   ├── StockDetail.vue       # 个股页 overlay：行情条、K 线、指标、信号、参考位、基本面、因子得分、公告、文献
+│   ├── KlineChart.vue / CurveChart.vue
+│   ├── SystemView.vue        # 体系页：当前参数 / 五步规则 / 体系体检（三本账+失败样本）/ 纪律清单 / 教材文献对照
+│   ├── PaperView.vue         # 模拟账户（同花顺口径）：总资产/可用资金/持仓/挂单/资金流水/资产曲线/生成模拟组合（100 万）
+│   ├── PredictionView.vue    # 预测台账：状态（跟踪中/到期盈亏）、展开详情、复盘笔记、删除
+│   ├── ReviewView.vue        # 复盘校准：KPI、等权曲线、校准建议、因子归因、按版本、模拟账户验证、历史回测、失败案例与教训、备份
+│   ├── BacktestPanel.vue     # 历史回测面板（回测今日候选前 10 只：胜率/盈亏比/按时机/最近交易/对上证指数）
+│   ├── FailuresPanel.vue     # 失败案例与教训面板
+│   ├── StrategyPanel.vue     # 策略面板：模板、权重滑杆、门槛输入、保存为新版本、版本历史（含各版表现）
+│   ├── MarketStrip.vue       # 指数 + 市场宽度 tape
+│   ├── WatchView.vue         # 自选
+│   └── CloakView.vue         # 工作台视图（老板键 Alt+Q 的伪装看板；文案不许出现行情字样，tests/cloak.test.mjs 守着）
+├── src/styles.css            # 单文件样式：:root 令牌（--up 红/--down 绿/--accent 墨蓝）、等宽数字 tabular-nums
+├── tests/                    # node:test 162 条，全部离线（上游用注入的 fetchImpl；磁盘缓存用临时目录）
+└── vite.config.js            # base './'；stockApi 插件把 createStockApi() 挂到 dev + preview
+```
+
+## 交易体系（用户要的「一套自己的选股和买卖体系」）
+
+`docs/交易体系.md` 是唯一事实源，代码对应：
+1. **选股漏斗**：硬门槛 → 5 因子打分（质量30/成长20/估值20/分红15/趋势15）→ 前 10 只（`screen.js`）
+2. **买入三档**：`buy_now` 市价 / `wait_pullback`+`left_watch` 限价挂买入区上沿 / `breakout_watch` 突破挂压力位 / `avoid` 不做（`plan.js` + `sim.js`）
+3. **资金与风险**：总资金 **100 万**，按评分加权，单只 ≤ **20%**、留 **5%** 现金、100 股整数倍、每笔必带止损（≈ 单笔最大亏损 1.6% 总资金、上限 2%）
+4. **卖出纪律**：现价≤止损→清仓；≥目标1→减半；≥目标2→清仓；满 20 交易日→到期重评；跌破 MA60→离场（MA20 破位为人工提示）
+5. **三本账**：预测台账（决策→真实走势结算）、模拟账户（100 万自动委托+自动止损止盈+资金流水+按时机/版本归因）、历史回测（过去一年逐日回放同一套规则 + 对比上证指数）
+6. **失败案例库**：三本账亏损样本 → 按买入时机/退出原因/风险标签归因 → 规则化教训（样本 ≥ 3 才下结论）；校准：样本 ≥ 5、每次只改一个变量 + 写原因 + 存版本
+
+## 核心链路
+```text
+选股：/api/screen
+  财报(12 页 datacenter，磁盘缓存 12h) → 代码表（沪深，北交所剔除）
+  → 批量行情快照 ulist.np（每批 400 只，约 15 次请求；磁盘缓存 15 分钟）
+     └ push2 被限流时自动降级：datacenter 估值表 RPT_VALUEANALYSIS_DET（12 页，含收盘价/PE_LAR/PB/市值/涨跌幅；缺 60日涨幅与上市日期）
+  → 分红送配(年报期，磁盘缓存 12h) → mergeRows（算股息率 = 每10股派息/10/现价）
+  → passesThresholds（ST/亏损/PE/PB/ROE/股息/市值/上市年限/停牌；缺上市日期不剔除，只打 no_listdate 标签）
+  → scoreRow（5 因子分段打分 × 权重归一）→ 按 total 排序 → 前 N
+  → 降级时响应带 degraded: true，界面顶部出一条黄色说明
+
+个股：/api/stock?symbol=
+  quote(stock/get) + kline(250 根，前复权) → analyzeTechnicals → 信号/参考位/biasScore
+  + row（合并行：ROE/毛利/增速/现金流/EPS/BPS/股息率）+ 公告(anp)
+
+预测 → 复盘：
+  「记入预测」→ recordFromRow/recordFromDetail（顺手拉一次个股页补目标价/止损/信号）
+  → localStorage predictions（带 strategyVersion）
+  → loadReviews：按 symbol 拉 /api/kline?limit=250（客户端 60s 缓存）
+  → evaluatePrediction（只用记录日之后的 K 线）→ summarizeReviews → 归因/按版本 → suggestAdjustments
+
+校准：StrategyPanel 改权重/门槛 + 写原因 → newStrategyVersion（version+1，push 进 strategyHistory）
+  → 选股重新拉 /api/screen（查询串带全部参数）→ 之后的预测带新版本号 → 复盘「按版本表现」对比
+```
+
+## HARD RULES
+- **策略口径只在 `src/lib/screen.js`**（server 与浏览器共用同一份）：不在组件里算分数、不在 server 里另写一套门槛。改因子/门槛/权重逻辑改它，并同步 `docs/策略方法论.md`。
+- **因子必须有文献依据**：`FACTORS[].refs` 里的 id 必须在 `REFERENCES` 里存在且每条有 DOI / URL / ISBN；`tests/screen.test.mjs` 守着。新增文献先用 Crossref / DOI 核实出处，不许编造。
+- **因子标签的 key 必须稳定**（如 `roe15`、`heat50`，放 `buildTags`）：复盘归因按 key 聚合，label 只带数值用于展示。
+- **预测记录不可篡改**：`entryPrice` / `date` 记下后不改（只允许改 `reviewNote` 与 `horizonDays`）；不允许「等结果出来再补记」。
+- **无未来函数**：`evaluatePrediction` 只能用 `date > 预测记录日` 的 K 线；等权曲线只取区间内的点。
+- **数据只存本地 localStorage（键 `stock.v1`）**：不加账号/数据库；改数据模型要升 key 或在 `normalizeState` 里写兼容归一；解析坏数据不抛错（返回 null 丢弃）。
+- **外部请求只在 `server/eastmoney.mjs`**：一律走 `fetchJson` / `fetchPush2` / `fetchPush2His` / `fetchDatacenter`（带超时、换镜像 host、重试）；组件里只调本地 `/api/*`（走 `src/store.js` 的 `fetchJson`）。
+- **push2 有 IP 级限流（实测）**：短时间内几十次 `push2.eastmoney.com` 请求会被拒连（持续几分钟到几十分钟），`push2his`（日 K）不受影响。所以：① 全市场快照走批量 `ulist`（15 次）而不是 `clist` 翻 56 页；② universe / fundamentals / dividends / valuations / indices 都落磁盘缓存（`.cache/`，重启不重拉）；③ push2 挂了要能**降级**（`/api/screen` 退回估值表 + `degraded: true`；`/api/market` 的 `indices` 变空但宽度照常；`/api/stock` 的 `quote` 可为 null 但 K 线/基本面/公告照常）。**不许让单个上游失败把整页打成 502**。
+- **数字与空值**：金额/百分比/涨跌色走 `src/lib/format.js`；上游 `'-'` 一律 `numOrNull` → null；`Number(null) === 0` 的坑用 `toNum` 挡住。
+- **红涨绿跌**（A 股习惯）：`--up` 红 `#c2352c`、`--down` 绿 `#0b7a55`，只用 `pnlTone()` 出 class；颜色/圆角/字号都走 `:root` 令牌；对比度 ≥ 4.5、无玻璃拟态、有 reduced-motion（`tests/theme.test.mjs` 守）。
+- **体系数字只有一份口径**：`src/lib/system.js` 的 `SYSTEM`（总资金/单只上限/现金/观察期/挂单期/单笔风险上限）必须与 `SIM_DEFAULTS`、`BACKTEST_DEFAULTS` 一致（`tests/system.test.mjs` 守着）；改资金/风险规则改 `sim.js` 的 `SIM_DEFAULTS` 并同步 `system.js` 与 `docs/交易体系.md`。
+- **买卖点只有一份实现**：`plan.js` 的 `buildTradePlan`（后端 `/api/screen`、`/api/quotes` 注释用；前端个股页兜底用；回测 `backtest.js` 用同一份）。别在组件或 server 里重写一套「什么时候买」。
+- **模拟账户口径**：总资金 `capitalTotal`（默认 1,000,000）→ 按评分加权（单只 ≤ `maxWeightPct`=20%）→ 留 `cashReservePct`=5% 现金；成交 `market` 立即 / `limit` 现价 ≤ 挂单价 / `stop` 现价 ≥ 触发价；自动卖出 `checkAutoSell`：≤止损清仓、≥目标2 清仓、≥目标1 减半（`target1Done` 防重复）。资金流水 = 期初注入 + 每笔成交变动 + 逐笔余额（`buildCashLedger`）。
+- **回测不许有未来函数**：信号日 i 只用 `bars[0..i]`，成交一律在 i 之后（buy_now 次日开盘；限价/突破在 `pendingDays` 内按盘中 high/low 判触发）；同日既破止损又到目标 → 保守按止损；回测结果要明确写「历史表现不代表未来」。
+- **失败案例库**（`lessons.js`）：`collectFailures` 汇总三本账亏损样本 → `summarizeFailures` 归因 → `deriveLessons` 出教训；样本 < 3 只提示、不下结论；教训是规则化文案，不自动改参数。
+- **文献/教材依据要可查**：论文必须 DOI（Crossref 核对过）、教材 `publisher` + 作者书名、规则给官网 URL；`tests/screen.test.mjs` 守着「≥36 条、论文≥20、教材≥14、教材必须有出版社、每个因子引用可解析」。
+- **「工作台」这个名字与低调外观是需求**（用户 2026-12-31：「不要叫炒股工作台 就叫工作台」「方便上班摸鱼」）：`<title>` 就是「工作台」、图标是普通文档三横线、副标题只写「研究 · 台账 · 复盘」；**别再改回带「炒股/选股」的标题或红绿 K 线图标**。老板键 `Alt+Q` 切 `CloakView`（伪装看板），伪装页里**禁止出现任何选股/行情/涨跌/股息/买入/卖出/复盘/预测字样**（`tests/cloak.test.mjs` 检查）。
+- **技术面只做纪律工具**：不参与选股打分；任何文案都不能写成「预测会涨/会跌」（用「偏多 / 中性 / 偏空」「参考位」「观察区」）。
+- `node_modules/`、`dist/` 不入库；`docs/策略方法论.md` 必须入库。
+
+## COMMANDS
+```powershell
+cd stock
+npm install
+npm run dev       # :5190  开发（Vite dev + /api/* 中间件；首次拉全市场约 2–4 秒，之后走内存/磁盘缓存）
+npm test          # node --test tests/*.test.mjs（162 条，全离线，不访问网络）
+npm run build     # → dist/（gitignored）
+npm run preview   # :5190  预览产物（同样挂 /api/*）
+```
+调试真实数据：`node` 里 `import { createStockApi } from './server/api.mjs'` 后用假 `req/res` 调用，或直接 `curl http://127.0.0.1:5190/api/market`。
+**注意**：改了 `server/*.mjs` 后 vite 不一定自动重启（config 依赖），要手动重启 dev 服务才生效。
+
+## KEY POINTS
+| 位置 | 要点 |
+|---|---|
+| `server/eastmoney.mjs` | 数据源：`RPT_LICO_FN_CPD`（业绩报表：ROE/毛利率/营收净利同比/每股经营现金流/EPS/BPS/净利润/营收/行业，最新报告期 12 页×500）、`RPT_SHAREBONUS_DET`（分红，年报期 `annualReportYear`：5 月起用上一年）、`RPT_VALUEANALYSIS_DET`（估值表，兜底：`marketDateCandidates` 从今天往回试 7 个工作日找最新交易日；**用 `PE_LAR` 当 PE（与行情接口 PE(TTM) 对齐），不要用它的 `PE_TTM` 列（实测偏低）**）、`ulist.np/get`（批量行情，每批 400 secid）、`push2his kline`（日 K 前复权）、`stock/get`（单只：PE/PB/ROE/毛利率/净利率/负债率/营收同比/净利同比/上市日期）、`anotice`（公告）。`fetchSnapshots` 按 secid 分批（别回到 clist 翻 56 页）；push2 三个镜像域名轮换 + 重试（`fetchWithHosts` 记住上次成功的 host）；datacenter 失败重试 3 次 |
+| `server/api.mjs` | `cached(key, ttl, load, {disk, diskTtlMs})`：内存 TTL → 磁盘 TTL（`.cache/<name>.json`，`{at,data}`）→ 上游（in-flight 去重 pending）→ 失败退回内存旧值 → 再退回磁盘旧值（不限年龄）；TTL：universe/valuations 10min（磁盘 15min）、fundamentals+dividends 2h（磁盘 12h）、merged 5min、quote 15s、kline 60s、announcements 10min、indices 30s；`loadMerged` 顺序：财报 → 代码表 → 批量快照（失败 → 估值表 + `degraded:true`）→ mergeRows；`createStockApi({ loaders, now, ttl, cacheDir, diskCache })`（测试传 `diskCache:false`）；未知 `/api/*` → `next()`；非 GET → 405；上游错 → 502 `{ok:false,error}` |
+| `server/api.mjs` 参数 | `/api/screen`、`/api/stock`、`/api/quotes` 都读策略查询串：`w=quality,growth,value,dividend,trend` + `minRoe,maxPe,maxPb,minDivYield,minMarketCap,minListYears`（`strategyToQuery` / `strategyFromQuery` 往返一致） |
+| `src/lib/screen.js` | `piecewise` 分段线性；`scoreRow` 返回 `{total, parts, strengths:[{key,label}], risks:[...]}`；`passesThresholds` 返回 `{ok, reasons[]}`（**上市日期为 null 时不剔除**，只在 `buildTags` 里打 `no_listdate`）；`mergeRows`（股息率 = 每 10 股派息 ÷ 10 ÷ 现价 × 100）；缺失分项给 40 并加风险标签；毛利率缺失（金融）给 60 中性 |
+| `src/lib/indicators.js` | `analyzeTechnicals(bars)`：需 ≥30 根；MA60 不足 60 根为 null；金叉/死叉用 `lastCross(fast, slow, lookback)`（MA 5 根、MACD 3 根、KDJ 2 根）；`biasScore` 规则加权（±30 趋势、±15 DIF/DEA…）；**下降趋势不给买入区**；止损 = 第二支撑下 3% |
+| `src/lib/review.js` | `evaluatePrediction`：`after = bars.filter(date > pred.date)`；空则用最后一根、days=0；`status = days ≥ horizonDays ? closed : open`；`verdict` closed 时按 retPct 正负；`series` 给等权曲线用；`summarizeReviews` 按 key 聚合标签、按版本分组；`suggestAdjustments` 规则阈值（样本 <5 只提示积累；风险标签 ≥3 且胜率 <45%；优势标签 ≥3 且胜率 ≥60% 且均收益 >0；整体胜率 <45%；回撤 <-15%；盈亏比 <1） |
+| `src/lib/persist.js` | `normalizePrediction`（symbol 归一、entryPrice>0、horizonDays 1–250、tags 兼容字符串）、`normalizeState`（策略 v1 默认 + history 必含当前版本，预测按 id 去重，自选归一去重）、`newStrategyVersion`（version+1 + note + at）、`applyPreset`、`importState`（宽松解析、坏文件抛中文错、合并去重） |
+| `src/store.js` | 模块级 reactive：`state`（strategy / strategyHistory / predictions / watchlist）、`screenState`、`detailState`、`reviews`、`watchState`、`toast`、`ui`；`klineCache` 60s；`loadReviews` 并发 4 拉 kline；`recordFromRow` 会额外拉 `/api/stock` 补目标/止损/信号（失败就用基础信息）；`hasPredictionToday` 防重复记录 |
+| `src/components/StockRow.vue` | 选股 / 自选共用一行；`predicted` 控制「今日已记录」；`@select` 开详情、`@predict` 记预测 |
+| `src/components/StrategyPanel.vue` | 本地 `form` 与 `state.strategy` 同步（`watch` deep）；选模板只填表单不保存；保存必须写原因（`note`）→ `saveStrategy` → 选股/自选自动重拉；版本历史带各版复盘表现（`reviews.stats.byVersion`） |
+| `src/components/StockDetail.vue` | overlay 全屏；数据来自 `detailState`（`/api/stock`）；K 线用 `KlineChart`（`buildChart` 720×250 viewBox）；基本面 12 格；因子得分条；公告外链；文献折叠块 |
+| 视觉 | 冷白纸 `#f3f4f1` + 白卡 + 墨 `#131a22` + 墨蓝强调 `#1d4e89` + 红涨 `#c2352c` / 绿跌 `#0b7a55`；等宽数字 `--font-num` + `tabular-nums`；卡片阴影极轻；tab 下划线；圆角只用 `--r-*`；`<=680px` 列表行改成两行栅格（`grid-template-areas`） |
+
+## ANTI-PATTERNS
+- 在组件里自己算分数/门槛（必须走 `screen.js` 的 `scoreRow` / `passesThresholds`），或 server 另写一套筛选。
+- 给因子加「想要更准」的魔法权重却不写文献依据、不写进 `docs/策略方法论.md`。
+- 用 `Number(raw)` 直接吞上游字段（`'-'` → NaN、`null` → 0 都会污染统计），要用 `numOrNull` / `toNum`。
+- 复盘时用记录日**当天**或**之前**的 K 线算收益（未来函数），或允许改 `entryPrice` / `date`。
+- 把技术指标说成「预测」、把 `biasScore` 塞进选股总分（会让选股变成追涨）。
+- 回落成 clist 翻 56 页拉全市场（会被 push2 限流；用 `fetchSnapshots` 批量 ulist）。
+- 上游失败时把缓存删掉让整页报错 —— `cached` 应该退回旧值；单个上游（指数 / 单只行情 / 快照）失败要降级，不要拖垮整页。
+- 把 `RPT_VALUEANALYSIS_DET` 的 `PE_TTM` 列当 PE 用（口径与行情接口不一致，实测偏低；用 `PE_LAR`）。
+- 测试里不传 `diskCache: false`（会读写真实 `.cache/`）；测试不许访问真实网络，上游一律注入 `fetchImpl` / `loaders`（降级路径要把 `valuations` 也 stub 掉）。
+- 在浏览器直连 `*.eastmoney.com`（跨域 + 无缓存，必须走本地 `/api/*`）。
+- 往 `localStorage` 塞未经 `normalizeState` 的数据，或加服务端用户数据。
+- 用 emoji 当图标（图标一律内联 SVG，stroke 1.7–1.9）、用玻璃拟态 / 渐变文字 / 紫蓝渐变「AI 味」视觉。

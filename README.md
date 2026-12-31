@@ -8,6 +8,7 @@
 - **rea**：逆向分析工作区。对 NES ROM（Battle City）做完整逆向，带一个图形/地图/音频全部取自 ROM 的 Python 复刻版。
 - **self-growth**：成长账本 PWA，一句话记成长，AI 判维度打分 + 等级。
 - **blog**：个人知识库，`notes/` 文件夹怎么建页面就怎么显示（实时读取 Markdown 目录树，支持 `[[双链]]` / 反向链接 / 搜索高亮）。
+- **stock**：工作台。一套自己的选股 + 买卖体系：文献因子选股 → 买卖点计划（买入区/止损/目标）→ 100 万模拟账户（同花顺口径：委托/资金流水/自动止损止盈）→ 预测台账 → 复盘校准 → 历史回测 → 失败案例库；另有 `Alt+Q` 伪装看板（上班摸鱼用）。
 
 ## 项目列表
 
@@ -19,6 +20,7 @@
 | [rea](./rea/) | 逆向分析工作区：NES ROM 逆向 + Python 复刻版 | Python + pygame | — | [逆向报告](./rea/battle-city/REPORT.md) |
 | [self-growth](./self-growth/) | 成长账本 PWA：一句话记成长，AI 判维度打分 | Vue 3 + Vite 6（纯前端） | 0.1.0 | [项目说明](./self-growth/AGENTS.md) |
 | [blog](./blog/) | 个人知识库：notes/ 文件夹实时变成网站 | Vue 3 + Vite 6 + Node http | 0.1.0 | [项目说明](./blog/README.md) |
+| [stock](./stock/) | 工作台：选股 + 买卖点 + 100 万模拟账户 + 复盘校准 + 回测 + 失败案例库 | Vue 3 + Vite 6 + Node 中间件（东财公开接口） | 0.1.0 | [项目说明](./stock/README.md)、[交易体系](./stock/docs/交易体系.md)、[策略方法论](./stock/docs/策略方法论.md) |
 
 > 各项目的开发规则在各自目录的 `AGENTS.md`（ompcb 另有 `CLAUDE.md` 与 `docs/开发规范.md`）；仓库级交叉规则见根 [`AGENTS.md`](./AGENTS.md)。
 
@@ -53,6 +55,13 @@ projects/
 │       ├── tools/             # 反汇编器、关卡解码、音序解码 + APU 合成器
 │       ├── sound/             # 28 个音序 + 完整曲子 + 音序引擎文档
 │       └── python/            # 可玩复刻版（图形/地图/调色板/音频全部读自 ROM）
+├── stock/                     # 工作台（Vue 3 + Vite 6 + Node 数据中间件）
+│   ├── docs/策略方法论.md      # 因子口径 / 打分曲线 / 门槛 / 技术面规则 / 复盘口径 / 参考文献（DOI）
+│   ├── server/                # eastmoney.mjs（东财公开接口 + 换 host 重试）、api.mjs（/api/* 中间件 + 内存/磁盘缓存）
+│   ├── src/lib/               # screen（因子/门槛/文献）/ indicators / review / persist / chart / market / format / codes
+│   ├── src/components/        # ScreenView / StockRow / StockDetail / KlineChart / CurveChart /
+│   │                          # PredictionView / ReviewView / StrategyPanel / MarketStrip / WatchView
+│   └── tests/                 # node:test 101 条（全离线）
 ├── .gitignore                 # 只管仓库根这一层（/ 前缀锚定）
 └── README.md
 ```

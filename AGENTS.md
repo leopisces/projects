@@ -4,7 +4,7 @@
 **Branch:** main
 
 ## OVERVIEW
-个人多项目仓库（无 workspace / 无 npm 分包）：6 个相互独立的项目放在同一 git 仓库，各自有独立 `.gitignore`、独立技术栈、独立 `AGENTS.md`。
+个人多项目仓库（无 workspace / 无 npm 分包）：7 个相互独立的项目放在同一 git 仓库，各自有独立 `.gitignore`、独立技术栈、独立 `AGENTS.md`。
 **改哪个项目先读它的 `AGENTS.md`**——根文件只给交叉规则和高频坑。
 
 | 项目 | 是什么 | 技术栈 | 版本 | 细节 |
@@ -15,6 +15,7 @@
 | `rea/` | 逆向分析工作区：NES ROM 逆向 + Python 复刻版（Battle City） | Python 3.12 + pygame + numpy，自写 6502 反汇编器 | — | `rea/battle-city/REPORT.md`、`sound/README.md` |
 | `self-growth/` | 成长账本 PWA：一句话记成长，AI 判维度打分 + 等级 | Vue 3 + Vite 6，**纯前端无后端**，数据 localStorage | 0.1.0 | `self-growth/AGENTS.md`、`self-growth/docs/体系设计.md` |
 | `blog/` | 个人知识库 / 博客（**用户的长期笔记目录：`blog/notes/`**，2026-12-24 起）：`notes/` 文件夹怎么建页面就怎么显示（实时读取 Markdown 目录树） | Vue 3 + Vite 6 + Node http（无框架） | 0.1.0 | `blog/AGENTS.md`、`blog/README.md` |
+| `stock/` | 工作台（2026-12-31 新增；名字就叫「工作台」，方便上班摸鱼，别改回「炒股工作台」）：文献因子选股 + 买卖点计划 + 100 万模拟账户（同花顺口径：委托/资金流水/自动止损止盈）+ 预测台账 + 复盘校准 + 历史回测 + 失败案例库 + 体系页；`Alt+Q` 一键切伪装看板 | Vue 3 + Vite 6 + Node 中间件（东财公开接口） | 0.1.0 | `stock/AGENTS.md`、`stock/docs/交易体系.md`、`stock/docs/策略方法论.md` |
 
 ## STRUCTURE
 ```text
@@ -50,6 +51,13 @@ projects/
 │   ├── docs/体系设计.md      # 五维/打分/等级/数据模型/界面 定稿
 │   ├── src/                 # store.js 全状态、llm.js 打分+降级、rulebook.js 规则加载
 │   └── src/components/      # LogPage/HistoryPage/StatsPage/MinePage（Tab 壳，无路由）
+├── stock/                   # 工作台（2026-12-31 新增）
+│   ├── docs/策略方法论.md    # 因子口径 / 打分曲线 / 门槛 / 技术面规则 / 复盘口径 / 文献（DOI）
+│   ├── server/              # eastmoney.mjs（东财公开接口 + 换 host 重试）、api.mjs（/api/* 中间件 + 缓存）
+│   ├── src/lib/             # screen（打分/门槛/文献）/ indicators / review / persist / chart / market / format / codes
+│   ├── src/components/      # ScreenView / StockRow / StockDetail / KlineChart / CurveChart / PredictionView /
+│   │                        # ReviewView / StrategyPanel / MarketStrip / WatchView
+│   └── tests/               # node:test 101 条（全离线，上游 fetchImpl 注入假数据）
 ├── .gitignore               # 只管仓库根这一层（/ 前缀锚定）
 └── README.md                # 四项目总览
 ```
@@ -147,6 +155,14 @@ npm run build          # → dist/（含 content.json 快照）
 npm start              # :5180 生产：静态站点 + 实时 API
 npm run new -- "标题" --tags 随笔 --dir 技术/前端
 
+# stock（工作台：选股 / 个股 / 预测台账 / 复盘校准）
+cd stock
+npm install
+npm run dev            # :5190（Vite dev + /api/market /api/screen /api/stock /api/kline /api/quotes /api/search）
+npm test               # node:test 101 条（全离线）
+npm run build          # → dist/
+npm run preview        # :5190 预览产物（同样挂 /api/*）
+
 # rea（需 python + pygame + numpy；先跑一次 tools/sound.py 生成音频）
 cd rea/battle-city
 python tools/d6502.py                      # → battle_city_dis.asm
@@ -190,4 +206,9 @@ python python/battle_city.py --rom battle_city.nes --scale 1 --top --borderless
 - `rea/battle-city` 的 ROM 是 Namco《Battle City》(1985)，NROM-128 / mapper 0，24,592 字节，md5 `cd4fe2e78df0696dbe652f02c19541a1`；**ROM 本体不入库**，克隆后自行放入并跑 `tools/` 脚本重新生成产物。
 - `rea` 的分析立场：结论要能追溯到地址或代码字节；未验证的推断必须在文档里标 ⚠️（当前音效槽 7/14/9/6/10/16/17 的语义仍是推断）。
 - **`blog/`（2026-12-24 新增）**：个人知识库 —— `notes/` 里文件夹怎么建、页面就怎么显示（递归扫盘 + `fs.watch` + SSE 实时刷新）；`[[双链]]` + 反向链接、全文搜索高亮、图片随笔记实时读取；浅色纸墨主题（本地打包 Newsreader 衬线，无 CDN）。**`blog/notes/` 是用户的长期笔记目录（2026-12-24 起）：用户说「记笔记 / 写份 markdown 记录在笔记中」就写到 `D:\Codes\projects\blog\notes\<主题>/`（文件头带 frontmatter，不改已有笔记文件名）；内容只认 `notes/`，`node_modules/` 与 `dist/` 不入库。**
+- **`stock/`（2026-12-31 新增）**：工作台（**名字就叫「工作台」**，页面 `<title>`、图标都做成普通办公样子 + `Alt+Q` 老板键伪装看板 —— 用户要「方便上班摸鱼」，别改回「炒股工作台」）—— **一套自己的选股 + 买卖体系**（`stock/docs/交易体系.md`）：选股漏斗 → 买入三档（回踩到位/等回踩/等突破/观望）→ 资金与风险（100 万、评分加权、单只≤20%、留 5% 现金、每笔带止损）→ 卖出纪律（止损清仓/目标1减半/目标2清仓/20 交易日到期/破 MA60 离场）→ **三本账**（预测台账 / 100 万模拟账户 / 历史回测）→ **失败案例库**（亏损样本归因→教训）→ 小步校准（样本≥5、一次改一个变量、存版本）。45 条文献依据（24 论文 DOI + 15 教材 + 2 规则，见 `src/lib/screen.js` REFERENCES，`tests/screen.test.mjs` 守着）。
+  因子口径与文献（Fama-French / Novy-Marx / Piotroski / Sloan / Basu / Liu-Stambaugh-Yuan / QMJ / Jegadeesh-Titman / 中证红利 等，DOI 已核对）全在 `stock/docs/策略方法论.md` 与 `stock/src/lib/screen.js`；
+  数据来自东方财富公开接口（业绩报表 `RPT_LICO_FN_CPD` + 分红 `RPT_SHAREBONUS_DET` + `ulist` 批量快照 + `push2his` 日 K + 公告），服务器只做取数与缓存，**策略 / 预测台账 / 自选都在浏览器 `localStorage['stock.v1']`**。
+  **技术面（MA/MACD/RSI/KDJ/BOLL）只做纪律参考位，不参与选股打分、不写成「预测」**；预测记录一旦记下不允许改 `entryPrice` / `date`（复盘要能证伪）。
+  数据源坑：`push2.eastmoney.com` 有 IP 级限流（`clist` 翻 56 页必被限流，短线几十次请求也会）→ 用 `fetchSnapshots` 批量 `ulist.np`（每批 400 只，约 15 次）+ 磁盘缓存 `.cache/`；push2 有镜像域名（82.push2 / push2delay）自动切换；真被限流时 `/api/screen` 自动降级到 datacenter 估值表（`RPT_VALUEANALYSIS_DET`，用 `PE_LAR` 当 PE）并带 `degraded: true`，`/api/market` 的 indices 可为空但宽度照常。**改了 `server/*.mjs` 要手动重启 dev 服务（vite 不一定重启）**。
 - 最近工作区状态（2026-11-08）：新增 `self-growth/`（成长账本 PWA，规则文档外置到 `public/rulebook.md`，统计含能力雷达 + 月度账本）；此前 2026-10-30 新增 `rea/`（`88fa5f3`）；ompcb 备份三写落地（`0df1669` 起）；translator 停在 v1.14.4（DeepSeek 模型白名单，默认 `deepseek-flash`）。

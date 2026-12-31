@@ -1,0 +1,244 @@
+// 复盘：把「系统决策（预测）」和「真实走势（K 线）」放在一起算账
+//
+// 闭环：记录预测 → 拉真实 K 线回填 → 统计胜率/收益/回撤 → 归因到因子标签 → 给调参建议
+// 注意：所有统计都只是已发生样本的描述，不代表未来表现（见 docs/策略方法论.md §局限）。
+
+import { round2, roundTo } from './format.js'
+
+const num = (v) => {
+  const x = Number(v)
+  return Number.isFinite(x) ? x : null
+}
+
+/**
+ * 用真实 K 线评估一条预测
+ * @param pred { id, symbol, name, date:'YYYY-MM-DD', entryPrice, horizonDays, targetPrice, stopPrice, action, strategyVersion, score, tags }
+ * @param bars 升序日 K：[{ date, open, close, high, low }]
+ */
+export function evaluatePrediction(pred, bars = []) {
+  const base = {
+    id: pred?.id || '',
+    symbol: pred?.symbol || '',
+    name: pred?.name || '',
+    date: pred?.date || '',
+    action: pred?.action || 'watch',
+    horizonDays: Math.max(1, Math.round(num(pred?.horizonDays) ?? 20)),
+    targetPrice: num(pred?.targetPrice),
+    stopPrice: num(pred?.stopPrice),
+    score: num(pred?.score),
+    strategyVersion: num(pred?.strategyVersion),
+    tags: pred?.tags || { strengths: [], risks: [] },
+    note: pred?.note || '',
+    reviewNote: pred?.reviewNote || '',
+  }
+  if (!pred || !base.symbol || !base.date) return { ...base, status: 'nodata', verdict: 'nodata', reason: '预测记录不完整' }
+
+  const list = (Array.isArray(bars) ? bars : []).filter((b) => b && b.date && Number.isFinite(Number(b.close)))
+  if (!list.length) return { ...base, status: 'nodata', verdict: 'nodata', reason: '没有取到 K 线' }
+
+  const onOrBefore = list.filter((b) => b.date <= base.date)
+  const after = list.filter((b) => b.date > base.date)
+  const entryFallbackBar = after[0] || onOrBefore[onOrBefore.length - 1] || list[0]
+  const entry = num(pred.entryPrice) && num(pred.entryPrice) > 0 ? num(pred.entryPrice) : Number(entryFallbackBar.close)
+  if (!(entry > 0)) return { ...base, status: 'nodata', verdict: 'nodata', reason: '记录价格无效' }
+
+  if (!after.length) {
+    // 记录当天还没有后续交易日：用最后一根（记录日或之前）的收盘价
+    const lastBar = onOrBefore[onOrBefore.length - 1] || list[list.length - 1]
+    const retPct = round2(((Number(lastBar.close) - entry) / entry) * 100)
+    return {
+      ...base, entry: round2(entry), status: 'open', verdict: 'tracking', days: 0,
+      lastDate: lastBar.date, lastPrice: round2(lastBar.close), retPct,
+      maxGainPct: retPct, maxDrawdownPct: retPct, hitTarget: false, hitStop: false,
+      series: [{ date: base.date, retPct: 0 }],
+    }
+  }
+
+  const highs = after.map((b) => Number(b.high))
+  const lows = after.map((b) => Number(b.low))
+  const lastBar = after[after.length - 1]
+  const days = after.length
+  const retPct = round2(((Number(lastBar.close) - entry) / entry) * 100)
+  const maxHigh = Math.max(...highs)
+  const minLow = Math.min(...lows)
+  const maxGainPct = round2(((maxHigh - entry) / entry) * 100)
+  const maxDrawdownPct = round2(((minLow - entry) / entry) * 100)
+  const hitTarget = base.targetPrice != null && base.targetPrice > 0 ? maxHigh >= base.targetPrice : false
+  const hitStop = base.stopPrice != null && base.stopPrice > 0 ? minLow <= base.stopPrice : false
+  const status = days >= base.horizonDays ? 'closed' : 'open'
+  const verdict = status === 'closed' ? (retPct > 0 ? 'win' : retPct < 0 ? 'loss' : 'flat') : 'tracking'
+
+  const series = [{ date: base.date, retPct: 0 }, ...after.map((b) => ({ date: b.date, retPct: round2(((Number(b.close) - entry) / entry) * 100) }))]
+
+  return {
+    ...base, entry: round2(entry), status, verdict, days,
+    lastDate: lastBar.date, lastPrice: round2(lastBar.close), retPct,
+    maxGainPct, maxDrawdownPct, hitTarget, hitStop, series,
+  }
+}
+
+function avg(arr) {
+  if (!arr.length) return 0
+  return arr.reduce((a, b) => a + b, 0) / arr.length
+}
+
+function median(arr) {
+  if (!arr.length) return 0
+  const s = [...arr].sort((a, b) => a - b)
+  const m = Math.floor(s.length / 2)
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2
+}
+
+/** 汇总复盘统计：总览 / 按策略版本 / 按因子标签（归因） */
+export function summarizeReviews(evals = []) {
+  const list = (Array.isArray(evals) ? evals : []).filter((e) => e && (e.status === 'open' || e.status === 'closed'))
+  const closed = list.filter((e) => e.status === 'closed')
+  const open = list.filter((e) => e.status === 'open')
+  const wins = closed.filter((e) => e.verdict === 'win')
+  const losses = closed.filter((e) => e.verdict === 'loss')
+  const flats = closed.filter((e) => e.verdict === 'flat')
+  const rets = closed.map((e) => e.retPct)
+  const decided = wins.length + losses.length
+  const grossWin = wins.reduce((a, e) => a + e.retPct, 0)
+  const grossLoss = losses.reduce((a, e) => a + Math.abs(e.retPct), 0)
+
+  // 按策略版本
+  const versionMap = new Map()
+  for (const e of list) {
+    const v = e.strategyVersion ?? 0
+    if (!versionMap.has(v)) versionMap.set(v, { version: v, total: 0, open: 0, closed: 0, wins: 0, losses: 0, rets: [], openRets: [] })
+    const g = versionMap.get(v)
+    g.total++
+    if (e.status === 'closed') {
+      g.closed++
+      g.rets.push(e.retPct)
+      if (e.verdict === 'win') g.wins++
+      if (e.verdict === 'loss') g.losses++
+    } else {
+      g.open++
+      g.openRets.push(e.retPct)
+    }
+  }
+  const byVersion = [...versionMap.values()]
+    .map((g) => ({
+      version: g.version, total: g.total, open: g.open, closed: g.closed, wins: g.wins, losses: g.losses,
+      winRate: g.wins + g.losses > 0 ? roundTo((g.wins / (g.wins + g.losses)) * 100, 1) : null,
+      avgRet: g.closed ? round2(avg(g.rets)) : null,
+      openAvgRet: g.open ? round2(avg(g.openRets)) : null,
+    }))
+    .sort((a, b) => a.version - b.version)
+
+  // 按因子标签归因（key 稳定，label 用于展示）
+  const tagMap = new Map()
+  for (const e of list) {
+    const groups = [
+      ...((e.tags?.strengths || []).map((t) => ({ ...t, kind: 'strength' }))),
+      ...((e.tags?.risks || []).map((t) => ({ ...t, kind: 'risk' }))),
+    ]
+    for (const t of groups) {
+      const key = `${t.kind}:${t.key}`
+      if (!tagMap.has(key)) tagMap.set(key, { kind: t.kind, key: t.key, label: t.label, total: 0, closed: 0, wins: 0, losses: 0, rets: [] })
+      const g = tagMap.get(key)
+      g.total++
+      if (e.status === 'closed') {
+        g.closed++
+        g.rets.push(e.retPct)
+        if (e.verdict === 'win') g.wins++
+        if (e.verdict === 'loss') g.losses++
+      }
+    }
+  }
+  const byTag = [...tagMap.values()]
+    .map((g) => ({
+      kind: g.kind, key: g.key, label: g.label, total: g.total, closed: g.closed, wins: g.wins, losses: g.losses,
+      winRate: g.wins + g.losses > 0 ? roundTo((g.wins / (g.wins + g.losses)) * 100, 1) : null,
+      avgRet: g.closed ? round2(avg(g.rets)) : null,
+    }))
+    .sort((a, b) => b.closed - a.closed || (b.winRate ?? -1) - (a.winRate ?? -1))
+
+  return {
+    total: list.length,
+    open: open.length,
+    closed: closed.length,
+    wins: wins.length,
+    losses: losses.length,
+    flats: flats.length,
+    winRate: decided ? roundTo((wins.length / decided) * 100, 1) : null,
+    avgRet: closed.length ? round2(avg(rets)) : null,
+    medianRet: closed.length ? round2(median(rets)) : null,
+    avgWin: wins.length ? round2(avg(wins.map((e) => e.retPct))) : null,
+    avgLoss: losses.length ? round2(avg(losses.map((e) => e.retPct))) : null,
+    payoff: wins.length && losses.length && grossLoss > 0 ? round2(grossWin / grossLoss) : null,
+    avgMaxGain: closed.length ? round2(avg(closed.map((e) => e.maxGainPct))) : null,
+    avgMaxDrawdown: closed.length ? round2(avg(closed.map((e) => e.maxDrawdownPct))) : null,
+    hitTargetRate: closed.length ? roundTo((closed.filter((e) => e.hitTarget).length / closed.length) * 100, 1) : null,
+    hitStopRate: closed.length ? roundTo((closed.filter((e) => e.hitStop).length / closed.length) * 100, 1) : null,
+    openAvgRet: open.length ? round2(avg(open.map((e) => e.retPct))) : null,
+    best: closed.length ? round2(Math.max(...rets)) : null,
+    worst: closed.length ? round2(Math.min(...rets)) : null,
+    byVersion,
+    byTag,
+  }
+}
+
+/** 策略校准建议：从归因统计里读出的可执行动作（不是自动调参，由人决定是否改） */
+export function suggestAdjustments(stats, strategy) {
+  const out = []
+  const closed = stats?.closed || 0
+  if (closed < 5) out.push(`已结算样本只有 ${closed} 个：先按当前策略（v${strategy?.version ?? 1}）继续记录预测，样本到 5 个以上再调参更可靠。`)
+
+  for (const t of stats?.byTag || []) {
+    if (t.kind === 'risk' && t.closed >= 3 && t.winRate != null && t.winRate < 45) {
+      out.push(`带风险标签「${t.label}」的预测胜率只有 ${t.winRate}%（${t.closed} 个已结算样本，平均 ${t.avgRet}%）：建议在门槛里更严格地排除这类股票。`)
+    }
+  }
+  for (const t of stats?.byTag || []) {
+    if (t.kind === 'strength' && t.closed >= 3 && t.winRate != null && t.winRate >= 60 && (t.avgRet ?? 0) > 0) {
+      out.push(`优势标签「${t.label}」的预测胜率 ${t.winRate}%、平均收益 ${t.avgRet}%（${t.closed} 个样本）：这个因子目前有效，可保持或小幅提高对应权重。`)
+    }
+  }
+  if (closed >= 5 && stats.winRate != null && stats.winRate < 45) {
+    out.push(`整体胜率 ${stats.winRate}% 偏低：提高入选门槛（ROE / 股息率 / 估值上限），或拉长观察期减少噪声决策。`)
+  }
+  if (closed >= 5 && stats.avgMaxDrawdown != null && stats.avgMaxDrawdown < -15) {
+    out.push(`平均最大回撤 ${stats.avgMaxDrawdown}% 偏大：止损参考位可再收紧，或降低「趋势偏热」股票的权重。`)
+  }
+  if (closed >= 5 && stats.payoff != null && stats.payoff < 1) {
+    out.push(`盈亏比 ${stats.payoff} 小于 1：单笔盈利盖不住单笔亏损，检查是否在 60 日涨幅过高时追高（可下调趋势权重或压紧 60 日涨幅）。`)
+  }
+  if (!out.length) out.push('当前样本没有明显失效信号：保持策略，继续记录并定期回看即可。')
+  return out
+}
+
+/** 等权跟投净值曲线：每天对所有「仍在观察期内」的预测取收益均值 */
+export function buildEquityCurve(evals = []) {
+  const live = (Array.isArray(evals) ? evals : []).filter((e) => e && Array.isArray(e.series) && e.series.length > 0)
+  if (!live.length) return []
+  const prepared = live.map((e) => ({
+    start: e.series[0].date,
+    end: e.series[e.series.length - 1].date,
+    map: new Map(e.series.map((p) => [p.date, p.retPct])),
+    dates: e.series.map((p) => p.date),
+  }))
+  const allDates = [...new Set(live.flatMap((e) => e.series.map((p) => p.date)))].sort()
+  const curve = []
+  for (const date of allDates) {
+    let sum = 0
+    let n = 0
+    for (const p of prepared) {
+      if (date < p.start || date > p.end) continue
+      let v = p.map.get(date)
+      if (v === undefined) {
+        // 停牌等情况：用该日期之前最近一个点
+        for (let i = p.dates.length - 1; i >= 0; i--) {
+          if (p.dates[i] <= date) { v = p.map.get(p.dates[i]); break }
+        }
+      }
+      if (v === undefined) continue
+      sum += v
+      n++
+    }
+    if (n > 0) curve.push({ date, retPct: round2(sum / n), active: n })
+  }
+  return curve
+}

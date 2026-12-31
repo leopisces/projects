@@ -1,0 +1,479 @@
+// 模拟账户：把「今日选股 + 买卖点计划」变成一套可执行的模拟交易策略（纯函数，浏览器与 node:test 共用）
+//
+// 资金模型（同花顺式账户：总资产 = 可用资金 + 持仓市值）：
+//   总资金 capitalTotal（默认 100 万）→ 预留 cashReservePct（默认 5%）作手续费/波动缓冲 → 其余按评分加权分配
+//   单只上限 maxWeightPct（默认 20% 总资金）→ 每只预算 → 用预算买 100 股整数倍（含买入费用，见 paper.js 的 maxQty）
+//
+// 买入（下单时机由买卖点 plan.stance 决定）：
+//   buy_now（回踩到位）        → 市价单：按当前价立即模拟买入
+//   wait_pullback / left_watch → 限价单：挂在「买入区上沿」，最新价 ≤ 挂单价时成交
+//   breakout_watch（等突破）    → 突破单：挂在「上方最近压力位」，最新价 ≥ 触发价时成交
+//   avoid（观望）/ 分到的钱不够 1 手 → 不参与（skipped）
+//
+// 卖出（checkAutoSell，刷新行情时自动执行）：
+//   现价 ≤ 止损 → 清仓；现价 ≥ 目标 2 → 清仓；现价 ≥ 目标 1 且未减半过 → 卖出 50%（不足 200 股就全卖）
+//   （plan.sellRules 里的 MA20/MA60 破位规则作为人工提示留在个股页，不自动执行）
+//
+// 纯模拟，不接券商；成交价按挂单价近似（限价单取更优价，突破单按触发的现价），不计滑点/涨跌停买不到。
+
+import { round2, round3, roundTo } from './format.js'
+import { maxQty, estimateFee, FEE_RULES } from './paper.js'
+import { stanceLabel } from './plan.js'
+
+export const SIM_DEFAULTS = {
+  capitalTotal: 1_000_000, // 模拟总资金（100 万）
+  maxPositions: 10, // 参与几只（按评分排序取前 N）
+  cashReservePct: 5, // 预留现金 %
+  maxWeightPct: 20, // 单只上限（占总资金 %）
+}
+
+/**
+ * 生成模拟建仓计划（按评分加权分配 100 万，再按 stance 决定委托类型）
+ * @param rows /api/screen 返回的行（带 tech.plan / tech.levels / price / score）
+ * @returns { orders, capitalTotal, investable, allocated, createdAt }
+ */
+export function planSimOrders(rows, {
+  capitalTotal = SIM_DEFAULTS.capitalTotal,
+  maxPositions = SIM_DEFAULTS.maxPositions,
+  cashReservePct = SIM_DEFAULTS.cashReservePct,
+  maxWeightPct = SIM_DEFAULTS.maxWeightPct,
+  now = Date.now(),
+  strategyVersion = 1,
+} = {}) {
+  const list = (Array.isArray(rows) ? rows : []).slice(0, Math.max(1, maxPositions))
+  const drafts = []
+
+  for (const row of list) {
+    const price = Number(row?.price)
+    if (!row?.symbol || !(price > 0)) continue
+    const plan = row.tech?.plan || null
+    const stance = plan?.stance || ''
+    const base = {
+      id: `sim-${row.symbol}-${now}`,
+      symbol: row.symbol,
+      code: row.code || row.symbol.slice(2),
+      name: row.name || '',
+      industry: row.industry || '',
+      stance,
+      stanceLabel: plan?.label || stanceLabel(stance),
+      score: Number.isFinite(row.score?.total) ? row.score.total : null,
+      strategyVersion,
+      stopLoss: Number.isFinite(plan?.stopLoss) ? plan.stopLoss : null,
+      targets: Array.isArray(plan?.targets) ? plan.targets.slice(0, 2) : [],
+      buyZone: Array.isArray(plan?.buyZone) ? plan.buyZone : null,
+      budget: 0,
+      qty: 0,
+      triggerPrice: null,
+      orderType: 'none',
+      reason: '',
+      status: 'skipped',
+      createdAt: now,
+      signalPrice: round2(price),
+    }
+
+    let orderType = 'none'
+    let triggerPrice = null
+    let reason = ''
+
+    if (stance === 'buy_now') {
+      orderType = 'market'
+      triggerPrice = round2(price)
+      reason = '回踩到位：按现价模拟买入'
+    } else if (stance === 'wait_pullback' || stance === 'left_watch') {
+      const limit = Number(plan?.buyZone?.[1])
+      orderType = 'limit'
+      triggerPrice = round2(limit > 0 ? limit : price)
+      reason = `等回踩：挂限价 ${triggerPrice}，最新价 ≤ 挂单价时模拟买入`
+    } else if (stance === 'breakout_watch') {
+      const trigger = Number(plan?.triggerPrice ?? plan?.targets?.[0] ?? row.tech?.levels?.resistance?.[0])
+      if (trigger > 0) {
+        orderType = 'stop'
+        triggerPrice = round2(trigger)
+        reason = `等突破：挂 ${triggerPrice}，站上后模拟买入`
+      } else {
+        reason = '等突破：没有可用的压力位，不参与'
+      }
+    } else {
+      reason = stance === 'avoid' ? '观望：趋势走坏，不参与' : '数据不足：不参与'
+    }
+
+    drafts.push({ ...base, orderType, triggerPrice, reason })
+  }
+
+  // 参与池：有明确委托的股票 → 按评分加权分配「可投资金」，单只不超过上限
+  const active = drafts.filter((d) => d.orderType !== 'none' && Number(d.triggerPrice) > 0)
+  const scoreOf = (d) => Math.max(1, Number(d.score) || 1)
+  const sumScore = active.reduce((a, d) => a + scoreOf(d), 0) || 1
+  const investable = round2(capitalTotal * (1 - cashReservePct / 100))
+  const capAmount = capitalTotal * (maxWeightPct / 100)
+
+  for (const d of active) {
+    const rawBudget = Math.min(capAmount, (investable * scoreOf(d)) / sumScore)
+    const qty = maxQty({ capital: rawBudget, price: d.triggerPrice })
+    if (qty <= 0) {
+      d.orderType = 'none'
+      d.qty = 0
+      d.triggerPrice = null
+      d.budget = 0
+      d.reason = `分到 ${round2(rawBudget)} 元买不到 1 手（100 股约 ${round2(Number(d.signalPrice) * 100)} 元），不参与`
+      continue
+    }
+    const budget = round2(rawBudget)
+    d.budget = budget
+    d.qty = qty
+    d.weightPct = roundTo((budget / capitalTotal) * 100, 2)
+    d.status = 'pending'
+  }
+
+  const orders = drafts.map((d) => ({ ...d }))
+  const allocated = round2(orders.filter((o) => o.status === 'pending').reduce((a, o) => a + (Number(o.budget) || 0), 0))
+  return { orders, capitalTotal: round2(capitalTotal), investable, allocated, createdAt: now }
+}
+
+/**
+ * 用最新价检查挂单是否触发
+ * @returns { triggered: [{ order, fillPrice }], pending: order[] }
+ */
+export function matchSimOrders(orders, quotes = {}) {
+  const triggered = []
+  const pending = []
+  for (const o of Array.isArray(orders) ? orders : []) {
+    if (!o || o.status !== 'pending') continue
+    const price = Number(quotes?.[o.symbol]?.price)
+    if (!(price > 0)) {
+      pending.push(o)
+      continue
+    }
+    if (o.orderType === 'market') {
+      triggered.push({ order: o, fillPrice: round2(Number(o.triggerPrice) > 0 ? o.triggerPrice : price) })
+    } else if (o.orderType === 'limit' && Number.isFinite(o.triggerPrice) && price <= o.triggerPrice) {
+      triggered.push({ order: o, fillPrice: round2(Math.min(o.triggerPrice, price)) })
+    } else if (o.orderType === 'stop' && Number.isFinite(o.triggerPrice) && price >= o.triggerPrice) {
+      triggered.push({ order: o, fillPrice: round2(Math.max(o.triggerPrice, price)) })
+    } else {
+      pending.push(o)
+    }
+  }
+  return { triggered, pending }
+}
+
+/**
+ * 自动卖出（纯函数）：按已成交买单上记的止损 / 两档目标判断要不要卖
+ * @returns [{ symbol, name, shares, price, reason, kind: 'stop'|'target1'|'target2', orderId }]
+ */
+export function checkAutoSell({ holdings = [], quotes = {}, orders = [] } = {}) {
+  const sells = []
+  for (const h of Array.isArray(holdings) ? holdings : []) {
+    const price = Number(quotes?.[h?.symbol]?.price)
+    if (!(price > 0) || !(Number(h.shares) > 0)) continue
+    const order = (Array.isArray(orders) ? orders : []).find((o) => o.symbol === h.symbol && o.status === 'filled' && o.orderType !== 'none')
+    if (!order) continue
+    const stop = Number(order.stopLoss)
+    const t1 = Number(order.targets?.[0])
+    const t2 = Number(order.targets?.[1])
+
+    if (stop > 0 && price <= stop) {
+      sells.push({ symbol: h.symbol, name: h.name || order.name || '', shares: h.shares, price, reason: '触发止损：清仓', kind: 'stop', orderId: order.id })
+      continue
+    }
+    if (t2 > 0 && price >= t2) {
+      sells.push({ symbol: h.symbol, name: h.name || order.name || '', shares: h.shares, price, reason: '到第二目标：清仓', kind: 'target2', orderId: order.id })
+      continue
+    }
+    if (t1 > 0 && price >= t1 && !order.target1Done) {
+      const half = Math.floor(h.shares / 2 / 100) * 100
+      const shares = half >= 100 ? half : h.shares
+      sells.push({
+        symbol: h.symbol,
+        name: h.name || order.name || '',
+        shares,
+        price,
+        reason: half >= 100 ? '到第一目标：减半止盈' : '到第一目标：不足 200 股，全部止盈',
+        kind: 'target1',
+        orderId: order.id,
+      })
+    }
+  }
+  return sells
+}
+
+/** 挂单离触发还差多少（%）：正数=还要等，0=已到位；无法计算给 null */
+export function orderDistance(order, price) {
+  const p = Number(price)
+  const t = Number(order?.triggerPrice)
+  if (!(p > 0) || !(t > 0)) return null
+  if (order.orderType === 'stop') return roundTo(((t - p) / p) * 100, 2) // 还要涨多少
+  return roundTo(((p - t) / p) * 100, 2) // 还要跌多少
+}
+
+/** 已分配（参与中 + 已成交）的委托预算合计（= 计划投入金额） */
+export function simAllocated(orders = []) {
+  return round2(
+    (Array.isArray(orders) ? orders : [])
+      .filter((o) => o && (o.status === 'pending' || o.status === 'filled'))
+      .reduce((a, o) => a + (Number(o.budget) || 0), 0)
+  )
+}
+
+/**
+ * 账户汇总（同花顺口径）
+ * @param args.view summarizePaper() 的输出
+ */
+export function summarizeSim({ capitalTotal = 0, orders = [], trades = [], view } = {}) {
+  const capital = round2(Number(capitalTotal) || 0)
+  const buys = (trades || []).filter((t) => t.side === 'buy')
+  const sells = (trades || []).filter((t) => t.side === 'sell')
+  const spent = round2(buys.reduce((a, t) => a + Number(t.price) * Number(t.qty) + (Number(t.fee) || 0), 0))
+  const received = round2(sells.reduce((a, t) => a + Number(t.price) * Number(t.qty) - (Number(t.fee) || 0), 0))
+  const cash = round2(capital - spent + received)
+  const marketValue = round2(view?.totals?.marketValue ?? 0)
+  const totalAssets = round2(cash + marketValue)
+  return {
+    capitalTotal: capital,
+    allocated: simAllocated(orders),
+    cash,
+    spent,
+    received,
+    marketValue,
+    cost: round2(view?.totals?.cost ?? 0),
+    unrealized: round2(view?.totals?.unrealized ?? 0),
+    unrealizedPct: view?.totals?.unrealizedPct ?? 0,
+    realized: round2(view?.totals?.realized ?? 0),
+    fees: round2(view?.totals?.fees ?? 0),
+    totalAssets,
+    totalPnl: round2(totalAssets - capital),
+    returnPct: capital > 0 ? round2(((totalAssets - capital) / capital) * 100) : 0,
+    pendingCount: (orders || []).filter((o) => o.status === 'pending').length,
+    positionCount: view?.holdings?.length ?? 0,
+  }
+}
+
+/** 生成一笔模拟买入成交记录（挂单触发 / 市价单立即成交时用） */
+export function simFillToTrade(order, fillPrice, { now = Date.now(), date, id, rules = FEE_RULES } = {}) {
+  const price = round3(Number(fillPrice) || Number(order.triggerPrice) || 0)
+  const qty = Math.round(Number(order.qty) || 0)
+  if (!(price > 0) || !(qty > 0)) return null
+  const fee = estimateFee({ side: 'buy', price, qty, rules }).total
+  return {
+    id: id || `simtrade-${order.symbol}-${now}`,
+    symbol: order.symbol,
+    code: order.code || order.symbol.slice(2),
+    name: order.name || '',
+    side: 'buy',
+    price,
+    qty,
+    fee,
+    date: date || new Date(now).toISOString().slice(0, 10),
+    seq: 0,
+    createdAt: now,
+    note: `模拟组合 · ${order.reason || order.stanceLabel || ''}`.slice(0, 120),
+  }
+}
+
+/** 生成一笔模拟卖出成交记录（自动止损/止盈时用） */
+export function simSellToTrade(sell, { now = Date.now(), date, id, seq = 0, rules = FEE_RULES } = {}) {
+  const price = round3(Number(sell.price) || 0)
+  const qty = Math.round(Number(sell.shares) || 0)
+  if (!(price > 0) || !(qty > 0)) return null
+  const fee = estimateFee({ side: 'sell', price, qty, rules }).total
+  return {
+    id: id || `simsell-${sell.symbol}-${now}`,
+    symbol: sell.symbol,
+    code: sell.code || sell.symbol.slice(2),
+    name: sell.name || '',
+    side: 'sell',
+    price,
+    qty,
+    fee,
+    date: date || new Date(now).toISOString().slice(0, 10),
+    seq,
+    createdAt: now,
+    note: `模拟组合 · ${sell.reason}`.slice(0, 120),
+  }
+}
+
+/**
+ * 资金流水（同花顺「资金流水」口径）：期初注入资金 + 每笔成交的资金变动 + 逐笔余额
+ * 返回按时间倒序（最新在上）；每笔含：业务类型、成交金额、手续费、资金变动、余额
+ */
+export function buildCashLedger({ capitalTotal, budgetTotal, trades = [] } = {}) {
+  const capital = round2(Number(capitalTotal ?? budgetTotal ?? 0) || 0)
+  const list = (Array.isArray(trades) ? trades : [])
+    .map((t, i) => ({ ...t, _i: i }))
+    .sort((a, b) => (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0) || (Number(a.seq) || 0) - (Number(b.seq) || 0) || a._i - b._i)
+
+  const entries = []
+  let balance = capital
+  if (capital > 0) {
+    entries.push({
+      key: 'init',
+      date: '',
+      createdAt: 0,
+      type: 'in',
+      label: '模拟资金注入',
+      symbol: '',
+      name: '',
+      price: null,
+      qty: 0,
+      amount: capital,
+      fee: 0,
+      change: capital,
+      balance,
+      note: '模拟账户期初资金',
+    })
+  }
+  for (const t of list) {
+    const amount = round2(Number(t.price) * Number(t.qty))
+    const fee = round2(Number(t.fee) || 0)
+    const change = t.side === 'buy' ? round2(-(amount + fee)) : round2(amount - fee)
+    balance = round2(balance + change)
+    entries.push({
+      key: t.id,
+      date: t.date || '',
+      createdAt: Number(t.createdAt) || 0,
+      type: t.side === 'buy' ? 'buy' : 'sell',
+      label: t.side === 'buy' ? '买入' : '卖出',
+      symbol: t.symbol,
+      name: t.name || '',
+      price: round2(t.price),
+      qty: Number(t.qty) || 0,
+      amount,
+      fee,
+      change,
+      balance,
+      note: t.note || '',
+    })
+  }
+  return entries.reverse()
+}
+
+/** 生成一条资产快照（按天去重时只保留当天最后一条） */
+export function makeSnapshot(summary, { now = Date.now(), date } = {}) {
+  const d = date || new Date(now).toISOString().slice(0, 10)
+  return {
+    date: d,
+    at: now,
+    capitalTotal: round2(summary?.capitalTotal ?? 0),
+    totalAssets: round2(summary?.totalAssets ?? 0),
+    cash: round2(summary?.cash ?? 0),
+    marketValue: round2(summary?.marketValue ?? 0),
+    totalPnl: round2(summary?.totalPnl ?? 0),
+    returnPct: round2(summary?.returnPct ?? 0),
+  }
+}
+
+/** 快照数组 → 按日期排序、按天去重（同一天保留 at 最大的一条）、最多留 recentDays 天 */
+export function mergeSnapshots(list, snap, { recentDays = 120 } = {}) {
+  const map = new Map()
+  for (const s of Array.isArray(list) ? list : []) {
+    if (!s || !/^\d{4}-\d{2}-\d{2}$/.test(String(s.date || ''))) continue
+    const prev = map.get(s.date)
+    if (!prev || Number(s.at) >= Number(prev.at)) map.set(s.date, s)
+  }
+  if (snap && /^\d{4}-\d{2}-\d{2}$/.test(String(snap.date || ''))) map.set(snap.date, snap)
+  return [...map.values()].sort((a, b) => (a.date < b.date ? -1 : 1)).slice(-recentDays)
+}
+
+/** 当日盈亏：最新快照 - 上一个交易日快照（没有前一天就返回 null） */
+export function dayPnl(snapshots = []) {
+  const list = Array.isArray(snapshots) ? snapshots : []
+  if (list.length < 2) return null
+  const cur = list[list.length - 1]
+  const prev = list[list.length - 2]
+  return {
+    pnl: round2(cur.totalAssets - prev.totalAssets),
+    pct: prev.totalAssets > 0 ? round2(((cur.totalAssets - prev.totalAssets) / prev.totalAssets) * 100) : 0,
+    date: cur.date,
+    prevDate: prev.date,
+  }
+}
+
+// ---------- 策略验证：按买入时机 / 策略版本归因 ----------
+
+/**
+ * 模拟账户的「策略验证」聚合（复盘用）：
+ *   把每笔已成交买单按「买入时机 stance」「策略版本 strategyVersion」分组，
+ *   统计已实现盈亏 / 浮动盈亏 / 合计盈亏 / 已清仓只数 / 胜率。
+ * @param args.view summarizePaper() 的输出（rows 里每只有 realized / unrealized / shares）
+ */
+export function summarizeSimByStrategy({ orders = [], view } = {}) {
+  const bySymbol = new Map((view?.rows || []).map((r) => [r.symbol, r]))
+  const filled = (Array.isArray(orders) ? orders : []).filter((o) => o && o.status === 'filled' && o.orderType !== 'none')
+
+  const group = (keyOf, labelOf) => {
+    const map = new Map()
+    for (const o of filled) {
+      const r = bySymbol.get(o.symbol)
+      if (!r) continue
+      const key = keyOf(o)
+      const cur =
+        map.get(key) || { key, label: labelOf(o), count: 0, closed: 0, wins: 0, losses: 0, realized: 0, unrealized: 0, totalPnl: 0 }
+      cur.count += 1
+      const realized = Number(r.realized) || 0
+      const unrealized = Number(r.shares) > 0 ? Number(r.unrealized) || 0 : 0
+      cur.realized = round2(cur.realized + realized)
+      cur.unrealized = round2(cur.unrealized + unrealized)
+      cur.totalPnl = round2(cur.totalPnl + realized + unrealized)
+      if (Number(r.shares) <= 0) {
+        cur.closed += 1
+        if (realized > 0) cur.wins += 1
+        else if (realized < 0) cur.losses += 1
+      }
+      map.set(key, cur)
+    }
+    return [...map.values()]
+      .map((g) => ({
+        ...g,
+        winRate: g.wins + g.losses > 0 ? roundTo((g.wins / (g.wins + g.losses)) * 100, 1) : null,
+      }))
+      .sort((a, b) => b.totalPnl - a.totalPnl)
+  }
+
+  return {
+    byStance: group((o) => o.stance || 'unknown', (o) => o.stanceLabel || stanceLabel(o.stance)),
+    byVersion: group((o) => String(o.strategyVersion ?? 1), (o) => `v${o.strategyVersion ?? 1}`),
+    filledCount: filled.length,
+  }
+}
+
+/**
+ * 从模拟盘归因里读出的「策略校准建议」（规则化，只做提示，不自动改参数）
+ */
+export function simStrategyAdvice(validation, { minSamples = 3 } = {}) {
+  const tips = []
+  const stance = validation?.byStance || []
+  const version = validation?.byVersion || []
+  const total = validation?.filledCount || 0
+
+  if (total === 0) {
+    tips.push('模拟账户还没有成交：先在「模拟账户」里点「按今日选股生成模拟组合」，开始积累验证样本。')
+    return tips
+  }
+  if (total < minSamples) {
+    tips.push(`模拟盘已成交 ${total} 只，样本还少：至少 ${minSamples} 只之前先别急着改策略，让挂单和自动卖出跑一跑。`)
+  }
+
+  const profitable = stance.filter((g) => g.count >= 2 && g.totalPnl > 0)
+  const losing = stance.filter((g) => g.count >= 2 && g.totalPnl < 0)
+  for (const g of profitable) {
+    tips.push(`「${g.label}」这组模拟合计 ${g.totalPnl > 0 ? '+' : ''}${g.totalPnl} 元（${g.count} 只）：这一类时机目前有效，可以保持。`)
+  }
+  for (const g of losing) {
+    tips.push(`「${g.label}」这组模拟合计 ${g.totalPnl} 元（${g.count} 只）：这类时机目前不赚钱，考虑收紧（比如等回踩的价再低一点、突破的条件再严一点，或在门槛里排除这类票）。`)
+  }
+  const closedAll = stance.reduce((a, g) => a + g.closed, 0)
+  const winsAll = stance.reduce((a, g) => a + g.wins, 0)
+  const lossesAll = stance.reduce((a, g) => a + g.losses, 0)
+  if (closedAll >= minSamples) {
+    const wr = roundTo((winsAll / Math.max(1, winsAll + lossesAll)) * 100, 1)
+    if (wr < 50) tips.push(`模拟盘已平仓 ${closedAll} 只，胜率 ${wr}%：说明止损/止盈位设得不合适或选股门槛偏松 —— 到「策略校准」里提高 ROE/股息率门槛，或把止损收紧一点。`)
+    else tips.push(`模拟盘已平仓 ${closedAll} 只，胜率 ${wr}%：止损/止盈纪律目前正常。`)
+  }
+  if (version.length >= 2) {
+    const best = version[0]
+    const worst = version[version.length - 1]
+    if (best.key !== worst.key) tips.push(`按策略版本看：${best.label} 的模拟合计盈亏最好（${best.totalPnl} 元），${worst.label} 最差（${worst.totalPnl} 元）—— 可以据此决定是否保留新版本。`)
+  }
+  if (!tips.length) tips.push('模拟盘样本还少，没有可靠结论：保持当前策略，等挂单触发、自动卖出跑出更多样本再调整。')
+  return tips
+}
