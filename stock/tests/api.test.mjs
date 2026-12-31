@@ -626,3 +626,92 @@ test('/api/live：批量实时行情（腾讯/新浪兜底 loader）+ 2 秒缓�
   assert.equal(e.status, 502)
   assert.match(e.json.error, /实时行情获取失败/)
 })
+
+test('快照陈旧（上游失败退回旧缓存）→ 响应标 stale + 展示价用实时行情刷新（收盘价），评分仍基于旧快照', async () => {
+  let t = new Date(2026, 11, 31, 14, 23).getTime() // 14:23 抓到快照
+  let universeCalls = 0
+  const { loaders } = makeLoaders()
+  const baseUniverse = loaders.universe
+  loaders.universe = async (symbols) => {
+    universeCalls++
+    if (universeCalls > 1) throw new Error('push2 限流')
+    return baseUniverse(symbols)
+  }
+  const liveCalls = []
+  loaders.liveQuotes = async (syms) => {
+    liveCalls.push(syms)
+    return { sh600519: { symbol: 'sh600519', price: 1501.5, changePct: 0.6, prevClose: 1492.5 } }
+  }
+  const api = mkApi({ loaders, now: () => t })
+
+  const r1 = await callApi(api, `/api/screen?${strategyToQuery(DEFAULT_STRATEGY)}&limit=10`)
+  assert.equal(r1.json.stale, false, '快照新鲜')
+  assert.equal(r1.json.priceRefreshed, false)
+  assert.equal(liveCalls.length, 0, '新鲜时不打实时行情')
+  assert.equal(r1.json.snapshotAt, new Date(2026, 11, 31, 14, 23).getTime())
+  assert.equal(r1.json.rows.find((r) => r.symbol === 'sh600519').price, 1500, '快照价')
+
+  // 17:24：merged(5min) / universe(10min) 都过期 → universe 重拉失败 → 退回 14:23 旧快照（stale）
+  t = new Date(2026, 11, 31, 17, 24).getTime()
+  const r2 = await callApi(api, `/api/screen?${strategyToQuery(DEFAULT_STRATEGY)}&limit=10`)
+  assert.equal(r2.json.stale, true, '退回旧快照 → stale')
+  assert.equal(r2.json.snapshotAt, new Date(2026, 11, 31, 14, 23).getTime(), '快照时间 = 14:23')
+  assert.equal(r2.json.priceRefreshed, true, '已用实时行情刷新展示价')
+  const row = r2.json.rows.find((r) => r.symbol === 'sh600519')
+  assert.equal(row.price, 1501.5, '展示价刷成最新（收盘）价，不再是旧快照的 1500')
+  assert.equal(row.changePct, 0.6)
+  assert.ok(liveCalls.length >= 1)
+
+  // /api/quotes 同样刷新（模拟账户 / 自选拿到的就是最新价）
+  const r3 = await callApi(api, `/api/quotes?symbols=sh600519&tech=0`)
+  assert.equal(r3.json.stale, true)
+  assert.equal(r3.json.priceRefreshed, true)
+  assert.equal(r3.json.rows[0].price, 1501.5)
+
+  // /api/market 标 stale（市场宽度仍基于旧快照）
+  const r4 = await callApi(api, '/api/market')
+  assert.equal(r4.json.stale, true)
+  assert.equal(r4.json.snapshotAt, new Date(2026, 11, 31, 14, 23).getTime())
+})
+
+test('上游失败冷却：退回旧快照后 5 分钟冷却期内不再重复打 push2；冷却结束才重试', async () => {
+  let t = new Date(2026, 11, 31, 17, 0).getTime() // 收盘后（TTL 放大，用 ttl 覆盖保证会过期）
+  let universeCalls = 0
+  let fail = false
+  const { loaders } = makeLoaders()
+  const baseUniverse = loaders.universe
+  loaders.universe = async (symbols) => {
+    universeCalls++
+    if (fail) throw new Error('push2 限流')
+    return baseUniverse(symbols)
+  }
+  loaders.liveQuotes = async () => ({})
+  const api = mkApi({ loaders, now: () => t, ttl: { merged: 10, universe: 10, fundamentals: 10, dividends: 10 } })
+  const url = `/api/screen?${strategyToQuery(DEFAULT_STRATEGY)}&limit=5`
+
+  const r1 = await callApi(api, url)
+  assert.equal(r1.json.stale, false)
+  assert.equal(universeCalls, 1)
+
+  fail = true
+  t += 1000 // merged / universe 内存 TTL（放大后 60ms）都过期 → 重建时重拉 universe → 失败退回旧快照
+  const r2 = await callApi(api, url)
+  assert.equal(r2.status, 200)
+  assert.equal(r2.json.stale, true, '上游失败 → 退回旧快照（stale）')
+  assert.equal(universeCalls, 2, '失败这一次试过了')
+
+  // 冷却期（5 分钟）内再来请求：merged 过期会重建，但 universe 直接用旧值，不再打上游
+  t += 1000
+  const r3 = await callApi(api, url)
+  assert.equal(r3.status, 200)
+  assert.equal(r3.json.stale, true)
+  assert.equal(universeCalls, 2, '冷却期内不重复打上游（限流时不再自己续命）')
+
+  // 冷却结束 + 上游恢复 → 重新拉 → 不再 stale
+  fail = false
+  t += 5 * 60_000 + 1000
+  const r4 = await callApi(api, url)
+  assert.equal(r4.status, 200)
+  assert.equal(universeCalls, 3, '冷却结束才重试')
+  assert.equal(r4.json.stale, false, '恢复后不再 stale')
+})

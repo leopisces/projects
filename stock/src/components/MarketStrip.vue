@@ -1,17 +1,20 @@
 <script setup>
-import { computed, onMounted, onUnmounted } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import LiveNum from './LiveNum.vue'
 import { fmtNumber, fmtPct, fmtBigMoney, pnlTone, fmtTime, fmtClock } from '../lib/format.js'
 import { loadMarket, marketState, marketLive, pollMarketLive } from '../store.js'
-import { isMarketOpen } from '../lib/market.js'
+import { isMarketOpen, marketSession } from '../lib/market.js'
 
 let timer = null
 let tick = 0
+const now = ref(Date.now())
+const session = computed(() => marketSession(now.value))
 onMounted(() => {
   timer = setInterval(() => {
+    now.value = Date.now()
     if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
     tick += 1
-    if (!isMarketOpen() && tick % 6 !== 0) return
+    if (!isMarketOpen(now.value) && tick % 6 !== 0) return
     if (marketState.data?.indices?.length) pollMarketLive()
   }, 5000)
 })
@@ -33,8 +36,12 @@ const breadth = computed(() => data.value?.breadth || null)
         <LiveNum class="idx-px" :value="idx.price" :digits="2" />
         <LiveNum class="idx-chg" kind="pct" :value="idx.changePct" :tone="pnlTone(idx.changePct)" />
       </div>
-      <span class="live-tag" :class="{ on: liveOpen && indices.length }" v-if="indices.length">
-        <i class="live-dot" />{{ liveOpen ? '实时' : '已收盘' }}<template v-if="liveAt"> {{ fmtClock(liveAt) }}</template>
+      <span
+        class="live-tag session-tag"
+        :class="[session.tone, indices.length ? '' : 'muted']"
+        :title="`当前市况：${session.label}${session.next ? ` · 下一节点 ${session.next.at} ${session.next.label}` : ''}（A 股交易时间表；未接节假日日历）`"
+      >
+        <i class="live-dot" />{{ session.label }}<template v-if="session.next"> · 下一节点 {{ session.next.at }} {{ session.next.label }}</template><template v-if="liveAt"> · {{ fmtClock(liveAt) }}</template>
       </span>
       <div class="tape-skeleton num" v-if="!indices.length">{{ marketState.loading ? '指数加载中…' : '指数暂无数据' }}</div>
       <button class="tape-refresh" :disabled="marketState.loading" @click="loadMarket()">
@@ -53,6 +60,7 @@ const breadth = computed(() => data.value?.breadth || null)
       <span>成交额 <b>{{ breadth.amount > 0 ? fmtBigMoney(breadth.amount) : '—' }}</b></span>
       <span>中位涨幅 <b :class="pnlTone(breadth.medianChange)">{{ fmtPct(breadth.medianChange) }}</b></span>
       <span class="muted" v-if="data?.updatedAt">更新于 {{ fmtTime(data.updatedAt) }}</span>
+      <span class="muted" v-if="data?.stale" :title="`行情快照是 ${data.snapshotAt ? fmtTime(data.snapshotAt) : '较早'} 的旧数据（东财批量快照接口被限流/失败）；市场宽度基于旧快照，仅供参考`">⚠ 宽度基于旧快照{{ data.snapshotAt ? ' ' + fmtTime(data.snapshotAt) : '' }}</span>
     </div>
     <div class="tape-error" v-if="marketState.error">
       市场概览获取失败：{{ marketState.error }}

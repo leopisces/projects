@@ -471,3 +471,15 @@ test('/api 层会用到的：ETF 行缺财报字段也能当 snapshot rows（mer
   assert.equal(row.roe, undefined)
   assert.equal(row.chg60, 3.5)
 })
+
+test('fetchSnapshots 失败快速止损：第一片被限流就不再打剩余分片（不用 13 片 × 3 镜像 × 2 轮把自己越限越死）', async () => {
+  const calls = []
+  const ff = async (url) => {
+    calls.push(url)
+    throw new TypeError('fetch failed')
+  }
+  // 6 只 / 每批 2 只 = 3 片；并发 2；不失败止损的话 = 3 片 × (3 镜像 × 2 轮) = 18 次
+  await assert.rejects(() => fetchSnapshots(['600519', '000001', '600000', '000002', '600036', '601318'], { fetchImpl: ff, chunkSize: 2, concurrency: 2, delayMs: 0, timeoutMs: 50 }))
+  assert.ok(calls.length <= 12, `最多只有并发中的 2 片各试 6 次，实际 ${calls.length} 次`)
+  assert.ok(calls.length < 18, '不该把整张表的分片都打完')
+})

@@ -1918,6 +1918,12 @@ select {
 .live-tag.warn {
   color: var(--warn);
 }
+.live-tag.wait {
+  color: var(--ink-2);
+}
+.live-tag.session-tag {
+  font-weight: 600;
+}
 .live-tag.warn .live-dot {
   background: var(--warn);
 }

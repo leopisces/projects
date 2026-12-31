@@ -97,7 +97,7 @@ export function normalizePaperOrder(raw) {
   const symbol = isSymbol(raw.symbol) ? raw.symbol : normalizeSymbol(raw.symbol)
   if (!symbol) return null
   const orderType = ['market', 'limit', 'stop', 'none'].includes(raw.orderType) ? raw.orderType : ''
-  const status = ['pending', 'filled', 'cancelled', 'skipped'].includes(raw.status) ? raw.status : ''
+  const status = ['pending', 'filled', 'cancelled', 'skipped', 'expired'].includes(raw.status) ? raw.status : '' // expired = 当日委托已失效（A 股委托当日有效）
   if (!orderType || !status) return null
   const qty = Math.max(0, Math.round(num(raw.qty, 0)))
   const triggerPrice = num(raw.triggerPrice, 0)

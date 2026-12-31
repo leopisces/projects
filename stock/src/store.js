@@ -37,7 +37,7 @@ import { buildTradePlan } from './lib/plan.js'
 import { evolveStrategy } from './lib/evolve.js'
 import { isSymbol, normalizeSymbol, codeOf } from './lib/codes.js'
 import { todayStr, round2 } from './lib/format.js'
-import { isMarketOpen, isTradingDay, afterTradingOpen } from './lib/market.js'
+import { isMarketOpen, isTradingDay, afterTradingOpen, marketSession, cancelBlockReason, priceLimitOf } from './lib/market.js'
 import { failureDigest } from './lib/lessons.js'
 
 // ---------- 本地持久化状态 ----------
@@ -638,13 +638,52 @@ export async function loadPaperQuotes({ force = false } = {}) {
   }
 }
 
+/**
+ * 委托所属交易日 00:00：交易时段（含 9:15 前）下的算当天；收盘后（≥15:00）或周末下的算下一个交易日（预埋）
+ * A 股真实规则：委托当日有效 —— 归属日 15:00 收盘未成交 → 自动失效
+ */
+export function orderTradingDay(createdAt = Date.now()) {
+  const ts = Number(createdAt) > 0 ? Number(createdAt) : Date.now()
+  const d = new Date(ts)
+  const base = new Date(d.getFullYear(), d.getMonth(), d.getDate())
+  if (d.getHours() * 60 + d.getMinutes() >= 15 * 60) base.setDate(base.getDate() + 1)
+  while (base.getDay() === 0 || base.getDay() === 6) base.setDate(base.getDate() + 1)
+  return base.getTime()
+}
+
+/**
+ * 当日委托失效（A 股真实规则：委托当日有效，15:00 收盘未成交自动失效，不会留到下一个交易日）
+ * @returns 本次失效的委托列表
+ */
+export function expireDayOrders(now = Date.now()) {
+  const stale = state.paperOrders.filter((o) => {
+    if (!o || o.status !== 'pending') return false
+    const closeAt = orderTradingDay(o.createdAt) + 15 * 3600 * 1000
+    return now >= closeAt
+  })
+  if (!stale.length) return []
+  const ids = new Set(stale.map((o) => o.id))
+  state.paperOrders = state.paperOrders.map((o) =>
+    ids.has(o.id)
+      ? normalizePaperOrder({ ...o, status: 'expired', reason: '当日委托已失效（A 股委托当日有效，15:00 收盘未成交自动失效）' }) || o
+      : o
+  )
+  persist()
+  snapshotPaper()
+  showToast(`${stale.length} 笔挂单已失效：${stale.map((o) => o.name || o.code).join('、')}（A 股委托当日有效，收盘未成交自动失效）`, 'info', 5200)
+  return state.paperOrders.filter((o) => ids.has(o.id))
+}
+
 /** 用最新行情检查挂单是否触发：触发就生成模拟成交（市价单立即成交，限价单等回踩，突破单等突破） */
-export async function applyPaperFills() {
+export async function applyPaperFills({ now = Date.now(), ignoreSession = false } = {}) {
+  // ① 当日委托失效：已过归属交易日 15:00 的挂单全部失效，不会再成交
+  expireDayOrders(now)
+  // ② 真实规则：只在可撮合时段成交（9:30–11:30、13:00–14:57、14:57–15:00 收盘集合竞价；盘前 / 集合竞价 / 午休 / 收盘后不成交）
+  if (!ignoreSession && !marketSession(now).canFill) return []
   const { triggered } = matchSimOrders(state.paperOrders, paperQuotes)
   if (!triggered.length) return []
   const fills = []
   const rejected = []
-  const now = Date.now()
   const nextOrders = [...state.paperOrders]
   const nextTrades = [...state.paperTrades]
   // 可用资金 = 总资金 − 已买入（含费用）+ 已卖出回款；按触发顺序逐笔扣减，钱不够就撤单、不再透支买入
@@ -766,7 +805,7 @@ export function snapshotPaper() {
  *   资金自适应分配（按推荐优先级逐只 1 手铺底 → 余钱按评分加权加仓，单只上限 maxWeightPct%、尽量留 cashReservePct% 现金），再按买卖点下市价 / 限价 / 突破单。
  * @returns { orders, capitalTotal, allocated }
  */
-export async function generateSimPortfolio({ capitalTotal = state.paperSim.capitalTotal, maxPositions = state.paperSim.maxPositions, auto = false, excludeSymbols = [] } = {}) {
+export async function generateSimPortfolio({ capitalTotal = state.paperSim.capitalTotal, maxPositions = state.paperSim.maxPositions, auto = false, excludeSymbols = [], now = Date.now() } = {}) {
   // 候选池够不够：最多只数调到 > 60 时需要更大的候选池（拉过 60 只就不再重复拉；测试里直接塞 rows 不受影响）
   const wantRows = screenLimitFor(maxPositions)
   if (!screenState.rows.length || (screenState.limit > 0 && screenState.limit < wantRows)) {
@@ -825,9 +864,35 @@ export async function generateSimPortfolio({ capitalTotal = state.paperSim.capit
     riskPerTradePct: SIM_DEFAULTS.riskPerTradePct,
     heldIndustries,
     heldIndustryWeight,
-    now: Date.now(),
+    now,
     strategyVersion: state.strategy.version,
   })
+  // 涨跌停校验（真实规则）：买入委托价超出当日涨跌停价 → 交易所拒单（撤单 + 写原因）
+  const prevCloseOf = (r) => {
+    const p = Number(r?.price)
+    const chg = Number(r?.changePct)
+    if (!(p > 0) || !Number.isFinite(chg) || chg <= -100) return null
+    return round2(p / (1 + chg / 100))
+  }
+  const limitBlocked = []
+  for (const o of plan.orders) {
+    if (o.status !== 'pending') continue
+    const row = rows.find((r) => r.symbol === o.symbol)
+    const lim = priceLimitOf({ code: o.code, name: o.name, prevClose: prevCloseOf(row) })
+    const tp = Number(o.triggerPrice)
+    if (!lim || !(tp > 0)) continue
+    if (tp > lim.up + 1e-9 || tp < lim.down - 1e-9) {
+      limitBlocked.push(o)
+      Object.assign(o, {
+        status: 'cancelled',
+        reason: `委托价 ${round2(tp)} 超出当日涨跌停 ${lim.down} ~ ${lim.up}（涨跌幅限制 ±${lim.pct}%），交易所拒单`,
+      })
+    }
+  }
+  if (limitBlocked.length) {
+    plan.allocated = round2(plan.orders.filter((o) => o.status === 'pending' && !o.backup).reduce((a, o) => a + (Number(o.budget) || 0), 0))
+    showToast(`${limitBlocked.length} 笔委托价超出当日涨跌停被拒单：${limitBlocked.map((o) => `${o.name || o.code} ${o.triggerPrice}`).join('、')}`, 'warn', 5200)
+  }
   if (auto && !plan.orders.some((o) => o.status === 'pending')) {
     // 自动模式：买不起任何 1 手 → 不动现有委托，只回报原因
     return { noOrder: true, reason: plan.orders[0]?.reason || '没有可买的候选', orders: plan.orders, allocated: 0, cashAvailable, capitalTotal: plan.capitalTotal }
@@ -842,7 +907,7 @@ export async function generateSimPortfolio({ capitalTotal = state.paperSim.capit
       paperQuotes[row.symbol] = { price: row.price, name: row.name, changePct: row.changePct, at: Date.now() }
     }
   }
-  const fills = await applyPaperFills()
+  const fills = await applyPaperFills({ now })
   snapshotPaper()
   await loadPaperQuotes()
   const pending = state.paperOrders.filter((o) => o.status === 'pending').length
@@ -933,6 +998,7 @@ export async function autoPaperTick({ now = Date.now() } = {}) {
       maxPositions: state.paperSim.maxPositions,
       auto: true,
       excludeSymbols: soldToday,
+      now,
     })
     setPaperSim({
       autoDate: today,
@@ -959,11 +1025,42 @@ export async function autoPaperTick({ now = Date.now() } = {}) {
 }
 
 /** 撤单（未成交的挂单） */
-export function cancelPaperOrder(id) {
-  state.paperOrders = state.paperOrders.map((o) => (o.id === id ? { ...o, status: 'cancelled' } : o))
+/**
+ * 撤单（按 A 股真实规则）：
+ *   - 只有未成交挂单（pending）能撤；已成交不可撤
+ *   - 可撤单时段：9:15–9:20、9:30–11:30、13:00–14:57
+ *   - 不可撤：9:20–9:25 集合竞价锁单、9:25–9:30 静默期、午休 11:30–13:00、14:57–15:00 收盘集合竞价、非交易时段
+ * @returns { ok, error? }
+ */
+export function cancelPaperOrder(id, { now = Date.now() } = {}) {
+  const o = state.paperOrders.find((x) => x.id === id)
+  if (!o) {
+    showToast('找不到这笔委托', 'warn')
+    return { ok: false, error: '找不到这笔委托' }
+  }
+  if (o.status === 'filled') {
+    showToast('该委托已成交，不能撤单', 'warn', 3600)
+    return { ok: false, error: '已成交，不能撤单' }
+  }
+  if (o.status !== 'pending') {
+    showToast('该委托已不在挂单中（已撤单 / 已失效）', 'warn', 3600)
+    return { ok: false, error: '非挂单状态' }
+  }
+  const session = marketSession(now)
+  if (!session.canCancel) {
+    const msg = `当前不能撤单：${cancelBlockReason(session)}（真实规则：可撤单时段 9:15–9:20、9:30–11:30、13:00–14:57）`
+    showToast(msg, 'warn', 5600)
+    return { ok: false, error: msg, session: session.key }
+  }
+  state.paperOrders = state.paperOrders.map((o2) =>
+    o2.id === id
+      ? normalizePaperOrder({ ...o2, status: 'cancelled', reason: `手动撤单（原委托：${o2.reason || ''}）`.slice(0, 120) }) || { ...o2, status: 'cancelled' }
+      : o2
+  )
   persist()
   snapshotPaper()
   showToast('已撤单')
+  return { ok: true }
 }
 
 /** 手动模拟买入（个股页的测算器用）：返回 { ok, trade | errors } */

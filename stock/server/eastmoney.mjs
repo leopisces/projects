@@ -199,19 +199,28 @@ export async function fetchSnapshots(symbols, { fetchImpl, chunkSize = 400, conc
   for (let i = 0; i < list.length; i += chunkSize) chunks.push(list.slice(i, i + chunkSize))
   const rows = []
   let cursor = 0
+  let aborted = false // 第一个分片失败就停（限流时别把剩余分片再打一遍：13 片 × 3 镜像 × 2 轮 = 78 次会把自己越限越死）
+  let firstErr = null
   const worker = async () => {
-    while (cursor < chunks.length) {
+    while (cursor < chunks.length && !aborted) {
       const chunk = chunks[cursor++]
       const secids = chunk.map((s) => `${s.startsWith('sh') ? 1 : 0}.${s.slice(2)}`).join(',')
-      const json = await fetchPush2(`/api/qt/ulist.np/get?fltt=2&invt=2&secids=${secids}&fields=${SNAPSHOT_FIELDS}`, { fetchImpl, timeoutMs })
-      for (const raw of diffList(json)) {
-        const row = parseClistRow(raw)
-        if (row) rows.push(row)
+      try {
+        const json = await fetchPush2(`/api/qt/ulist.np/get?fltt=2&invt=2&secids=${secids}&fields=${SNAPSHOT_FIELDS}`, { fetchImpl, timeoutMs })
+        for (const raw of diffList(json)) {
+          const row = parseClistRow(raw)
+          if (row) rows.push(row)
+        }
+      } catch (e) {
+        aborted = true
+        if (!firstErr) firstErr = e
+        return
       }
       if (delayMs > 0) await delay(delayMs)
     }
   }
   await Promise.all(Array.from({ length: Math.min(concurrency, chunks.length) }, worker))
+  if (firstErr) throw firstErr
   const map = new Map()
   for (const r of rows) if (!map.has(r.code)) map.set(r.code, r)
   return [...map.values()]

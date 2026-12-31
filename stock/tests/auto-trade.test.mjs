@@ -257,7 +257,7 @@ test('自动买卖守卫：周末 / 开盘前 / 关闭开关 / 已满仓 / 今�
 test('手动点生成也算今日已建仓（自动买卖当天不再重复买）', async () => {
   reset(1000)
   screenState.rows = expensiveAndGuangguan()
-  const res = await generateSimPortfolio({ capitalTotal: 1000, maxPositions: 10 })
+  const res = await generateSimPortfolio({ capitalTotal: 1000, maxPositions: 10, now: THU })
   assert.ok(res)
   assert.equal(state.paperTrades.length, 1, '手动生成 1 笔')
   assert.equal(state.paperSim.autoRounds, 1, '手动生成记成第 1 轮')
@@ -283,7 +283,7 @@ test('挂单触发（等突破 stop）：没持仓也能触发 —— 现价站�
       },
     },
   ]
-  const res = await generateSimPortfolio({ capitalTotal: 1000, maxPositions: 10 })
+  const res = await generateSimPortfolio({ capitalTotal: 1000, maxPositions: 10, now: THU })
   assert.ok(res)
   const ord = state.paperOrders.find((o) => o.symbol === 'sz002027')
   assert.equal(ord.status, 'pending', '等突破先挂单，不立即成交')
@@ -297,13 +297,13 @@ test('挂单触发（等突破 stop）：没持仓也能触发 —— 现价站�
 
   // 1) 现价 5.70 < 5.74：不触发
   paperQuotes.sz002027 = { price: 5.7, name: '分众传媒' }
-  assert.equal((await applyPaperFills()).length, 0, '没到触发价 → 不成交')
+  assert.equal((await applyPaperFills({ now: THU })).length, 0, '没到触发价 → 不成交')
   assert.equal(state.paperTrades.length, 0)
   assert.equal(state.paperOrders.find((o) => o.symbol === 'sz002027').status, 'pending')
 
   // 2) 现价 5.74 ≥ 触发价：自动成交 100 股 @5.74（触发的是挂单，不依赖是否已有持仓）
   paperQuotes.sz002027 = { price: 5.74, name: '分众传媒' }
-  const fills = await applyPaperFills()
+  const fills = await applyPaperFills({ now: THU })
   assert.equal(fills.length, 1, '站上触发价 → 自动买入')
   assert.equal(state.paperTrades.length, 1)
   assert.equal(state.paperTrades[0].side, 'buy')
@@ -331,9 +331,9 @@ test('挂单触发（等突破 stop）：跳空直接高于触发价 → 按「�
       tech: { ok: true, plan: { stance: 'breakout_watch', label: '等突破', stopLoss: 5.1, targets: [5.78, 6.6], buyZone: null, triggerPrice: 5.74 }, levels: { resistance: [5.74] } },
     },
   ]
-  await generateSimPortfolio({ capitalTotal: 1000, maxPositions: 10 })
+  await generateSimPortfolio({ capitalTotal: 1000, maxPositions: 10, now: THU })
   paperQuotes.sz002027 = { price: 6.1, name: '分众传媒' }
-  const fills = await applyPaperFills()
+  const fills = await applyPaperFills({ now: THU })
   assert.equal(fills.length, 1)
   assert.equal(state.paperTrades[0].price, 6.1, '成交价 = max(触发价 5.74, 现价 6.10) = 6.10')
   assert.equal(paperSummary.value.cash, 384.99, '610 + 买入费 5.01 = 615.01 → 可用 384.99')
@@ -356,7 +356,7 @@ test('备选挂单：钱只够买 1 手时，其它买得起 1 手的候选也�
     breakoutRow('sh600236', '桂冠电力', 9.75, 9.88, 9.19, [10.19, 10.34], '电力'),
     breakoutRow('sh601600', '中国铝业', 7.76, 7.9, 7.2, [8.0, 9.15], '有色金属'),
   ]
-  const plan = await generateSimPortfolio({ capitalTotal: 1000, maxPositions: 10 })
+  const plan = await generateSimPortfolio({ capitalTotal: 1000, maxPositions: 10, now: THU })
   assert.equal(plan.allocated, 579.01, '本轮计划投入只算主挂单（备选不占预算）')
   const pend = state.paperOrders.filter((o) => o.status === 'pending')
   assert.equal(pend.length, 3, '主挂单 1 笔 + 备选 2 笔')
@@ -370,7 +370,7 @@ test('备选挂单：钱只够买 1 手时，其它买得起 1 手的候选也�
 
   // 主挂单先到价 → 成交 579.01，可用 420.99 → 两笔备选都买不起了 → 立刻自动撤单
   paperQuotes.sz002027 = { price: 5.74, name: '分众传媒' }
-  const fills = await applyPaperFills()
+  const fills = await applyPaperFills({ now: THU })
   assert.equal(fills.length, 1)
   assert.equal(state.paperTrades[0].symbol, 'sz002027')
   assert.equal(paperSummary.value.cash, 420.99)
@@ -388,10 +388,10 @@ test('备选挂单：主挂单没到价、备选先站上触发价 → 备选先
     breakoutRow('sh600236', '桂冠电力', 9.75, 9.88, 9.19, [10.19, 10.34], '电力'),
     breakoutRow('sh601600', '中国铝业', 7.76, 7.9, 7.2, [8.0, 9.15], '有色金属'),
   ]
-  await generateSimPortfolio({ capitalTotal: 1000, maxPositions: 10 })
+  await generateSimPortfolio({ capitalTotal: 1000, maxPositions: 10, now: THU })
   // 只有备选「桂冠电力」站上 9.88；分众传媒 / 中国铝业都没到价
   paperQuotes.sh600236 = { price: 9.88, name: '桂冠电力' }
-  const fills = await applyPaperFills()
+  const fills = await applyPaperFills({ now: THU })
   assert.equal(fills.length, 1, '备选先触发也能成交')
   assert.equal(state.paperTrades[0].symbol, 'sh600236')
   assert.equal(state.paperTrades[0].price, 9.88)
@@ -406,10 +406,10 @@ test('备选挂单：已达最多只数上限 → 触发时自动撤单（不成
   addPaperTrade({ symbol: 'sh600000', name: '甲', side: 'buy', price: 5, qty: 100 }) // 已持仓 1 只，可用 494.99
   setPaperSim({ maxPositions: 1 })
   state.paperOrders = [
-    { id: 'bk-1', symbol: 'sh600236', code: '600236', name: '桂冠电力', orderType: 'stop', status: 'pending', qty: 100, triggerPrice: 4.5, budget: 455.01, stopLoss: 4.1, targets: [4.8, 5], backup: true, createdAt: 1 },
+    { id: 'bk-1', symbol: 'sh600236', code: '600236', name: '桂冠电力', orderType: 'stop', status: 'pending', qty: 100, triggerPrice: 4.5, budget: 455.01, stopLoss: 4.1, targets: [4.8, 5], backup: true, createdAt: THU },
   ]
   paperQuotes.sh600236 = { price: 4.6, name: '桂冠电力' }
-  const fills = await applyPaperFills()
+  const fills = await applyPaperFills({ now: THU })
   assert.equal(fills.length, 0, '超最多只数 → 不成交')
   const o = state.paperOrders.find((x) => x.id === 'bk-1')
   assert.equal(o.status, 'cancelled')

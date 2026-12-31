@@ -201,6 +201,12 @@ async function onPredict(row) {
       实时行情快照（push2）暂时被限流：本次用东财估值表降级数据 —— 价格 / PE / PB / 市值 / 涨跌幅照常，缺「60 日涨幅」与「上市日期」（趋势分按中性计、上市年限只提示不剔除）。
     </div>
 
+    <div class="degrade-note" v-if="meta.stale && !isEtf">
+      行情快照是 <b class="num">{{ meta.snapshotAt ? fmtTime(meta.snapshotAt) : '较早' }}</b> 的旧数据（东财批量快照接口被限流 / 失败，已退回缓存）<template v-if="meta.priceRefreshed">：
+      <b>列表里的现价 / 涨跌幅已用实时行情刷新（收盘后即收盘价）</b></template>；
+      评分、股息率、排名仍基于旧快照，快照恢复后自动更新（仅供参考）。
+    </div>
+
     <div v-if="errorMsg" class="error-box">
       {{ isEtf ? 'ETF 数据获取失败' : '选股数据获取失败' }}：{{ errorMsg }}
       <button class="link-btn" @click="reload()">重试</button>

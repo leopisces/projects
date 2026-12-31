@@ -37,7 +37,7 @@ import { buildTradePlan, sortByRecommendation, recommendBucket, STANCE_PRIORITY 
 import { runBacktest, summarizeBacktest, benchmarkReturn, backtestVerdict } from '../src/lib/backtest.js'
 import { computeBreadth, isMarketOpen } from '../src/lib/market.js'
 import { isSymbol, normalizeSymbol, codeOf, isSgeSymbol, isEmSymbol, kindOfSymbol } from '../src/lib/codes.js'
-import { clamp } from '../src/lib/format.js'
+import { clamp, round2 } from '../src/lib/format.js'
 
 export const TTL = {
   universe: 10 * 60_000,
@@ -172,6 +172,7 @@ export function createStockApi({ loaders = {}, now = () => Date.now(), ttl = {},
   const L = { ...defaultLoaders, ...loaders }
   const T = { ...TTL, ...ttl }
   const store = new Map()
+  const cacheMeta = new Map() // key → { at: 数据时间, stale: 是否上游失败退回的旧值 }
   const dir = diskCache ? cacheDir : null
 
   const diskFile = (name) => (dir ? path.join(dir, name) : null)
@@ -206,26 +207,42 @@ export function createStockApi({ loaders = {}, now = () => Date.now(), ttl = {},
     const t = now()
     if (hit && hit.value !== undefined && t - hit.at < ms) return hit.value
     if (hit && hit.pending) return hit.pending
+    // 失败冷却：上游刚失败过（限流），冷却期内直接用旧值，不再反复打上游
+    const metaNow = cacheMeta.get(key)
+    if (hit && hit.value !== undefined && metaNow?.failUntil && t < metaNow.failUntil) return hit.value
     const file = opts.disk ? diskFile(opts.disk) : null
     if (file) {
       const d = diskRead(file)
       if (d && t - Number(d.at || 0) < (opts.diskTtlMs ?? ms)) {
         store.set(key, { at: Number(d.at) || t, value: d.data })
+        cacheMeta.set(key, { at: Number(d.at) || t, stale: false })
         return d.data
       }
     }
     const pending = (async () => {
       try {
         const value = await load()
-        store.set(key, { at: now(), value })
+        const at = now()
+        store.set(key, { at, value })
+        cacheMeta.set(key, { at, stale: false })
         if (file) diskWrite(file, value)
         return value
       } catch (e) {
+        const cooldownMs = opts.cooldownMs ?? 2 * 60_000
+        const failUntil = now() + cooldownMs
         const stale = store.get(key)
-        if (stale && stale.value !== undefined) return stale.value // 上游临时失败：退回内存旧缓存
+        if (stale && stale.value !== undefined) {
+          // 上游临时失败：退回内存旧缓存（记上 stale，下游据此提示「快照陈旧」+ 冷却期内不再重试）
+          cacheMeta.set(key, { at: Number(stale.at) || 0, stale: true, failUntil })
+          return stale.value
+        }
         if (file) {
           const d = diskRead(file)
-          if (d && d.data !== undefined) return d.data // 再退回磁盘旧缓存（可能是几十分钟前）
+          if (d && d.data !== undefined) {
+            // 再退回磁盘旧缓存（可能是几十分钟前，甚至收盘前）→ 必须标记 stale
+            cacheMeta.set(key, { at: Number(d.at) || 0, stale: true, failUntil })
+            return d.data
+          }
         }
         store.delete(key)
         throw e
@@ -244,11 +261,11 @@ export function createStockApi({ loaders = {}, now = () => Date.now(), ttl = {},
   }
 
   async function loadMerged() {
-    return cached('merged', T.merged, async () => {
+    return cached('merged', marketTtl(T.merged, 6), async () => {
       // 先拿财报（同时拿到全部 A 股代码表），再按代码批量拉行情快照
       const [fundamentals, dividends] = await Promise.all([
-        cached('fundamentals', T.fundamentals, () => L.fundamentals(), { disk: 'fundamentals.json', diskTtlMs: 12 * 3600_000 }),
-        cached('dividends', T.dividends, () => L.dividends(), { disk: 'dividends.json', diskTtlMs: 12 * 3600_000 }),
+        cached('fundamentals', marketTtl(T.fundamentals, 2), () => L.fundamentals(), { disk: 'fundamentals.json', diskTtlMs: 12 * 3600_000 }),
+        cached('dividends', marketTtl(T.dividends, 2), () => L.dividends(), { disk: 'dividends.json', diskTtlMs: 12 * 3600_000 }),
       ])
       const fmap = fundamentals?.map || {}
       const symbols = Object.keys(fmap).map((code) => normalizeSymbol(code)).filter(isSymbol)
@@ -256,16 +273,27 @@ export function createStockApi({ loaders = {}, now = () => Date.now(), ttl = {},
       // 行情快照：优先 push2 批量（含 60 日涨幅 / 上市日期）；push2 被限流时退回 datacenter 估值表（少两个字段，但选股照常能用）
       let universeRows = []
       let degraded = false
+      let snapKey = `universe:${symbols.length}`
       try {
-        const universe = await cached(`universe:${symbols.length}`, T.universe, () => L.universe(symbols), { disk: 'universe.json', diskTtlMs: 15 * 60_000 })
+        const universe = await cached(snapKey, marketTtl(T.universe, 6), () => L.universe(symbols), {
+          disk: 'universe.json',
+          diskTtlMs: marketTtl(15 * 60_000, 6),
+          cooldownMs: 5 * 60_000, // 快照失败（限流）后 5 分钟内不再重打 push2 批量
+        })
         universeRows = universe instanceof Map ? [...universe.values()] : Array.isArray(universe) ? universe : []
         if (!universeRows.length) throw new Error('行情快照为空')
       } catch {
         degraded = true
-        const valuations = await cached('valuations', T.valuations, () => L.valuations(), { disk: 'valuations.json', diskTtlMs: 15 * 60_000 })
+        snapKey = 'valuations'
+        const valuations = await cached('valuations', marketTtl(T.valuations, 6), () => L.valuations(), {
+          disk: 'valuations.json',
+          diskTtlMs: marketTtl(15 * 60_000, 6),
+          cooldownMs: 5 * 60_000,
+        })
         universeRows = Array.isArray(valuations?.rows) ? valuations.rows : Array.isArray(valuations) ? valuations : []
       }
-
+      // 快照元信息：数据时间 + 是否是上游失败退回的旧值（如东财 push2 被限流时一直拿旧快照）
+      const meta = cacheMeta.get(snapKey) || null
       const rows = mergeRows(universeRows, fmap, dividends?.map || {})
       return {
         rows,
@@ -273,8 +301,48 @@ export function createStockApi({ loaders = {}, now = () => Date.now(), ttl = {},
         reportDate: fundamentals?.reportDate || '',
         dividendYear: dividends?.year ?? null,
         degraded,
+        snapshotAt: Number(meta?.at) || 0,
+        snapshotStale: Boolean(meta?.stale),
       }
     })
+  }
+
+  /**
+   * 非交易时段（收盘后 / 盘前 / 周末）行情不再变化：行情类缓存 TTL 放大（默认 ×6），
+   * 少打上游（尤其 push2 限流时）—— 交易时段仍按原 TTL 刷新
+   */
+  const marketTtl = (ms, scale = 6) => (isMarketOpen(now()) ? ms : Math.max(ms, ms * scale))
+
+  /** 行情快照是否已陈旧：上游刷新失败退回旧缓存（stale）或快照超过 15 分钟（例如收盘后仍拿不到新快照） */
+  function snapshotIsStale(merged) {
+    if (!merged) return false
+    if (merged.snapshotStale) return true
+    const at = Number(merged.snapshotAt) || 0
+    return at > 0 && now() - at > 15 * 60_000
+  }
+
+  /**
+   * 快照陈旧时：用实时批量行情（腾讯→新浪，L.liveQuotes）把「展示用」的现价 / 涨跌幅 刷成最新（收盘后即收盘价）
+   * 只改返回给前端的行副本，不动快照本身（评分 / 排名 / 市场宽度仍基于原快照，响应里会带 stale 标明）
+   */
+  async function refreshPricesWithLive(rows) {
+    const list = (Array.isArray(rows) ? rows : []).filter((r) => r && !r.nonStock && /^(sh|sz)\d{6}$/.test(String(r.symbol || '')))
+    if (!list.length) return false
+    try {
+      const quotes = await L.liveQuotes(list.map((r) => r.symbol))
+      let updated = 0
+      for (const r of list) {
+        const q = quotes?.[r.symbol]
+        if (!q || !(Number(q.price) > 0)) continue
+        r.price = Number(q.price)
+        if (Number.isFinite(Number(q.changePct))) r.changePct = Number(q.changePct)
+        else if (Number(q.prevClose) > 0) r.changePct = round2((Number(q.price) / Number(q.prevClose) - 1) * 100)
+        updated += 1
+      }
+      return updated > 0
+    } catch {
+      return false
+    }
   }
 
   /** 日 K（内存 60s + 磁盘 2h），返回 bars 数组 */
@@ -356,7 +424,7 @@ export function createStockApi({ loaders = {}, now = () => Date.now(), ttl = {},
       if (pathname === '/api/market') {
         const [indices, merged] = await Promise.all([
           // 指数来自 push2：被限流时不该拖垮整个市场概览（宽度统计来自财报/估值表，照常可用）
-          cached('indices', T.indices, () => L.indices(), { disk: 'indices.json', diskTtlMs: 60_000 }).catch(() => []),
+          cached('indices', marketTtl(T.indices, 10), () => L.indices(), { disk: 'indices.json', diskTtlMs: marketTtl(60_000, 10) }).catch(() => []),
           loadMerged(),
         ])
         return send(200, {
@@ -364,6 +432,8 @@ export function createStockApi({ loaders = {}, now = () => Date.now(), ttl = {},
           indices: Array.isArray(indices) ? indices : [],
           breadth: computeBreadth(merged.rows),
           reportDate: merged.reportDate,
+          stale: snapshotIsStale(merged),
+          snapshotAt: merged.snapshotAt || 0,
           updatedAt: now(),
         })
       }
@@ -382,6 +452,9 @@ export function createStockApi({ loaders = {}, now = () => Date.now(), ttl = {},
           recommendBucket: recommendBucket(r),
           stancePriority: r.tech?.plan?.stance ? STANCE_PRIORITY[r.tech.plan.stance] ?? 9 : 9,
         }))
+        // 快照陈旧（东财批量快照被限流 / 收盘后拿不到新快照）→ 用实时批量行情把展示价格刷成最新
+        const stale = snapshotIsStale(merged)
+        const priceRefreshed = stale ? await refreshPricesWithLive(rows) : false
         return send(200, {
           ok: true,
           total: merged.rows.length,
@@ -391,6 +464,9 @@ export function createStockApi({ loaders = {}, now = () => Date.now(), ttl = {},
           reportDate: merged.reportDate,
           dividendYear: merged.dividendYear,
           degraded: !!merged.degraded,
+          stale,
+          snapshotAt: merged.snapshotAt || 0,
+          priceRefreshed,
           updatedAt: now(),
         })
       }
@@ -446,7 +522,10 @@ export function createStockApi({ loaders = {}, now = () => Date.now(), ttl = {},
         )
         // 模拟账户 / 自选行情只要价格时可带 tech=0 跳过 K 线注释（省请求）
         if (url.searchParams.get('tech') !== '0') await annotateTech(rows)
-        return send(200, { ok: true, rows, reportDate: merged.reportDate, updatedAt: now() })
+        // 快照陈旧 → 展示价格用实时批量行情刷新（模拟账户 / 自选拿到的就是最新价 / 收盘价）
+        const stale = snapshotIsStale(merged)
+        const priceRefreshed = stale ? await refreshPricesWithLive(rows) : false
+        return send(200, { ok: true, rows, reportDate: merged.reportDate, stale, snapshotAt: merged.snapshotAt || 0, priceRefreshed, updatedAt: now() })
       }
 
       if (pathname === '/api/stock') {

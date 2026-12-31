@@ -28,7 +28,7 @@ import {
 } from '../store.js'
 import { orderDistance, todaySkippedOrders } from '../lib/sim.js'
 import { fmtNumber, fmtMoney, fmtSignedMoney, fmtPct, pnlTone, fmtTime, fmtClock, round2 } from '../lib/format.js'
-import { isMarketOpen } from '../lib/market.js'
+import { isMarketOpen, marketSession } from '../lib/market.js'
 import { todayStr } from '../lib/format.js'
 
 const view = computed(() => paperView.value)
@@ -159,6 +159,8 @@ function onClear() {
 // 实时行情：交易时段每 5 秒轮询 /api/live；非交易时段每 30 秒（拿到的还是收盘价，标「已收盘」）
 const liveOpen = computed(() => paperLive.marketOpen || isMarketOpen())
 const liveAt = computed(() => paperLive.at || paperState.updatedAt)
+/** 当前市况（盘前 / 集合竞价 / 上午交易中 / 午间休市 / 下午交易中 / 尾盘集合竞价 / 已收盘 / 周末休市） */
+const session = computed(() => marketSession(liveAt.value || Date.now()))
 
 // 自动买卖：默认开 —— 全局轮询（App.vue）每 5 秒刷行情、自动触发挂单、自动止损止盈、交易日自动找买点；这里只展示状态
 const autoNote = computed(() => {
@@ -277,9 +279,9 @@ onMounted(() => {
       <span class="live-tag warn" v-if="hasAccount && paperLive.error" :title="paperLive.error">
         <i class="live-dot" />实时行情不可用：{{ paperLive.error }}（已降级到缓存行情）
       </span>
-      <span class="live-tag" :class="{ on: liveOpen && hasAccount }" v-else-if="hasAccount">
+      <span class="live-tag" :class="session.tone" v-else-if="hasAccount" :title="`当前市况：${session.label}${session.next ? ` · 下一节点 ${session.next.at} ${session.next.label}` : ''}（A 股交易时间表；未接节假日日历）`">
         <i class="live-dot" />
-        {{ liveOpen ? '实时行情 · 每 5 秒' : '已收盘 · 收盘价（每 30 秒检查一次）' }}<template v-if="liveAt"> · {{ fmtClock(liveAt) }}</template>
+        {{ session.label }} · {{ liveOpen ? '实时行情每 5 秒' : '收盘价（每 30 秒检查一次）' }}<template v-if="liveAt"> · {{ fmtClock(liveAt) }}</template>
       </span>
       <span class="muted num" v-if="paperState.updatedAt">行情 {{ fmtTime(paperState.updatedAt) }}</span>
       <span class="muted" v-if="filledCount">已成交 {{ filledCount }} 笔</span>
@@ -380,7 +382,7 @@ onMounted(() => {
     <section class="card" v-if="pendingOrders.length">
       <header class="card-head">
         <h3>委托挂单 <span class="chip">{{ pendingOrders.length }} 笔</span><span v-if="backupOrders.length" class="chip" :title="`备选挂单预算合计 ${fmtNumber(backupBudget)} 元（共享可用资金，不冻结）`">其中备选 {{ backupOrders.length }} 笔</span></h3>
-        <span class="muted">刷新行情时自动检查：限价单「现价 ≤ 挂单价」成交，突破单「现价 ≥ 触发价」成交；备选挂单共享可用资金，先触发先成交，钱不够 / 超最多只数会自动撤单</span>
+        <span class="muted">真实规则：委托当日有效（15:00 收盘未成交自动失效），仅 9:30–11:30 / 13:00–15:00 撮合成交；可撤单 9:15–9:20、9:30–11:30、13:00–14:57（9:20–9:30 锁单 / 静默期、午休、14:57–15:00 收盘竞价、非交易时段不可撤）；备选挂单共享可用资金，钱不够 / 超最多只数自动撤单</span>
       </header>
       <div class="table-wrap">
         <table class="data-table">
@@ -401,7 +403,7 @@ onMounted(() => {
             <tr v-for="o in pendingOrders" :key="o.id">
               <td>
                 <button class="link-btn" @click="openDetail(o.symbol)">{{ o.name || o.code }}</button>
-                <br /><small class="num muted">{{ o.code }}</small>
+                <br /><small class="num muted">{{ o.code }} · 委托 {{ fmtClock(o.createdAt) }}</small>
               </td>
               <td>{{ typeLabel[o.orderType] || o.orderType }}<br /><small class="muted">{{ o.stanceLabel }}<span v-if="o.backup" class="tag warn">备选</span></small></td>
               <td class="r num">{{ Number(o.triggerPrice).toFixed(2) }}</td>
@@ -417,7 +419,13 @@ onMounted(() => {
                 <br v-if="triggerHint(o)" />
                 <small class="muted" v-if="triggerHint(o)">{{ triggerHint(o) }}</small>
               </td>
-              <td class="r"><button class="btn btn-ghost btn-sm" @click="cancelPaperOrder(o.id)">撤单</button></td>
+              <td class="r">
+                <button
+                  class="btn btn-ghost btn-sm"
+                  @click="cancelPaperOrder(o.id)"
+                  :title="session.canCancel ? '撤单（当前时段可撤）' : `当前不可撤单：${session.label}（可撤时段 9:15–9:20、9:30–11:30、13:00–14:57）`"
+                >撤单</button>
+              </td>
             </tr>
           </tbody>
         </table>
