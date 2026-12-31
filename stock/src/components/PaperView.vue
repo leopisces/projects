@@ -21,6 +21,7 @@ import {
   setPaperSim,
   openDetail,
   screenState,
+  showToast,
 } from '../store.js'
 import { orderDistance } from '../lib/sim.js'
 import { fmtNumber, fmtMoney, fmtSignedMoney, fmtPct, pnlTone, fmtTime, fmtClock, round2 } from '../lib/format.js'
@@ -36,7 +37,10 @@ const filledCount = computed(() => state.paperOrders.filter((o) => o.status === 
 const curvePoints = computed(() => state.paperSnapshots.map((s) => ({ date: s.date, retPct: s.returnPct })))
 const hasAccount = computed(() => state.paperOrders.length > 0 || state.paperTrades.length > 0)
 
-const capitalOptions = [200000, 500000, 1000000, 2000000]
+const capitalOptions = [100000, 500000, 1000000, 2000000, 5000000, 10000000]
+const CAPITAL_MIN = 1000
+const CAPITAL_MAX = 100000000
+const capitalChip = (c) => (c >= 10000 ? `${fmtNumber(c / 10000, 0)} 万` : `${fmtNumber(c, 0)} 元`)
 const countOptions = [5, 10, 15, 20]
 const typeLabel = { market: '市价 · 立即成交', limit: '限价 · 等回踩', stop: '突破 · 等站上' }
 
@@ -53,6 +57,24 @@ function distText(o) {
 
 function onSimChange(event, key) {
   setPaperSim({ [key]: Number(event.target.value) })
+}
+
+/** 总资金：手动输入（回车 / 失焦生效），或点下面常用金额（选择） */
+function onCapitalChange(event) {
+  const raw = Number(event.target.value)
+  if (!Number.isFinite(raw) || raw < CAPITAL_MIN || raw > CAPITAL_MAX) {
+    showToast(`总资金要在 ${fmtNumber(CAPITAL_MIN, 0)} ~ ${fmtNumber(CAPITAL_MAX, 0)} 元之间`, 'warn')
+    event.target.value = state.paperSim.capitalTotal
+    return
+  }
+  const v = Math.round(raw)
+  if (v !== state.paperSim.capitalTotal) showToast(`模拟总资金已设为 ${fmtNumber(v, 0)} 元（改成别 = 入金 / 出金）`)
+  setPaperSim({ capitalTotal: v })
+}
+
+function pickCapital(c) {
+  if (c !== state.paperSim.capitalTotal) showToast(`模拟总资金已设为 ${fmtNumber(c, 0)} 元`)
+  setPaperSim({ capitalTotal: c })
 }
 
 async function onGenerate() {
@@ -92,10 +114,11 @@ onUnmounted(() => {
       <div>
         <h2>模拟账户 <span class="chip">总资金 {{ fmtNumber(state.paperSim.capitalTotal, 0) }} 元</span></h2>
         <p class="view-sub">
-          用 {{ fmtNumber(state.paperSim.capitalTotal, 0) }} 元模拟盘<b>验证策略</b>：按评分加权分配（单只上限 {{ state.paperSim.maxWeightPct }}%、留 {{ state.paperSim.cashReservePct }}% 现金），
-          再按买卖点下委托（回踩到位→市价买；等回踩→挂限价；等突破→挂突破单；观望→不参与）；
+          用 {{ fmtNumber(state.paperSim.capitalTotal, 0) }} 元模拟盘<b>验证策略</b>：<b>资金自适应</b> —— 按推荐优先级逐只先买 1 手铺底（买得起才买，不固定只数），
+          剩余资金再按评分加权加仓（单只上限 {{ state.paperSim.maxWeightPct }}%、尽量留 {{ state.paperSim.cashReservePct }}% 现金；小资金自动让出缓冲）；
+          按买卖点下委托（回踩到位→市价买；等回踩→挂限价；等突破→挂突破单；观望→不参与）；
           买入后按规则<b>自动卖出</b>（现价≤止损→清仓，≥目标1→减半止盈，≥目标2→清仓）。
-          纯模拟，不接券商、不下单；每 60 秒自动刷新行情并检查挂单/自动卖出。
+          纯模拟，不接券商、不下单；交易时段每 5 秒自动刷新行情并检查挂单/自动卖出。
         </p>
       </div>
       <div class="view-actions">
@@ -109,22 +132,44 @@ onUnmounted(() => {
     </header>
 
     <div class="sim-config">
-      <label>
+      <label class="capital-field" title="手动输入任意金额，或点右边常用金额；改总资金 = 入金 / 出金（会影响可用资金与总收益率）">
         总资金
-        <select :value="state.paperSim.capitalTotal" @change="onSimChange($event, 'capitalTotal')">
-          <option v-for="c in capitalOptions" :key="c" :value="c">{{ fmtNumber(c, 0) }} 元</option>
-        </select>
+        <input
+          class="capital-input num"
+          type="number"
+          :value="state.paperSim.capitalTotal"
+          :min="CAPITAL_MIN"
+          :max="CAPITAL_MAX"
+          step="10000"
+          inputmode="numeric"
+          aria-label="模拟总资金（元）"
+          @change="onCapitalChange"
+          @keyup.enter="$event.target.blur()"
+        />
+        元
       </label>
-      <label>
-        参与只数
+      <span class="capital-chips" role="group" aria-label="常用总资金">
+        <button
+          v-for="c in capitalOptions"
+          :key="c"
+          class="preset"
+          :class="{ on: state.paperSim.capitalTotal === c }"
+          @click="pickCapital(c)"
+        >{{ capitalChip(c) }}</button>
+      </span>
+      <label title="只是「最多买几只」的上限；实际买几只由资金和每只 1 手的价格自动决定">
+        最多只数
         <select :value="state.paperSim.maxPositions" @change="onSimChange($event, 'maxPositions')">
-          <option v-for="n in countOptions" :key="n" :value="n">前 {{ n }} 只</option>
+          <option v-for="n in countOptions" :key="n" :value="n">{{ n }} 只</option>
         </select>
       </label>
       <button class="link-btn" v-if="hasAccount" @click="onClear">清空模拟账户</button>
-      <span class="live-tag" :class="{ on: liveOpen && hasAccount }" v-if="hasAccount">
+      <span class="live-tag warn" v-if="hasAccount && paperLive.error" :title="paperLive.error">
+        <i class="live-dot" />实时行情不可用：{{ paperLive.error }}（已降级到缓存行情）
+      </span>
+      <span class="live-tag" :class="{ on: liveOpen && hasAccount }" v-else-if="hasAccount">
         <i class="live-dot" />
-        {{ liveOpen ? '实时行情 · 每 5 秒' : '已收盘 · 每 30 秒' }}<template v-if="liveAt"> · {{ fmtClock(liveAt) }}</template>
+        {{ liveOpen ? '实时行情 · 每 5 秒' : '已收盘 · 收盘价（每 30 秒检查一次）' }}<template v-if="liveAt"> · {{ fmtClock(liveAt) }}</template>
       </span>
       <span class="muted num" v-if="paperState.updatedAt">行情 {{ fmtTime(paperState.updatedAt) }}</span>
       <span class="muted" v-if="filledCount">已成交 {{ filledCount }} 笔</span>
@@ -159,7 +204,7 @@ onUnmounted(() => {
     <div v-else class="empty">
       <p>模拟账户还是空的。</p>
       <p class="muted">
-        点右上角「按今日选股生成模拟组合」：按当前策略的选股结果，用 {{ fmtNumber(state.paperSim.capitalTotal, 0) }} 元总资金按评分加权分配（单只上限 {{ state.paperSim.maxWeightPct }}%、预留 {{ state.paperSim.cashReservePct }}% 现金），
+        点右上角「按今日选股生成模拟组合」：按当前策略的选股结果，用 {{ fmtNumber(state.paperSim.capitalTotal, 0) }} 元总资金 —— 按推荐优先级逐只先买 1 手铺底（钱够就买、不固定只数），剩余按评分加权加仓（单只上限 {{ state.paperSim.maxWeightPct }}%、尽量留 {{ state.paperSim.cashReservePct }}% 现金），
         自动生成市价 / 限价 / 突破委托；之后每次刷新都会检查挂单是否触发、自动止损/止盈，并更新总资产、浮动盈亏与资金流水。
       </p>
     </div>

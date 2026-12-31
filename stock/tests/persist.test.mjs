@@ -4,6 +4,7 @@ import {
   STORAGE_KEY,
   normalizePrediction,
   normalizePaperTrade,
+  normalizePaperSim,
   normalizeState,
   loadState,
   saveState,
@@ -181,4 +182,16 @@ test('状态归一 / 导入导出都带 paperTrades（按 id 去重合并）', (
   assert.equal(JSON.parse(exportState(s)).paperTrades.length, 2)
   // 只有 paperTrades 的导入文件也算可识别的账本
   assert.ok(importState(JSON.stringify({ paperTrades: [] }), s).paperTrades.length === 2)
+})
+
+
+test('模拟账户设置：总资金可手动输入任意整数（1,000 ~ 1 亿），其余夹取', () => {
+  assert.equal(normalizePaperSim({ capitalTotal: 1234567 }).capitalTotal, 1234567, '任意整数原样保留（不再按千取整）')
+  assert.equal(normalizePaperSim({ capitalTotal: 88888 }).capitalTotal, 88888)
+  assert.equal(normalizePaperSim({ capitalTotal: 5 }).capitalTotal, 1000, '下限 1,000')
+  assert.equal(normalizePaperSim({ capitalTotal: 9e9 }).capitalTotal, 100000000, '上限 1 亿')
+  assert.equal(normalizePaperSim({}).capitalTotal, 1000000, '默认 100 万')
+  assert.equal(normalizePaperSim({ capitalTotal: 88888, maxPositions: 99, cashReservePct: 99, maxWeightPct: 0 }).maxPositions, 30)
+  assert.equal(normalizePaperSim({ cashReservePct: 99 }).cashReservePct, 50)
+  assert.equal(normalizePaperSim({ maxWeightPct: 0 }).maxWeightPct, 1)
 })

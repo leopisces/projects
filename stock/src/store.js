@@ -483,6 +483,19 @@ export async function pollPaperLive() {
     applyAutoSells()
   } catch (e) {
     paperLive.error = e?.message || '实时行情获取失败'
+    // 降级：/api/live 不可用（例如 dev 服务还是旧代码、或上游都挂了）→ 退回 /api/quotes 刷一次（走缓存行情，至少能动）
+    try {
+      const data = await fetchJson(`/api/quotes?symbols=${symbols.join(',')}&tech=0`)
+      const now = Date.now()
+      for (const row of data.rows || []) {
+        if (!row || !row.symbol || row.missing || !(Number(row.price) > 0)) continue
+        const old = paperQuotes[row.symbol] || {}
+        paperQuotes[row.symbol] = { ...old, price: Number(row.price), changePct: row.changePct ?? old.changePct ?? null, name: row.name || old.name || '', at: now }
+      }
+      paperLive.at = now
+    } catch {
+      /* 降级也失败：保留错误信息，下个 tick 再试 */
+    }
   }
 }
 
@@ -537,7 +550,7 @@ export async function loadPaperQuotes({ force = false } = {}) {
     paperState.updatedAt = Date.now()
     paperLive.at = paperState.updatedAt
     paperLive.marketOpen = isMarketOpen()
-    paperLive.error = ''
+    // 不清 paperLive.error：错误只由 /api/live 轮询成功时清除（否则一次慢请求会把「实时不可用」的提示抹掉）
     await applyPaperFills()
     applyAutoSells()
     snapshotPaper()
@@ -623,7 +636,7 @@ export function snapshotPaper() {
 
 /**
  * 按今日选股行生成模拟组合（总资金 capitalTotal，默认 100 万）：
- *   按评分加权分配（单只上限 maxWeightPct%、留 cashReservePct% 现金），再按买卖点下市价 / 限价 / 突破单。
+ *   资金自适应分配（按推荐优先级逐只 1 手铺底 → 余钱按评分加权加仓，单只上限 maxWeightPct%、尽量留 cashReservePct% 现金），再按买卖点下市价 / 限价 / 突破单。
  * @returns { orders, capitalTotal, allocated }
  */
 export async function generateSimPortfolio({ capitalTotal = state.paperSim.capitalTotal, maxPositions = state.paperSim.maxPositions } = {}) {
@@ -662,7 +675,7 @@ export async function generateSimPortfolio({ capitalTotal = state.paperSim.capit
   const pending = state.paperOrders.filter((o) => o.status === 'pending').length
   const participating = plan.orders.filter((o) => o.status === 'pending').length
   showToast(
-    `模拟组合已生成：总资金 ${sim.capitalTotal} 元，${participating} 只参与（${fills.length} 只已成交，${pending} 只挂单等待），计划投入 ${simAllocated(state.paperOrders)} 元`,
+    `模拟组合已生成${plan.smallCapital ? '（小资金：不留现金缓冲，按优先级买得起几只买几只）' : ''}：总资金 ${sim.capitalTotal} 元，${participating} 只参与（${fills.length} 只已成交，${pending} 只挂单等待），计划投入 ${simAllocated(state.paperOrders)} 元`,
     'info',
     5200
   )

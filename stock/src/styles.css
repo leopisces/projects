@@ -1700,6 +1700,36 @@ select {
   background: var(--sheet);
   font-size: 12.5px;
 }
+.capital-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.capital-input {
+  width: 112px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-sm);
+  background: var(--sheet);
+  font-size: 12.5px;
+  text-align: right;
+}
+.capital-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-wash);
+}
+.capital-chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.capital-chips .preset {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 12px;
+}
 
 .asset-card {
   display: flex;
@@ -1866,6 +1896,12 @@ select {
 }
 .live-tag.on {
   color: var(--down);
+}
+.live-tag.warn {
+  color: var(--warn);
+}
+.live-tag.warn .live-dot {
+  background: var(--warn);
 }
 .live-dot {
   width: 7px;

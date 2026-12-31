@@ -149,7 +149,7 @@ export function normalizePaperSim(raw) {
   const src = raw && typeof raw === 'object' ? raw : {}
   const capitalTotal = num(src.capitalTotal, num(src.capitalEach ? src.capitalEach * 10 : 1000000))
   return {
-    capitalTotal: Math.round(clamp(capitalTotal, 10000, 100000000) / 1000) * 1000,
+    capitalTotal: Math.round(clamp(capitalTotal, 1000, 100000000)), // 可手动输入任意整数（1,000 ~ 1 亿）
     maxPositions: Math.round(clamp(num(src.maxPositions, 10), 1, 30)),
     cashReservePct: clamp(num(src.cashReservePct, 5), 0, 50),
     maxWeightPct: clamp(num(src.maxWeightPct, 20), 1, 100),

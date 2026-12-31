@@ -1,8 +1,10 @@
 // 模拟账户：把「今日选股 + 买卖点计划」变成一套可执行的模拟交易策略（纯函数，浏览器与 node:test 共用）
 //
-// 资金模型（同花顺式账户：总资产 = 可用资金 + 持仓市值）：
-//   总资金 capitalTotal（默认 100 万）→ 预留 cashReservePct（默认 5%）作手续费/波动缓冲 → 其余按评分加权分配
-//   单只上限 maxWeightPct（默认 20% 总资金）→ 每只预算 → 用预算买 100 股整数倍（含买入费用，见 paper.js 的 maxQty）
+// 资金模型（同花顺式账户：总资产 = 可用资金 + 持仓市值）—— 资金自适应，不固定只数 / 不硬摊每只多少钱：
+//   ① 1 手铺底：按推荐优先级逐只买 1 手（100 股 + 费用）——够钱就买，直到钱不够下一只或到 maxPositions 上限；
+//      小资金连 1 手都买不起时，把现金缓冲放宽到 0 再试一次；还是买不起就明确说「最便宜的一手要多少钱」
+//   ② 余钱加仓：把剩下可投资金按评分权重分给已入围的股票（单只不超过 maxWeightPct% 总资金），以 100 股为单位加仓
+//   → 1000 元可能只买 1 只、2 万买几只、100 万买 10 只再按评分加权加仓；单只 20% 上限只在大资金时起作用
 //
 // 买入（下单时机由买卖点 plan.stance 决定）：
 //   buy_now（回踩到位）        → 市价单：按当前价立即模拟买入
@@ -17,7 +19,7 @@
 // 纯模拟，不接券商；成交价按挂单价近似（限价单取更优价，突破单按触发的现价），不计滑点/涨跌停买不到。
 
 import { round2, round3, roundTo } from './format.js'
-import { maxQty, estimateFee, FEE_RULES } from './paper.js'
+import { estimateFee, FEE_RULES } from './paper.js'
 import { stanceLabel } from './plan.js'
 import { codeOf } from './codes.js'
 
@@ -29,7 +31,7 @@ export const SIM_DEFAULTS = {
 }
 
 /**
- * 生成模拟建仓计划（按评分加权分配 100 万，再按 stance 决定委托类型）
+ * 生成模拟建仓计划（资金自适应：1 手铺底 → 余钱按评分加权加仓；按 stance 决定委托类型）
  * @param rows /api/screen 返回的行（带 tech.plan / tech.levels / price / score）
  * @returns { orders, capitalTotal, investable, allocated, createdAt }
  */
@@ -101,34 +103,120 @@ export function planSimOrders(rows, {
     drafts.push({ ...base, orderType, triggerPrice, reason })
   }
 
-  // 参与池：有明确委托的股票 → 按评分加权分配「可投资金」，单只不超过上限
-  const active = drafts.filter((d) => d.orderType !== 'none' && Number(d.triggerPrice) > 0)
-  const scoreOf = (d) => Math.max(1, Number(d.score) || 1)
-  const sumScore = active.reduce((a, d) => a + scoreOf(d), 0) || 1
-  const investable = round2(capitalTotal * (1 - cashReservePct / 100))
-  const capAmount = capitalTotal * (maxWeightPct / 100)
+  // ---------- 资金自适应分配 ----------
+  const tradable = drafts.filter((d) => d.orderType !== 'none' && Number(d.triggerPrice) > 0)
+  const buyFee = (price, qty) => estimateFee({ side: 'buy', price, qty, rules: FEE_RULES }).total
+  const lotCostOf = (d) => {
+    const p = Number(d.triggerPrice)
+    if (!(p > 0)) return 0
+    return round2(round2(p * 100) + buyFee(p, 100))
+  }
 
-  for (const d of active) {
-    const rawBudget = Math.min(capAmount, (investable * scoreOf(d)) / sumScore)
-    const qty = maxQty({ capital: rawBudget, price: d.triggerPrice })
-    if (qty <= 0) {
-      d.orderType = 'none'
-      d.qty = 0
-      d.triggerPrice = null
-      d.budget = 0
-      d.reason = `分到 ${round2(rawBudget)} 元买不到 1 手（100 股约 ${round2(Number(d.signalPrice) * 100)} 元），不参与`
+  // ① 1 手铺底：按推荐优先级（drafts 顺序）逐只买 1 手，钱不够就停
+  const bootstrap = (budget) => {
+    let left = round2(budget)
+    const picked = []
+    for (const d of tradable) {
+      if (picked.length >= maxPositions) break
+      const cost = lotCostOf(d)
+      if (cost > 0 && cost <= left + 1e-6) {
+        picked.push(d)
+        left = round2(left - cost)
+      }
+    }
+    return { picked, left }
+  }
+
+  const investable0 = round2(capitalTotal * (1 - cashReservePct / 100))
+  let { picked, left: remaining } = bootstrap(investable0)
+  let investable = investable0
+  let smallCapital = false
+  if (!picked.length && cashReservePct > 0) {
+    // 小资金：把 5% 现金缓冲让出来，再试一次（否则 1000 元买不起 980 元的一手）
+    const relaxed = bootstrap(capitalTotal)
+    if (relaxed.picked.length) {
+      picked = relaxed.picked
+      remaining = relaxed.left
+      investable = round2(capitalTotal)
+      smallCapital = true
+    }
+  }
+
+  if (!picked.length) {
+    // 一只都买不起：把原因说清楚（最便宜的一手要多少钱）
+    const cheapest = tradable
+      .map((d) => ({ d, cost: lotCostOf(d) }))
+      .filter((x) => x.cost > 0)
+      .sort((a, b) => a.cost - b.cost)[0]
+    const tip = cheapest
+      ? `资金 ${round2(capitalTotal)} 元买不起任何 1 手：最便宜的一手是 ${cheapest.d.name || cheapest.d.code} 约 ${cheapest.cost} 元（100 股 + 费用）→ 把总资金调到 ≥ ${Math.ceil(cheapest.cost)} 元`
+      : '没有可买的候选（都是观望 / 数据不足）'
+    for (const d of drafts) Object.assign(d, { orderType: 'none', status: 'skipped', qty: 0, budget: 0, triggerPrice: null, weightPct: null, reason: tip })
+    return { orders: drafts.map((d) => ({ ...d })), capitalTotal: round2(capitalTotal), investable: round2(capitalTotal), allocated: 0, smallCapital: false, createdAt: now }
+  }
+
+  // 组装阶段结果：入围的 1 手 pending，其余 skipped（保留原因）
+  const pickedSet = new Set(picked.map((d) => d.symbol))
+  for (const d of drafts) {
+    if (!pickedSet.has(d.symbol)) {
+      const wasTradable = d.orderType !== 'none' && Number(d.triggerPrice) > 0
+      Object.assign(d, {
+        status: 'skipped',
+        qty: 0,
+        budget: 0,
+        weightPct: null,
+        reason: wasTradable ? `1 手铺底没排上（剩余资金不够 1 手，或超出最多 ${maxPositions} 只）` : d.reason,
+      })
       continue
     }
-    const budget = round2(rawBudget)
-    d.budget = budget
-    d.qty = qty
-    d.weightPct = roundTo((budget / capitalTotal) * 100, 2)
-    d.status = 'pending'
+    const cost = lotCostOf(d)
+    Object.assign(d, {
+      status: 'pending',
+      qty: 100,
+      budget: cost,
+      reason: d.orderType === 'market' ? `1 手铺底（${cost} 元）：回踩到位按现价模拟买入` : `${d.reason} · 1 手铺底 ${cost} 元`,
+    })
+  }
+
+  // ② 余钱加仓：按评分权重分给入围股票，单只不超过 maxWeightPct% 总资金，100 股整数倍
+  const capAmount = capitalTotal * (maxWeightPct / 100)
+  const winners = drafts.filter((d) => d.status === 'pending')
+  if (remaining > 0 && winners.length) {
+    const scoreOf = (d) => Math.max(1, Number(d.score) || 1)
+    const sumScore = winners.reduce((a, d) => a + scoreOf(d), 0) || 1
+    let spent = 0
+    for (const d of winners) {
+      const room = Math.max(0, capAmount - d.budget)
+      const want = Math.min(room, (remaining * scoreOf(d)) / sumScore)
+      const lot = lotCostOf(d)
+      if (!(want > 0) || !(lot > 0)) continue
+      const lots = Math.min(Math.floor(want / lot), Math.floor((remaining - spent) / lot))
+      if (!(lots > 0)) continue
+      const addQty = lots * 100
+      const price = Number(d.triggerPrice)
+      const addCost = round2(addQty * price + buyFee(price, addQty))
+      if (addCost > remaining - spent + 1e-6) continue
+      d.qty += addQty
+      d.budget = round2(d.budget + addCost)
+      spent = round2(spent + addCost)
+    }
   }
 
   const orders = drafts.map((d) => ({ ...d }))
-  const allocated = round2(orders.filter((o) => o.status === 'pending').reduce((a, o) => a + (Number(o.budget) || 0), 0))
-  return { orders, capitalTotal: round2(capitalTotal), investable, allocated, createdAt: now }
+  let allocated = 0
+  for (const d of orders) {
+    if (d.status !== 'pending') continue
+    d.weightPct = roundTo((d.budget / capitalTotal) * 100, 2)
+    allocated = round2(allocated + d.budget)
+  }
+  return { orders, capitalTotal: round2(capitalTotal), investable, allocated, smallCapital, createdAt: now }
+}
+
+/** 1 手（100 股）成本（含买入费用）—— 给界面 / 测试用 */
+export function lotCost(price, rules = FEE_RULES) {
+  const p = Number(price)
+  if (!(p > 0)) return 0
+  return round2(round2(p * 100) + estimateFee({ side: 'buy', price: p, qty: 100, rules }).total)
 }
 
 /**

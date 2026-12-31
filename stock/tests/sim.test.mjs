@@ -48,43 +48,44 @@ test('默认口径：总资金 100 万、最多 10 只、留 5% 现金、单只�
   assert.equal(SIM_DEFAULTS.maxWeightPct, 20)
 })
 
-test('planSimOrders：按评分加权分 100 万（单只 20% 上限）+ 按 stance 定委托类型', () => {
+test('planSimOrders：资金自适应（1 手铺底 → 余钱按评分加权加仓，单只 20% 上限）+ stance 定委托类型', () => {
   const rows = [
-    row({ symbol: 'sh600000', name: '回踩到位股', price: 10, score: 80 }), // buy_now → market, 475000 → 封顶 20 万
-    row({ symbol: 'sh600001', name: '等回踩股', price: 12, score: 60, plan: { stance: 'wait_pullback', label: '等回踩', buyZone: [10.5, 11.0], targets: [14, 15] } }), // limit @11，356250 → 封顶 20 万
-    row({ symbol: 'sh600002', name: '等突破股', price: 9.5, score: 20, plan: { stance: 'breakout_watch', label: '等突破', buyZone: null, targets: [10.4, 11] } }), // stop @10.4，118750
-    row({ symbol: 'sh600003', name: '观望股', price: 8, score: 90, plan: { stance: 'avoid', label: '观望（趋势走坏）' } }), // 不参与
-    row({ symbol: 'sh600004', name: '无数据', price: 20, score: 70, tech: null }), // 不参与
+    row({ symbol: 'sh600000', name: '回踩到位股', price: 10, score: 80 }),
+    row({ symbol: 'sh600001', name: '等回踩股', price: 12, score: 60, plan: { stance: 'wait_pullback', label: '等回踩', buyZone: [10.5, 11.0], targets: [14, 15] } }),
+    row({ symbol: 'sh600002', name: '等突破股', price: 9.5, score: 20, plan: { stance: 'breakout_watch', label: '等突破', buyZone: null, targets: [10.4, 11] } }),
+    row({ symbol: 'sh600003', name: '观望股', price: 8, score: 90, plan: { stance: 'avoid', label: '观望（趋势走坏）' } }),
+    row({ symbol: 'sh600004', name: '无数据', price: 20, score: 70, tech: null }),
   ]
-  const { orders, capitalTotal, investable, allocated } = planSimOrders(rows, { now: 1000 })
+  const { orders, capitalTotal, investable, allocated, smallCapital } = planSimOrders(rows, { now: 1000 })
   assert.equal(orders.length, 5)
   assert.equal(capitalTotal, 1000000)
   assert.equal(investable, 950000, '可投 = 100 万 × 95%')
+  assert.equal(smallCapital, false)
 
   const mkt = orders[0]
   assert.equal(mkt.orderType, 'market')
   assert.equal(mkt.status, 'pending')
   assert.equal(mkt.triggerPrice, 10)
-  assert.equal(mkt.budget, 200000, '评分最高但封顶 20%（20 万）')
-  assert.equal(mkt.weightPct, 20)
-  assert.equal(mkt.qty, 19900, '20 万 @10 元 → 19900 股（含费用不超过 20 万）')
+  assert.equal(mkt.qty % 100, 0)
+  assert.ok(mkt.budget <= 200000, '单只不超过 20% 上限')
+  assert.ok(mkt.qty >= 19900 && mkt.qty <= 20000, '评分最高 → 加仓到接近 20 万上限')
+  assert.ok(mkt.weightPct <= 20)
   assert.equal(mkt.stopLoss, 9.2)
   assert.deepEqual(mkt.targets, [11, 11.8])
-  assert.match(mkt.reason, /按现价模拟买入/)
+  assert.match(mkt.reason, /1 手铺底.*按现价模拟买入/)
 
   const lim = orders[1]
   assert.equal(lim.orderType, 'limit')
   assert.equal(lim.triggerPrice, 11)
-  assert.equal(lim.budget, 200000)
-  assert.equal(lim.qty, 18100, '20 万 @11 元 → 18100 股')
+  assert.ok(lim.budget <= 200000)
+  assert.ok(lim.qty >= 18000, '评分第二 → 也加到接近 20 万上限')
   assert.match(lim.reason, /挂限价 11/)
 
   const stop = orders[2]
   assert.equal(stop.orderType, 'stop')
   assert.equal(stop.triggerPrice, 10.4)
-  assert.equal(stop.budget, 118750, '950000 × 20 / 160 = 118750')
-  assert.equal(stop.weightPct, 11.88)
-  assert.equal(stop.qty, 11400, '118750 元 @10.4 元 → 11400 股')
+  assert.ok(stop.budget <= 200000 && stop.budget > 100000, '评分最低 → 按权重分到约 11.9 万')
+  assert.ok(stop.qty >= 11400)
   assert.match(stop.reason, /等突破/)
 
   assert.equal(orders[3].status, 'skipped')
@@ -92,20 +93,59 @@ test('planSimOrders：按评分加权分 100 万（单只 20% 上限）+ 按 sta
   assert.equal(orders[4].status, 'skipped')
   assert.match(orders[4].reason, /数据不足/)
 
-  assert.equal(allocated, 518750, '20 万 + 20 万 + 11.875 万')
-  assert.equal(simAllocated(orders), 518750)
+  assert.equal(allocated, 515708.27, '余钱按 80:60:20 权重加仓后的实际投入')
+  assert.equal(simAllocated(orders), 515708.27)
 })
 
-test('planSimOrders：分到的钱不够 1 手 → 跳过并说明原因', () => {
-  // 100 万 / 10 只里评分最低的那只分得少，价格 900 元 → 1 手 9 万，超过分配额
+test('planSimOrders：不固定只数 / 不硬摊——小资金按推荐优先级买到买得起为止', () => {
+  // 1000 元：5% 缓冲后 950 买不起最便宜的一手（桂冠 9.75 → 980.01）→ 让出缓冲，1000 元刚好买 1 手
+  const cheap = [
+    row({ symbol: 'sh603444', name: '吉比特', price: 338.42, score: 81.2 }),
+    row({ symbol: 'sh600900', name: '桂冠电力', price: 9.75, score: 74.2 }),
+  ]
+  const r1 = planSimOrders(cheap, { capitalTotal: 1000 })
+  const on1 = r1.orders.filter((o) => o.status === 'pending')
+  assert.equal(on1.length, 1, '1000 元只买得起 1 只')
+  assert.equal(on1[0].name, '桂冠电力')
+  assert.equal(on1[0].qty, 100)
+  assert.equal(on1[0].budget, 980.01)
+  assert.equal(r1.smallCapital, true, '小资金让出了 5% 现金缓冲')
+  assert.equal(r1.orders.find((o) => o.name === '吉比特').status, 'skipped')
+  assert.match(r1.orders.find((o) => o.name === '吉比特').reason, /1 手铺底没排上/)
+
+  // 2 万：逐只 1 手，能买 2 只（美的 9444 + 桂冠 980），不硬摊
+  const r2 = planSimOrders([
+    row({ symbol: 'sh600900', name: '贵', price: 94.39, score: 77.7 }),
+    row({ symbol: 'sh600901', name: '中', price: 47.13, score: 77.5 }),
+    row({ symbol: 'sh600902', name: '便宜', price: 9.75, score: 74.2 }),
+  ], { capitalTotal: 20000 })
+  const on2 = r2.orders.filter((o) => o.status === 'pending')
+  assert.deepEqual(on2.map((o) => [o.name, o.qty]), [['贵', 100], ['中', 100], ['便宜', 200]], '2 万 → 3 只（各 1 手铺底，余钱给便宜的多加 1 手）')
+  assert.equal(on2[2].budget <= 4000, true, '单只 20% 上限（2 万 × 20% = 4000）')
+  assert.equal(r2.allocated, 9444.09 + 4718.05 + 1960.02)
+
+  // 100 元：任何 1 手都买不起 → 明确说出最便宜的一手多少钱、总资金调到多少
+  const r3 = planSimOrders(cheap, { capitalTotal: 100 })
+  assert.equal(r3.orders.every((o) => o.status === 'skipped'), true)
+  assert.match(r3.orders[0].reason, /买不起任何 1 手/)
+  assert.match(r3.orders[0].reason, /桂冠电力 约 980.01 元/)
+  assert.match(r3.orders[0].reason, /≥ 981 元/)
+  assert.equal(r3.allocated, 0)
+})
+
+test('planSimOrders：分到 1 手钱够就买 1 手；maxPositions 是上限不是目标；空输入', () => {
+  // 10 万只有 1 只 900 元的股票：铺底预算 95000 ≥ 1 手 90023.4 → 直接买 1 手（不再因为「分配额 < 1 手」被跳过）
   const rows = [row({ symbol: 'sh600519', name: '贵股', price: 900, score: 1 })]
   const { orders } = planSimOrders(rows, { capitalTotal: 100000 })
-  assert.equal(orders[0].status, 'skipped')
-  assert.match(orders[0].reason, /买不到 1 手/)
-  // maxPositions 截断
+  assert.equal(orders[0].status, 'pending')
+  assert.equal(orders[0].qty, 100)
+  assert.equal(orders[0].budget, 90023.4)
+
+  // maxPositions = 3 是「最多」，只给 3 只建仓
   const many = Array.from({ length: 5 }, (_, i) => row({ symbol: `sh60000${i}`, name: `票${i}` }))
   const r2 = planSimOrders(many, { maxPositions: 3 })
   assert.equal(r2.orders.length, 3)
+  assert.equal(r2.orders.every((o) => o.status === 'pending' && o.qty >= 100), true)
   assert.deepEqual(planSimOrders([]).orders, [])
   assert.equal(planSimOrders(null).allocated, 0)
 })
@@ -178,9 +218,9 @@ test('checkAutoSell：止损清仓 / 到目标 1 减半 / 到目标 2 清仓 / �
 
 test('simFillToTrade / simSellToTrade：费用口径（买：佣金最低 5 + 过户费；卖：再加印花税）', () => {
   const { orders } = planSimOrders([row({ symbol: 'sh600000', price: 10, score: 80 })], { capitalTotal: 100000, maxPositions: 1 })
-  // 单只上限 20% → 20000 元 → 1900 股 @10（19000 + 5.19 ≤ 20000）
+  // 1 手铺底 100 股 + 余钱加仓 1800 股 = 1900 股 @10（预算贴到 20% 上限，实际花 19010.19）
   const o = orders[0]
-  assert.equal(o.budget, 20000)
+  assert.equal(o.budget, 19010.19)
   assert.equal(o.qty, 1900)
   const buy = simFillToTrade(o, 10, { now: 2000 })
   assert.equal(buy.side, 'buy')
@@ -198,7 +238,7 @@ test('simFillToTrade / simSellToTrade：费用口径（买：佣金最低 5 + �
 test('summarizeSim / buildCashLedger：100 万账户的资金流水 + 总资产口径', () => {
   const { orders } = planSimOrders([row({ symbol: 'sh600000', price: 10, score: 80 })], { capitalTotal: 1000000, maxPositions: 1 })
   const o = orders[0]
-  assert.equal(o.budget, 200000, '单只封顶 20 万')
+  assert.ok(o.budget <= 200000 && o.budget === 199056.49, '单只不超过 20 万上限（实花 199056.49）')
   const buy = simFillToTrade(o, 10, { now: 2000 })
   assert.equal(buy.qty, 19900)
   const filled = [{ ...o, status: 'filled', filledPrice: 10, filledAt: 2000, tradeId: buy.id }]
@@ -210,7 +250,7 @@ test('summarizeSim / buildCashLedger：100 万账户的资金流水 + 总资产�
   const buyCost = 19900 * 10 + buy.fee // 199000 + 51.74
   assert.equal(buy.fee, 51.74)
   assert.equal(s.capitalTotal, 1000000)
-  assert.equal(s.allocated, 200000)
+  assert.equal(s.allocated, 199056.49)
   assert.equal(s.cash, Math.round((1000000 - buyCost) * 100) / 100)
   assert.equal(s.marketValue, 218900, '19900 股 × 11')
   assert.equal(s.unrealized, 19848.26) // 218900 - 199051.74（19900 股 × 10 + 费用 51.74）
