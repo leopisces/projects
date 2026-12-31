@@ -15,6 +15,7 @@ import {
   buildSnippet,
   clipText,
   createAiHandler,
+  createAiToken,
   describeNow,
   describeUpstreamError,
   extractTerms,
@@ -390,8 +391,17 @@ function fakeUpstream({ chunks, status = 200, body = '' } = {}) {
   return { fetchImpl, calls }
 }
 
+const TEST_AI_PASSWORD = 'test-ai-pass'
+
 function startTestServer(options = {}) {
-  const api = createSiteApi({ rootName: 'notes', debounceMs: 80, searchImpl: async () => [], ...options })
+  const api = createSiteApi({
+    rootName: 'notes',
+    debounceMs: 80,
+    searchImpl: async () => [],
+    ...options,
+    // 默认开访问密码保护；想试「没设密码」传 env: { AI_ACCESS_PASSWORD: '' } 覆盖
+    env: { AI_ACCESS_PASSWORD: TEST_AI_PASSWORD, ...(options.env || {}) },
+  })
   const server = http.createServer((req, res) => {
     api.middleware(req, res, () => {
       res.statusCode = 404
@@ -413,7 +423,22 @@ function startTestServer(options = {}) {
   })
 }
 
-test('GET /api/ai/status：有密钥 → available + 模型名（不泄露密钥）；没密钥 → available false', async () => {
+/** 用访问密码换访问令牌 */
+async function authToken(baseUrl, password = TEST_AI_PASSWORD) {
+  const res = await fetch(`${baseUrl}/api/ai/auth`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password }),
+  })
+  const data = await res.json()
+  return data.token
+}
+
+function jsonHeaders(token) {
+  return { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }
+}
+
+test('GET /api/ai/status：有密钥 → available + 模型名（不泄露密钥 / 密码）；没密钥 → available false', async () => {
   const { dir } = makeTempNotes()
   const withKey = await startTestServer({ rootDir: dir, env: { DEEPSEEK_API_KEY: 'test-key-123' } })
   const noKey = await startTestServer({ rootDir: dir, env: {} })
@@ -422,9 +447,18 @@ test('GET /api/ai/status：有密钥 → available + 模型名（不泄露密钥
     assert.equal(res.status, 200)
     const text = await res.text()
     assert.doesNotMatch(text, /test-key-123/, '状态接口不能把密钥带出去')
+    assert.doesNotMatch(text, new RegExp(TEST_AI_PASSWORD), '状态接口不能把访问密码带出去')
     const data = JSON.parse(text)
     assert.equal(data.available, true)
     assert.equal(data.model, 'deepseek-flash')
+    assert.equal(data.passwordRequired, true)
+    assert.equal(data.unlocked, false, '没带令牌就是未解锁')
+
+    const token = await authToken(withKey.baseUrl)
+    const unlocked = await (
+      await fetch(`${withKey.baseUrl}/api/ai/status`, { headers: { Authorization: `Bearer ${token}` } })
+    ).json()
+    assert.equal(unlocked.unlocked, true, '带有效令牌 → 已解锁')
 
     const none = await (await fetch(`${noKey.baseUrl}/api/ai/status`)).json()
     assert.equal(none.available, false)
@@ -441,9 +475,10 @@ test('POST /api/ai/chat：带当前笔记 + 片段 → 假上游收到正确请�
   const upstream = fakeUpstream()
   const server = await startTestServer({ rootDir: dir, env: { DEEPSEEK_API_KEY: 'test-key-123' }, fetchImpl: upstream.fetchImpl })
   try {
+    const token = await authToken(server.baseUrl)
     const res = await fetch(`${server.baseUrl}/api/ai/chat`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: jsonHeaders(token),
       body: JSON.stringify({
         question: '额度校验在哪一步？',
         quote: '校验库存和额度，额度不够就不能下单。',
@@ -498,9 +533,11 @@ test('POST /api/ai/chat：参数校验 / 未配密钥 / 上游报错 / 非 POST'
   const badUpstream = fakeUpstream({ status: 401, body: '{"error":{"message":"invalid key"}}' })
   const upstreamFails = await startTestServer({ rootDir: dir, env: { DEEPSEEK_API_KEY: 'bad-key' }, fetchImpl: badUpstream.fetchImpl })
   try {
+    const token = await authToken(server.baseUrl)
+    const badToken = await authToken(upstreamFails.baseUrl)
     const empty = await fetch(`${server.baseUrl}/api/ai/chat`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: jsonHeaders(token),
       body: JSON.stringify({ question: '   ' }),
     })
     assert.equal(empty.status, 400)
@@ -508,7 +545,7 @@ test('POST /api/ai/chat：参数校验 / 未配密钥 / 上游报错 / 非 POST'
 
     const badJson = await fetch(`${server.baseUrl}/api/ai/chat`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: jsonHeaders(token),
       body: 'not json',
     })
     assert.equal(badJson.status, 400)
@@ -527,7 +564,7 @@ test('POST /api/ai/chat：参数校验 / 未配密钥 / 上游报错 / 非 POST'
 
     const upstreamError = await fetch(`${upstreamFails.baseUrl}/api/ai/chat`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: jsonHeaders(badToken),
       body: JSON.stringify({ question: '你好' }),
     })
     assert.equal(upstreamError.status, 502)
@@ -553,12 +590,15 @@ test('createAiHandler：客户端断开能中止对话（不泄漏上游连接�
       init.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })))
     })
   }
-  const handler = createAiHandler({ rootDir: dir, env: { DEEPSEEK_API_KEY: 'k' }, fetchImpl, searchImpl: async () => [] })
+  const handler = createAiHandler({ rootDir: dir, env: { DEEPSEEK_API_KEY: 'k', AI_ACCESS_PASSWORD: 'pw' }, fetchImpl, searchImpl: async () => [] })
   const server = http.createServer((req, res) => handler.handleChat(req, res))
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   const { port } = server.address()
   try {
-    const req = http.request(`http://127.0.0.1:${port}/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json' } })
+    const req = http.request(`http://127.0.0.1:${port}/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${createAiToken('pw')}` },
+    })
     req.on('error', () => {})
     req.end(JSON.stringify({ question: '会卡住的请求' }))
     await new Promise((resolve) => setTimeout(resolve, 150))
@@ -697,9 +737,10 @@ test('POST /api/ai/chat：默认联网搜索 → 搜索结果进提示词、SSE 
     searchImpl,
   })
   try {
+    const token = await authToken(server.baseUrl)
     const res = await fetch(`${server.baseUrl}/api/ai/chat`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: jsonHeaders(token),
       body: JSON.stringify({ question: 'DeepSeek 最近发布什么新模型？' }),
     })
     assert.equal(res.status, 200)
@@ -737,9 +778,10 @@ test('POST /api/ai/chat：webSearch=false 不搜网；搜索抛错不影响回�
     searchImpl,
   })
   try {
+    const token = await authToken(server.baseUrl)
     const off = await fetch(`${server.baseUrl}/api/ai/chat`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: jsonHeaders(token),
       body: JSON.stringify({ question: '随便问点', webSearch: false }),
     })
     assert.equal(off.status, 200)
@@ -751,7 +793,7 @@ test('POST /api/ai/chat：webSearch=false 不搜网；搜索抛错不影响回�
     // 搜索抛错：依旧 200 流式回答，web.count=0，提示词里没有搜索结果
     const fail = await fetch(`${server.baseUrl}/api/ai/chat`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: jsonHeaders(token),
       body: JSON.stringify({ question: '今天的新闻' }),
     })
     assert.equal(fail.status, 200)
@@ -764,7 +806,7 @@ test('POST /api/ai/chat：webSearch=false 不搜网；搜索抛错不影响回�
     // 问「今天星期几」：不搜网，但 system 里带当前时间
     const timeAsk = await fetch(`${server.baseUrl}/api/ai/chat`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: jsonHeaders(token),
       body: JSON.stringify({ question: '今天星期几？' }),
     })
     assert.equal(timeAsk.status, 200)
@@ -902,21 +944,39 @@ test('密钥只进 gitignored 的 .env：.gitignore 忽略 .env、.env.example �
   const example = read('.env.example')
   assert.match(example, /DEEPSEEK_API_KEY=/)
   assert.match(example, /DEEPSEEK_MODEL=deepseek-flash/)
+  assert.match(example, /^AI_ACCESS_PASSWORD=$/m, '.env.example 只给 AI_ACCESS_PASSWORD 空占位')
   assert.doesNotMatch(example, /sk-[A-Za-z0-9]{10,}/, '.env.example 只能是空模板')
   for (const file of ['server/ai.mjs', 'server/env.mjs', 'server/api.mjs', 'src/ai.js', 'src/lib/ai.js', 'src/components/AiAssistant.vue', 'README.md', 'AGENTS.md']) {
     assert.doesNotMatch(read(file), /sk-[A-Za-z0-9]{16,}/, `${file} 里不能出现真实密钥`)
   }
 })
 
-test('接线：App 挂上 AiAssistant，api 暴露 /api/ai/*，回答用 markdown.js 渲染 + 会话本地缓存', () => {
+test('接线：App 挂上 AiAssistant，api 暴露 /api/ai/*，回答用 markdown.js 渲染 + 会话本地缓存 + 访问密码锁屏', () => {
   const app = read('src/App.vue')
   const api = read('server/api.mjs')
   const component = read('src/components/AiAssistant.vue')
+  const frontAi = read('src/ai.js')
   assert.match(app, /import AiAssistant from '\.\/components\/AiAssistant\.vue'/)
   assert.match(app, /<AiAssistant :doc="currentDoc" \/>/)
   assert.match(api, /if \(url === '\/api\/ai\/status'\) return ai\.handleStatus\(req, res\)/)
+  assert.match(api, /if \(url === '\/api\/ai\/auth'\)/)
+  assert.match(api, /return ai\.handleAuth\(req, res\)/)
   assert.match(api, /if \(url === '\/api\/ai\/chat'\)/)
   assert.match(api, /return ai\.handleChat\(req, res\)/)
+  // 访问密码：前端请求带 Bearer 令牌，锁屏用 type="password" 输入框，解锁换令牌存本地
+  assert.match(frontAi, /Authorization = `Bearer \$\{token\}`/)
+  assert.match(frontAi, /export async function unlockAi\(password\)/)
+  assert.match(frontAi, /fetch\('\/api\/ai\/auth'/)
+  assert.match(component, /import \{[\s\S]*unlockAi[\s\S]*\} from '\.\.\/ai\.js'/)
+  assert.match(component, /type="password"/)
+  assert.match(component, /class="ai-lock"/)
+  assert.match(component, /输入访问密码/)
+  assert.match(component, /AI_ACCESS_PASSWORD/)
+  assert.match(component, /saveStoredToken\(tokenStorage\(\), result\.token\)/)
+  assert.match(component, /clearStoredToken\(tokenStorage\(\)\)/)
+  assert.match(component, /token: readToken\(\)/)
+  assert.match(component, /result\.unauthorized/)
+  assert.match(component, /@click="lock"/)
 
   // 回答渲染：只允许这一处 v-html，而且内容必须来自 renderAnswerHtml（markdown.js，html:false）
   assert.equal((component.match(/\sv-html\s*=/g) || []).length, 1, '只允许在 AI 回答的 markdown 渲染上用一次 v-html')
@@ -934,7 +994,7 @@ test('接线：App 挂上 AiAssistant，api 暴露 /api/ai/*，回答用 markdow
   assert.match(component, /restoreChat\(\)/)
   assert.match(component, /stored\.map\(\(m\) => \(\{ \.\.\.m, id: nextId\(\)/)
   assert.match(component, /import \{[\s\S]*fetchAiStatus, streamChat[\s\S]*\} from '\.\.\/ai\.js'/)
-  assert.match(component, /fetchAiStatus\(\)/)
+  assert.match(component, /fetchAiStatus\(readToken\(\)\)/)
   assert.match(component, /streamChat\(payload, \{/)
   assert.match(component, /class="ai-fab"/)
   assert.match(component, /class="ai-panel"/)
@@ -953,13 +1013,16 @@ test('接线：App 挂上 AiAssistant，api 暴露 /api/ai/*，回答用 markdow
   assert.doesNotMatch(component, /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u)
   assert.doesNotMatch(component, /stroke-width="(?!1\.[789]|2")/)
   assert.match(component, /<svg[\s\S]*stroke-width="1\.7"/s)
-  // 样式：浮动按钮与抽屉走令牌，面板右对齐、可滚动；回答区有紧凑的 markdown 排版
+  // 样式：浮动按钮与抽屉走令牌，面板右对齐、可滚动；回答区有紧凑的 markdown 排版；锁屏样式走令牌
   const styles = read('src/styles.css')
   assert.match(styles, /\.ai-fab\s*\{[^}]*position:\s*fixed/s)
   assert.match(styles, /\.ai-panel\s*\{[^}]*position:\s*fixed/s)
   assert.match(styles, /\.ai-panel\.open\s*\{[^}]*transform:\s*none/s)
   assert.match(styles, /\.ai-md\s*\{[^}]*font-size:\s*13\.5px/s)
   assert.match(styles, /\.ai-md h2::after\s*\{[^}]*content:\s*none/s)
+  assert.match(styles, /\.ai-lock\s*\{[^}]*flex:\s*1/s)
+  assert.match(styles, /\.ai-lock-input\s*\{[^}]*border-radius:\s*var\(--r-sm\)/s)
+  assert.match(styles, /\.ai-status-locked\s*\{[^}]*color:/s)
 })
 
 test('右下角 AI 按钮是纯图标（无文字说明），方形按钮 + 无障碍名称走 aria-label', () => {

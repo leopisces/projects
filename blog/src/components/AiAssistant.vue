@@ -7,21 +7,26 @@
  * - 回答用 markdown.js 渲染成 HTML（html:false，安全）——不再裸奔 `**` / `- `；
  * - 对话缓存在 localStorage（`blog-ai-chat`），刷新 / 关抽屉不丢，点「清空对话」才清；
  * - 参考笔记给跳转链接、网页结果给外链；
- * - 请求走本地 /api/ai/chat（密钥在服务端 blog/.env），静态快照模式下会提示不可用。
+ * - 请求走本地 /api/ai/chat（密钥在服务端 blog/.env），静态快照模式下会提示不可用；
+ * - 访问密码：服务端配了 AI_ACCESS_PASSWORD 时面板先就是锁屏（输入密码 → /api/ai/auth 换令牌，
+ *   存 localStorage['blog-ai-token']，请求带 Authorization: Bearer <token>），可随时「锁定」。
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { fetchAiStatus, streamChat } from '../ai.js'
+import { fetchAiStatus, streamChat, unlockAi } from '../ai.js'
 import {
   AI_MAX_QUOTE,
   AI_QUICK_PROMPTS,
   buildChatPayload,
   canAsk,
   clearStoredMessages,
+  clearStoredToken,
   clipText,
   effectiveQuestion,
   loadStoredMessages,
+  loadStoredToken,
   renderAnswerHtml,
   saveStoredMessages,
+  saveStoredToken,
 } from '../lib/ai.js'
 import { buildDocHref } from '../lib/router.js'
 
@@ -31,7 +36,7 @@ const props = defineProps({
 })
 
 const open = ref(false)
-const status = ref({ state: 'checking', model: '' })
+const status = ref({ state: 'checking', model: '', passwordRequired: false })
 const messages = ref([])
 const question = ref('')
 const quote = ref('')
@@ -42,8 +47,12 @@ const webSearch = ref(true)
 const busy = ref(false)
 const hint = ref('')
 const pendingSelection = ref('')
+const password = ref('')
+const unlocking = ref(false)
+const authError = ref('')
 const bodyEl = ref(null)
 const inputEl = ref(null)
+const passwordEl = ref(null)
 let controller = null
 let hintTimer = null
 let seq = 0
@@ -52,10 +61,13 @@ const hasDoc = computed(() => Boolean(props.doc && props.doc.slug))
 const docSlug = computed(() => (useCurrentNote.value && hasDoc.value ? props.doc.slug : ''))
 const statusLabel = computed(() => {
   if (status.value.state === 'ready') return status.value.model || 'deepseek-flash'
+  if (status.value.state === 'locked') return '已锁定'
+  if (status.value.state === 'nopass') return '未设访问密码'
   if (status.value.state === 'missing') return '未配置密钥'
   if (status.value.state === 'offline') return '需要本地服务'
   return '检查中'
 })
+const canLock = computed(() => status.value.state === 'ready' && status.value.passwordRequired)
 const canSend = computed(
   () =>
     status.value.state === 'ready' &&
@@ -102,6 +114,19 @@ watch(
   { deep: true },
 )
 
+/** 访问令牌：存 localStorage['blog-ai-token']（隐私模式下读写失败也不影响使用） */
+function tokenStorage() {
+  try {
+    return typeof localStorage === 'undefined' ? null : localStorage
+  } catch {
+    return null
+  }
+}
+
+function readToken() {
+  return loadStoredToken(tokenStorage())
+}
+
 function restoreChat() {
   const stored = loadStoredMessages(chatStorage())
   if (stored.length === 0) return
@@ -123,7 +148,41 @@ function setHint(text) {
 }
 
 async function checkStatus() {
-  status.value = await fetchAiStatus()
+  status.value = await fetchAiStatus(readToken())
+}
+
+/** 锁屏提交：用访问密码换令牌（成功就存起来并刷新状态） */
+async function unlock() {
+  if (unlocking.value) return
+  const pwd = password.value.trim()
+  if (!pwd) {
+    authError.value = '请输入访问密码'
+    return
+  }
+  unlocking.value = true
+  authError.value = ''
+  const result = await unlockAi(pwd)
+  unlocking.value = false
+  if (!result.ok) {
+    authError.value = result.error || '解锁失败，再试一次'
+    return
+  }
+  saveStoredToken(tokenStorage(), result.token)
+  password.value = ''
+  await checkStatus()
+  nextTick(() => {
+    scrollToBottom()
+    inputEl.value?.focus()
+  })
+}
+
+/** 手动锁定：丢掉本机令牌，面板回到锁屏 */
+function lock() {
+  if (busy.value) stop()
+  clearStoredToken(tokenStorage())
+  password.value = ''
+  authError.value = ''
+  status.value = { ...status.value, state: 'locked', unlocked: false }
 }
 
 function readSelection() {
@@ -162,7 +221,8 @@ function togglePanel() {
   else if (status.value.state === 'offline') checkStatus()
   nextTick(() => {
     scrollToBottom()
-    inputEl.value?.focus()
+    if (status.value.state === 'locked') passwordEl.value?.focus()
+    else inputEl.value?.focus()
   })
 }
 
@@ -207,8 +267,16 @@ const nextId = () => `ai-${++seq}`
 
 async function send() {
   if (busy.value) return
+  if (status.value.state === 'locked') {
+    setHint('先输入访问密码解锁')
+    return
+  }
   if (status.value.state !== 'ready') {
-    setHint(status.value.state === 'missing' ? '还没配置密钥：在 blog/.env 写 DEEPSEEK_API_KEY' : 'AI 助手需要本地服务（npm run dev / npm start）')
+    const hints = {
+      missing: '还没配置密钥：在 blog/.env 写 DEEPSEEK_API_KEY',
+      nopass: '还没设置访问密码：在 blog/.env 写 AI_ACCESS_PASSWORD=你的密码',
+    }
+    setHint(hints[status.value.state] || 'AI 助手需要本地服务（npm run dev / npm start）')
     return
   }
   const typed = question.value.trim()
@@ -246,6 +314,7 @@ async function send() {
   try {
     const result = await streamChat(payload, {
       signal: controller.signal,
+      token: readToken(),
       onSources: (data) => {
         reply.sources = Array.isArray(data.sources) ? data.sources : []
         reply.web = data.web || null
@@ -259,6 +328,11 @@ async function send() {
     })
     if (result.aborted) {
       if (!reply.content) reply.content = '（已停止）'
+    } else if (result.unauthorized) {
+      clearStoredToken(tokenStorage())
+      status.value = { ...status.value, state: 'locked', unlocked: false }
+      authError.value = ''
+      reply.error = '访问密码已失效，请重新输入'
     } else if (result.error) {
       if (!reply.error) reply.error = result.message || 'AI 回复出错了'
     } else if (!reply.content) {
@@ -341,9 +415,41 @@ onBeforeUnmount(() => {
       </button>
     </header>
 
+    <form v-if="status.state === 'locked'" class="ai-lock" @submit.prevent="unlock()">
+      <span class="ai-lock-mark" aria-hidden="true">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="5" y="11" width="14" height="9" rx="1.5" />
+          <path d="M8 11V8a4 4 0 018 0v3" />
+          <path d="M12 15v2" />
+        </svg>
+      </span>
+      <h3 class="ai-lock-title">输入访问密码</h3>
+      <p class="ai-lock-text">AI 助手已加锁，输入访问密码后才能提问。</p>
+      <div class="ai-lock-row">
+        <input
+          ref="passwordEl"
+          v-model="password"
+          class="ai-lock-input"
+          type="password"
+          name="ai-password"
+          autocomplete="current-password"
+          aria-label="访问密码"
+          placeholder="访问密码"
+        />
+        <button class="ai-lock-submit" type="submit" :disabled="unlocking || !password.trim()">
+          {{ unlocking ? '校验中…' : '解锁' }}
+        </button>
+      </div>
+      <p v-if="authError" class="ai-lock-error" role="alert">{{ authError }}</p>
+    </form>
+
+    <template v-else>
     <div ref="bodyEl" class="ai-body">
       <p v-if="status.state === 'missing'" class="ai-banner">
         还没配置密钥：在 <code>blog/.env</code> 里写 <code>DEEPSEEK_API_KEY=...</code>（模板见 <code>.env.example</code>），保存后刷新即可。
+      </p>
+      <p v-else-if="status.state === 'nopass'" class="ai-banner">
+        AI 助手已锁定：还没设置访问密码。在 <code>blog/.env</code> 里写 <code>AI_ACCESS_PASSWORD=你的密码</code>（保存即生效，不用重启），刷新后输入密码即可使用。
       </p>
       <p v-else-if="status.state === 'offline'" class="ai-banner">
         AI 助手需要本地服务（<code>npm run dev</code> / <code>npm start</code>）；静态快照模式下不可用。
@@ -463,8 +569,10 @@ onBeforeUnmount(() => {
       <p v-if="hint" class="ai-hint-line" role="status">{{ hint }}</p>
       <div class="ai-foot">
         <span class="ai-hint">Ctrl + Enter 发送</span>
+        <button v-if="canLock" class="ai-clear ai-lock-now" type="button" @click="lock">锁定</button>
         <button v-if="messages.length" class="ai-clear" type="button" @click="clearChat">清空对话</button>
       </div>
     </form>
+    </template>
   </aside>
 </template>

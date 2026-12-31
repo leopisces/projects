@@ -1,13 +1,19 @@
 /**
  * AI 助手后端（DeepSeek / OpenAI 兼容接口）：
- *   GET  /api/ai/status  → { available, model, apiBase }（密钥只看有没有，不外泄）
- *   POST /api/ai/chat    → SSE：event: sources → delta… → done（出错发 event: error）
+ *   GET  /api/ai/status  → { available, passwordRequired, unlocked, model, apiBase }（密钥只看有没有，不外泄）
+ *   POST /api/ai/auth    → { ok, token, expiresAt }（用 blog/.env 的 AI_ACCESS_PASSWORD 换访问令牌）
+ *   POST /api/ai/chat    → SSE：event: sources → delta… → done（出错发 event: error；需要访问令牌）
  *
  * 约定：
  * - 密钥只从服务端读（进程环境变量 → blog/.env 的 DEEPSEEK_API_KEY），前端永远拿不到；
+ * - 开放公网防别人蹭用：必须配 AI_ACCESS_PASSWORD（没配 = AI 助手锁定不可用），
+ *   前端拿密码换无状态 HMAC 令牌（有效期 7 天），/api/ai/chat 只认令牌；
+ *   同一 IP 连续输错多次会被临时限流，避免暴力猜密码；
+
  * - 每次请求都现扫 notes/（和 /api/site 一样不缓存），挑出「当前笔记 + 相关笔记片段」当上下文；
  * - 用户粘贴 / 选中的片段、最近几轮对话一并带给模型；流式返回，客户端断开就中止上游请求。
  */
+import crypto from 'node:crypto'
 import path from 'node:path'
 import { scanNotesDir } from './content.mjs'
 import { readDotEnvFile } from './env.mjs'
@@ -17,6 +23,10 @@ import { parsePost } from '../src/lib/posts.js'
 export const DEFAULT_AI_MODEL = 'deepseek-flash'
 export const DEFAULT_AI_BASE = 'https://api.deepseek.com'
 export const MAX_BODY_BYTES = 256 * 1024
+export const AI_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000
+export const AUTH_MAX_ATTEMPTS = 8
+export const AUTH_WINDOW_MS = 10 * 60 * 1000
+const AUTH_BODY_LIMIT = 4 * 1024
 
 const MAX_QUESTION_CHARS = 4000
 const MAX_QUOTE_CHARS = 8000
@@ -86,14 +96,64 @@ export function resolveAiConfig(options = {}) {
   const apiKey = options.apiKey !== undefined ? String(options.apiKey ?? '').trim() : pick('DEEPSEEK_API_KEY')
   const apiBase = String(options.apiBase ?? pick('DEEPSEEK_API_BASE') ?? '').trim()
   const model = String(options.model ?? pick('DEEPSEEK_MODEL') ?? '').trim()
+  const accessPassword =
+    options.accessPassword !== undefined ? String(options.accessPassword ?? '').trim() : pick('AI_ACCESS_PASSWORD')
   return {
     apiKey,
+    accessPassword,
     apiBase: (apiBase || DEFAULT_AI_BASE).replace(/\/+$/, ''),
     model: model || DEFAULT_AI_MODEL,
     temperature: 0.3,
     maxTokens: 2048,
     timeoutMs: REQUEST_TIMEOUT_MS,
   }
+}
+
+/* ---------------- 访问密码 / 访问令牌（无状态，改密码即全部失效） ---------------- */
+
+function sha256(text) {
+  return crypto.createHash('sha256').update(String(text ?? ''), 'utf8').digest()
+}
+
+/** 恒定时间比较访问密码（空密码永远不算匹配）。 */
+export function passwordMatches(expected, candidate) {
+  const a = String(expected ?? '')
+  const b = String(candidate ?? '')
+  if (!a || !b) return false
+  return crypto.timingSafeEqual(sha256(a), sha256(b))
+}
+
+function tokenSignature(password, expiresAt) {
+  return crypto.createHmac('sha256', String(password)).update(`blog-ai-auth:v1:${expiresAt}`).digest('base64url')
+}
+
+/** 生成访问令牌：`<过期毫秒时间戳>.<HMAC 签名>`（HMAC 的 key 就是访问密码，改密码旧令牌自动失效）。 */
+export function createAiToken(password, now = Date.now(), ttlMs = AI_TOKEN_TTL_MS) {
+  const secret = String(password ?? '')
+  if (!secret) return ''
+  const expiresAt = now + ttlMs
+  return `${expiresAt}.${tokenSignature(secret, expiresAt)}`
+}
+
+/** 校验访问令牌：格式 / 签名 / 是否过期。 */
+export function verifyAiToken(password, token, now = Date.now()) {
+  const secret = String(password ?? '')
+  if (!secret || typeof token !== 'string') return false
+  const dot = token.indexOf('.')
+  if (dot <= 0 || dot !== token.lastIndexOf('.')) return false
+  const expiresAt = Number(token.slice(0, dot))
+  if (!Number.isFinite(expiresAt) || expiresAt <= now) return false
+  const given = Buffer.from(token.slice(dot + 1))
+  const expected = Buffer.from(tokenSignature(secret, expiresAt))
+  if (given.length !== expected.length) return false
+  return crypto.timingSafeEqual(given, expected)
+}
+
+/** 从请求头取 `Authorization: Bearer <token>`。 */
+export function readBearerToken(req) {
+  const raw = (req && req.headers && req.headers.authorization) || ''
+  const match = /^Bearer\s+(.+)$/i.exec(String(raw).trim())
+  return match ? match[1].trim() : ''
 }
 
 /** 扫 notes/ → 每条笔记的纯文本索引（只给 AI 用，不做 HTML 渲染缓存）。 */
@@ -448,7 +508,7 @@ function sendJson(res, status, body) {
 }
 
 /**
- * 创建 AI 助手处理器：返回 { handleStatus, handleChat, close }，由 server/api.mjs 挂到 /api/ai/*。
+ * 创建 AI 助手处理器：返回 { handleStatus, handleAuth, handleChat, close }，由 server/api.mjs 挂到 /api/ai/*。
  */
 export function createAiHandler(options = {}) {
   const rootDir = options.rootDir
@@ -460,23 +520,102 @@ export function createAiHandler(options = {}) {
   const searchImpl = options.searchImpl || ((query, opts) => webSearch(query, opts))
   const loadNotes = options.loadNotes || (() => loadNotesIndex(rootDir))
   const active = new Set()
+  /** 密码输错记录：key = 客户端 IP，value = { count, firstAt }（内存里，重启清零） */
+  const authFailures = new Map()
 
   const config = () =>
     resolveAiConfig({
       env: options.env,
       envFile,
       apiKey: options.apiKey,
+      accessPassword: options.accessPassword,
       apiBase: options.apiBase,
       model: options.model,
     })
 
   const status = () => {
     const cfg = config()
-    return { available: !!cfg.apiKey, model: cfg.model, apiBase: cfg.apiBase }
+    return {
+      available: !!cfg.apiKey,
+      passwordRequired: !!cfg.accessPassword,
+      model: cfg.model,
+      apiBase: cfg.apiBase,
+    }
   }
 
   const handleStatus = (req, res) => {
-    sendJson(res, 200, status())
+    const cfg = config()
+    const passwordRequired = !!cfg.accessPassword
+    const unlocked = passwordRequired && verifyAiToken(cfg.accessPassword, readBearerToken(req))
+    sendJson(res, 200, {
+      available: !!cfg.apiKey,
+      passwordRequired,
+      unlocked,
+      model: cfg.model,
+      apiBase: cfg.apiBase,
+    })
+  }
+
+  const clientKey = (req) => String((req && req.socket && req.socket.remoteAddress) || 'unknown')
+
+  const pruneAuthFailures = (now) => {
+    if (authFailures.size < 200) return
+    for (const [key, hit] of authFailures) {
+      if (now - hit.firstAt > AUTH_WINDOW_MS) authFailures.delete(key)
+    }
+  }
+
+  /** POST /api/ai/auth：用访问密码换访问令牌（同一 IP 短时间输错太多次 → 429）。 */
+  const handleAuth = async (req, res) => {
+    const cfg = config()
+    if (!cfg.apiKey) {
+      sendJson(res, 503, { error: 'AI 助手还没配置密钥：在 blog/.env 里写 DEEPSEEK_API_KEY=... 后再试' })
+      return
+    }
+    if (!cfg.accessPassword) {
+      sendJson(res, 503, {
+        error: 'AI 助手还没设置访问密码：在 blog/.env 里写 AI_ACCESS_PASSWORD=你的密码（保存即生效，不用重启）',
+      })
+      return
+    }
+
+    const key = clientKey(req)
+    const now = Date.now()
+    const hit = authFailures.get(key)
+    const failure = hit && now - hit.firstAt <= AUTH_WINDOW_MS ? hit : null
+    if (hit && !failure) authFailures.delete(key)
+    if (failure && failure.count >= AUTH_MAX_ATTEMPTS) {
+      const waitSec = Math.max(1, Math.ceil((failure.firstAt + AUTH_WINDOW_MS - now) / 1000))
+      res.setHeader('Retry-After', String(waitSec))
+      sendJson(res, 429, { error: `密码错太多次了，${Math.max(1, Math.ceil(waitSec / 60))} 分钟后再试` })
+      return
+    }
+
+    let payload
+    try {
+      payload = await readJsonBody(req, AUTH_BODY_LIMIT)
+    } catch (err) {
+      sendJson(res, err.status || 400, { error: err.message || '请求体不合法' })
+      return
+    }
+    const candidate = payload && typeof payload.password === 'string' ? payload.password.trim() : ''
+    if (!candidate || !passwordMatches(cfg.accessPassword, candidate)) {
+      const next = failure ? { count: failure.count + 1, firstAt: failure.firstAt } : { count: 1, firstAt: now }
+      authFailures.set(key, next)
+      pruneAuthFailures(now)
+      const left = AUTH_MAX_ATTEMPTS - next.count
+      sendJson(res, 401, {
+        error: left > 0 ? `访问密码不对（还可以再试 ${left} 次）` : '访问密码不对，输错太多次了，10 分钟后再试',
+      })
+      return
+    }
+
+    authFailures.delete(key)
+    sendJson(res, 200, {
+      ok: true,
+      token: createAiToken(cfg.accessPassword),
+      expiresAt: new Date(now + AI_TOKEN_TTL_MS).toISOString(),
+    })
   }
 
   const handleChat = async (req, res) => {
@@ -485,6 +624,16 @@ export function createAiHandler(options = {}) {
       sendJson(res, 503, {
         error: 'AI 助手还没配置密钥：在 blog/.env 里写 DEEPSEEK_API_KEY=... 后重启服务',
       })
+      return
+    }
+    if (!cfg.accessPassword) {
+      sendJson(res, 503, {
+        error: 'AI 助手还没设置访问密码：在 blog/.env 里写 AI_ACCESS_PASSWORD=你的密码（保存即生效，不用重启）',
+      })
+      return
+    }
+    if (!verifyAiToken(cfg.accessPassword, readBearerToken(req))) {
+      sendJson(res, 401, { error: '需要访问密码：请先在 AI 助手面板里输入访问密码', code: 'ai_password_required' })
       return
     }
 
@@ -644,5 +793,5 @@ export function createAiHandler(options = {}) {
     active.clear()
   }
 
-  return { handleStatus, handleChat, close, status }
+  return { handleStatus, handleAuth, handleChat, close, status }
 }

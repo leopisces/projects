@@ -14,6 +14,7 @@ export const AI_HISTORY_TURNS = 6
 export const AI_HISTORY_CHARS = 1500
 export const AI_HISTORY_QUOTE_CHARS = 1200
 export const AI_CHAT_STORAGE_KEY = 'blog-ai-chat'
+export const AI_TOKEN_STORAGE_KEY = 'blog-ai-token'
 export const AI_STORED_MAX = 40
 const AI_STORED_CONTENT_CHARS = 20000
 
@@ -123,11 +124,60 @@ export function extractSseEvents(buffer) {
 
 /** 给用户看的错误提示（按 HTTP 状态码兜底）。 */
 export function describeAiError(status) {
+  if (status === 401) return '需要访问密码：在 AI 助手面板里输入访问密码'
   if (status === 404) return 'AI 助手需要本地服务（npm run dev / npm start），静态快照模式不可用'
-  if (status === 503) return 'AI 助手还没配置密钥：在 blog/.env 写 DEEPSEEK_API_KEY=... 后刷新'
+  if (status === 503) return 'AI 助手还没配置好：检查 blog/.env 的 DEEPSEEK_API_KEY / AI_ACCESS_PASSWORD'
   if (status === 429) return '请求太频繁了，等几秒再问'
   if (status >= 500) return `AI 服务暂时不可用（HTTP ${status}），稍后再试`
   return `请求失败（HTTP ${status}）`
+}
+
+/** 解析 /api/ai/status 响应 → 面板状态：missing（未配密钥）/ nopass（服务端没设访问密码）/ locked（要密码）/ ready（可用）。 */
+export function aiStateFromStatus(data) {
+  const available = Boolean(data && data.available)
+  const passwordRequired = Boolean(data && data.passwordRequired)
+  const unlocked = Boolean(data && data.unlocked)
+  if (!available) return { state: 'missing', passwordRequired, unlocked: false }
+  if (!passwordRequired) return { state: 'nopass', passwordRequired: false, unlocked: false }
+  return { state: unlocked ? 'ready' : 'locked', passwordRequired: true, unlocked }
+}
+
+/* ---------------- 访问令牌本地缓存（localStorage['blog-ai-token']） ---------------- */
+
+/** 读回访问令牌（没存 / 坏数据 / 隐私模式都返回 ''）。 */
+export function loadStoredToken(storage) {
+  try {
+    if (!storage || typeof storage.getItem !== 'function') return ''
+    const raw = storage.getItem(AI_TOKEN_STORAGE_KEY)
+    return typeof raw === 'string' ? raw.trim() : ''
+  } catch {
+    return ''
+  }
+}
+
+/** 记住访问令牌（写不了返回 false，不抛错）。 */
+export function saveStoredToken(storage, token) {
+  try {
+    if (!storage || typeof storage.setItem !== 'function') return false
+    const value = typeof token === 'string' ? token.trim() : ''
+    if (!value) {
+      clearStoredToken(storage)
+      return false
+    }
+    storage.setItem(AI_TOKEN_STORAGE_KEY, value)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** 清掉访问令牌（锁定 / 失效时用）。 */
+export function clearStoredToken(storage) {
+  try {
+    if (storage && typeof storage.removeItem === 'function') storage.removeItem(AI_TOKEN_STORAGE_KEY)
+  } catch {
+    /* ignore */
+  }
 }
 
 /* ---------------- AI 回答的 Markdown 渲染 ---------------- */

@@ -6,7 +6,7 @@
 ## OVERVIEW
 **把 Markdown 文件夹原样变成网站**的个人知识库：`notes/` 里怎么建文件夹，页面就怎么显示；
 文件增删改**实时生效**（服务端扫盘 + SSE 推送，不用重启、不用重新 build）。
-定位是长期积累知识的地方 —— 纯前端 + 一个极小的 Node 服务，**无数据库、无账号、无登录**，内容就是磁盘上的 `.md`。
+定位是长期积累知识的地方 —— 纯前端 + 一个极小的 Node 服务，**无数据库、无账号、无登录**（只有 AI 助手有访问密码 `AI_ACCESS_PASSWORD`，开放公网防别人蹭用），内容就是磁盘上的 `.md`。
 **`notes/` 是用户从 2026-12-24 起的长期笔记本**（真实内容目录，不是演示项目）：新笔记直接放进对应的主题文件夹（如 `SaaS/`）。
 
 - 目录结构 = 页面导航（左侧目录树 / 文件夹页 / 面包屑全部由 `notes/` 真实结构生成）
@@ -22,8 +22,8 @@ blog/
 │       └── SaaS期初期末数据5张表逻辑说明.md
 ├── server/
 │   ├── content.mjs              # scanNotesDir（递归扫盘）/ readSiteContent（两遍解析+双链索引+反向链接+图片改写）/ watchNotesDir
-│   ├── api.mjs                  # /api/site、/api/events(SSE)、/api/asset?path=、/api/ai/*；createSiteApi 中间件（dev/preview/prod 共用）
-│   ├── ai.mjs                   # AI 助手后端：resolveAiConfig（读 env / .env）、loadNotesIndex、selectContext、buildMessages、describeNow、buildSearchQuery、readDeltaStream、createAiHandler
+│   ├── api.mjs                  # /api/site、/api/events(SSE)、/api/asset?path=、/api/ai/*（status/auth/chat）；createSiteApi 中间件（dev/preview/prod 共用）
+│   ├── ai.mjs                   # AI 助手后端：resolveAiConfig（读 env / .env）、passwordMatches / createAiToken / verifyAiToken、loadNotesIndex、selectContext、buildMessages、describeNow、buildSearchQuery、readDeltaStream、createAiHandler（handleStatus / handleAuth / handleChat）
 │   ├── search.mjs               # 极简联网搜索：parseBingRss / decodeXmlEntities / webSearch（Bing RSS，超时/失败返回 []）
 │   ├── env.mjs                  # 极简 .env 解析（parseDotEnv / loadDotEnv）
 │   └── index.mjs                # 生产入口：dist/ 静态托管 + API（npm start，默认 :5180）
@@ -67,7 +67,7 @@ notes/（磁盘）
         ├─ GET /api/site   每次请求都重新扫盘（无缓存）
         ├─ GET /api/events  fs.watch(recursive) 防抖 250ms → SSE `event: change`
         ├─ GET /api/asset  笔记旁边的图片（只允许图片扩展名 + 防目录穿越）
-        └─ GET /api/ai/status + POST /api/ai/chat
+        └─ GET /api/ai/status + POST /api/ai/auth（密码换令牌）+ POST /api/ai/chat（带 Bearer 令牌）
                 读 blog/.env 的 DEEPSEEK_API_KEY（每次请求现读）→ 现扫 notes/ 选上下文（当前笔记 + 按问题检索的相关笔记）
                 → 默认联网搜索（Bing RSS，buildSearchQuery 问日期不搜）+ 把当前时间（北京时间）写进 system
                 → DeepSeek `deepseek-flash`（thinking disabled, stream）→ SSE：event: sources（含 sources + web）→ delta… → done（出错 event: error）
@@ -87,6 +87,7 @@ App.vue → hash 路由切换 Doc / Dir / Home / Tag；SSE change → refreshSit
 - **`notes/` 是用户真实笔记**（2026-12-24 起）：不再放演示/示例文章；用户说「记到笔记里 / 写份 markdown 记录在笔记中」时写到 `notes/`（按主题选文件夹，frontmatter 见 README）。
 - **字体只用本地打包**：`@fontsource-variable/newsreader`（拉丁/标题衬线，由 `main.js` import），中文走系统字体栈；**禁止 Google Fonts CDN**（国内不可达，页面会卡住）。
 - **AI 密钥只进 gitignored 的 `blog/.env`**（模板 `.env.example`，只写占位）：任何入库文件（源码 / 测试 / 文档 / `.env.example`）里一律不写 `sk-` 真密钥；`/api/ai/status` 与错误响应也不得回传密钥。
+- **AI 助手访问密码（2026-12-31）**：开放公网防别人蹭用 —— 密码只进 `blog/.env` 的 `AI_ACCESS_PASSWORD`（模板 `.env.example` 只写空占位，**不入库**）；没配密码 = AI 助手 fail-closed 锁定不可用（status `nopass`，chat/auth 一律 503）。`POST /api/ai/auth` 用密码换无状态 HMAC 令牌（7 天有效，key 就是密码，改密码旧令牌自动失效），`POST /api/ai/chat` 只认 `Authorization: Bearer <token>`（没令牌 / 过期 → 401）；同一 IP 10 分钟内输错 8 次 → 429 + `Retry-After`。前端令牌存 `localStorage['blog-ai-token']`，未解锁只渲染 `.ai-lock` 锁屏（不渲染对话与输入区），可随时点「锁定」清令牌。`/api/ai/status` 可以回 `{ available, passwordRequired, unlocked, model }`，**不得回传密码或令牌**。
 - **AI 回答的 Markdown 渲染与缓存**：`AiAssistant.vue` 只允许一处 `v-html="renderAnswerHtml(msg.content)"`（走 `markdown.js`，`html:false`，原始 HTML 一律转义；「javascript:」链接被 markdown-it 拦，外链自动 `_blank + noopener`），不许 `innerHTML`；会话缓存在 `localStorage['blog-ai-chat']`（`loadStoredMessages` / `saveStoredMessages` / `clearStoredMessages`，最多 40 条、去掉出错/空消息、坏数据不报错），刷新 / 关抽屉不丢，点「清空对话」才清。
 - **图标用内联 SVG**（stroke 1.7，随文字色），不用 emoji / 字符画当图标。
 - **视觉只改令牌**：纸/墨/发丝线/印泥红/圆角一律走 `:root` 的 `--paper-*` / `--ink-*` / `--rule*` / `--accent*` / `--r-*` 令牌，组件里不写死新色；`tests/theme.test.mjs` 会守卫（令牌齐全、对比度 ≥ 4.5:1、没有 `backdrop-filter` 玻璃残留、圆角只用 `--r-*`/50%/0、`overflow-x: clip`、focus-visible、reduced-motion、index.html 底色一致）。
@@ -115,13 +116,13 @@ npm run new -- "我的新文章" --tags 随笔,技术 --dir 技术/前端
 | 位置 | 要点 |
 |------|------|
 | `server/content.mjs` | `readSiteContent` 两遍解析：先 stub 建双链索引，再完整渲染；`rewriteAssetUrls` 把相对图片改写为 `/api/asset?path=`；`DIRS` 里的空文件夹也进树 |
-| `server/api.mjs` | `createSiteApi({ rootDir, rootName, debounceMs, ...aiOptions })` 返回 `{ middleware, close, clientCount, ai }`；SSE 客户端集合 + 懒启动 `fs.watch(recursive)`，全部断开就释放 watcher / 心跳；路由：`/api/site`、`/api/events`、`/api/asset`、`/api/ai/status`、`/api/ai/chat`（非 POST → 405） |
-| `server/ai.mjs` | `resolveAiConfig`（进程 env → `blog/.env`：`DEEPSEEK_API_KEY` / `DEEPSEEK_MODEL`（默认 `deepseek-flash`）/ `DEEPSEEK_API_BASE`（默认 `https://api.deepseek.com`））、`loadNotesIndex`（现扫 notes/ 取纯文本，草稿不进）、`selectContext`（当前笔记全文节选 ≤6000 字 + 按中文二元组 / 英文词打分取前 3 篇相关笔记片段 ≤1400 字）、`describeNow`（服务器时间 → `2026-12-29 星期二 15:13（北京时间）`，写进 system）、`buildSearchQuery`（问日期不搜网；只让总结片段就搜片段；否则搜问题，≤100 字）、`normalizeWebResults` / `formatWebResults`、`buildMessages`（system（含当前时间）+ 最近 8 条历史 + 带上下文的 user 消息）、`readDeltaStream`（跨 chunk 拼 SSE）、`createAiHandler`（请求体 ≤256KB；默认联网搜索，`webSearch !== false`；搜索抛错 / 超时不影响回答；请求 DeepSeek 时 `stream: true, thinking: { type: 'disabled' }`，客户端断开 / `close()` 就 abort 上游；无密钥 → 503；上游非 2xx → 502/429 中文提示） |
+| `server/api.mjs` | `createSiteApi({ rootDir, rootName, debounceMs, ...aiOptions })` 返回 `{ middleware, close, clientCount, ai }`；SSE 客户端集合 + 懒启动 `fs.watch(recursive)`，全部断开就释放 watcher / 心跳；路由：`/api/site`、`/api/events`、`/api/asset`、`/api/ai/status`、`/api/ai/auth`（非 POST → 405）、`/api/ai/chat`（非 POST → 405） |
+| `server/ai.mjs` | `resolveAiConfig`（进程 env → `blog/.env`：`DEEPSEEK_API_KEY` / `DEEPSEEK_MODEL`（默认 `deepseek-flash`）/ `DEEPSEEK_API_BASE`（默认 `https://api.deepseek.com`）/ `AI_ACCESS_PASSWORD`）、`loadNotesIndex`（现扫 notes/ 取纯文本，草稿不进）、`selectContext`（当前笔记全文节选 ≤6000 字 + 按中文二元组 / 英文词打分取前 3 篇相关笔记片段 ≤1400 字）、`describeNow`（服务器时间 → `2026-12-29 星期二 15:13（北京时间）`，写进 system）、`buildSearchQuery`（问日期不搜网；只让总结片段就搜片段；否则搜问题，≤100 字）、`normalizeWebResults` / `formatWebResults`、`buildMessages`（system（含当前时间）+ 最近 8 条历史 + 带上下文的 user 消息）、`readDeltaStream`（跨 chunk 拼 SSE）、`createAiHandler`（`handleStatus` / `handleAuth` / `handleChat`；请求体 ≤256KB；默认联网搜索，`webSearch !== false`；搜索抛错 / 超时不影响回答；请求 DeepSeek 时 `stream: true, thinking: { type: 'disabled' }`，客户端断开 / `close()` 就 abort 上游；无密钥 / 没设访问密码 → 503；没令牌 / 令牌无效 → 401；输错密码过多 → 429；上游非 2xx → 502/429 中文提示） |
 | `server/search.mjs` | `webSearch(query, { fetchImpl, limit, timeoutMs })`：抓 Bing RSS（`https://www.bing.com/search?format=rss&q=...`，带浏览器 UA、8s 超时），`parseBingRss` 解 `<item>` → `{ title, url, snippet, site }`（过滤非 http(s) / 重复）；任何失败返回 `[]`；测试可直接注 `fetchImpl` |
 | `server/env.mjs` | `parseDotEnv` / `readDotEnvFile` / `loadDotEnv`：不引依赖的 .env 解析（`export` 前缀 / 引号 / 行内注释），`loadDotEnv` 不覆盖已有环境变量 |
-| `src/components/AiAssistant.vue` | 右下角 `.ai-fab`（**纯图标方形按钮 38×38、无文字**，`aria-label="AI 助手"` + `title` 提示；bottom 82px，mobile 60px 且 34×34）+ 右侧 `.ai-panel` 抽屉（`transform: translateX(102%) → none`，`inert` 收起）：面板关着时 `selectionchange` 记下正文最近选中，打开时自动填进「引用片段」；「读取选中」/ 粘贴 / 当前笔记 / 检索全部笔记 / 联网搜索 五个上下文开关；快捷指令「总结 / 解释 / 出题」只填提问框不直接发；`Ctrl+Enter` 发送、流式期间可「停止」；助手回答用 `.ai-msg-md.ai-md.markdown-body` 渲染 markdown（渲染中尾部光标 `.ai-caret`），用户消息纯文本 pre-wrap；挂载时 `restoreChat()` 读回 `blog-ai-chat`、变化 / 结束时 `persistChat()` 写入、清空时 `clearStoredMessages()`；来源里笔记链接跳 `#/doc/`、网页来源带 `网络` 标记 + `target=_blank`；`.ai-web` 一行显示「联网检索：<query> · N 条结果 / 暂无结果」（`msg.web` 来自 SSE `sources` 事件）；状态 `ready/missing/offline`（`fetchAiStatus`）决定能否发送 |
-| `src/ai.js` / `src/lib/ai.js` | `fetchAiStatus()`（GET `/api/ai/status` → ready/missing/offline）、`streamChat(payload, { onSources, onDelta, onError, signal })`（`response.body.getReader()` 读 SSE；`onSources({ sources, web })`）；纯函数：`buildChatPayload`（带 `searchNotes` / `webSearch`）、`buildHistory`（最近 6 条 × 1500 字，滤掉 error/空消息）、`extractSseEvents`（按 `\n\n` 切事件、半截留到下次）、`canAsk`、`effectiveQuestion`（没写问题 → 总结片段 / 总结当前笔记）、`describeAiError`、`renderAnswerHtml`（AI 回答 markdown → 安全 HTML，带浅缓存）、`pruneStoredMessages` / `loadStoredMessages` / `saveStoredMessages` / `clearStoredMessages`（`blog-ai-chat` 会话缓存） |
-| `.env` / `.env.example` | 真实密钥写 `blog/.env`（**不入库**，`.gitignore` 里 `.env` + `.env.*` 但 `!.env.example`）；`.env.example` 只放空占位；改 `.env` 不用重启（每次请求现读） |
+| `src/components/AiAssistant.vue` | 右下角 `.ai-fab`（**纯图标方形按钮 38×38、无文字**，`aria-label="AI 助手"` + `title` 提示；bottom 82px，mobile 60px 且 34×34）+ 右侧 `.ai-panel` 抽屉（`transform: translateX(102%) → none`，`inert` 收起）：面板关着时 `selectionchange` 记下正文最近选中，打开时自动填进「引用片段」；「读取选中」/ 粘贴 / 当前笔记 / 检索全部笔记 / 联网搜索 五个上下文开关；快捷指令「总结 / 解释 / 出题」只填提问框不直接发；`Ctrl+Enter` 发送、流式期间可「停止」；助手回答用 `.ai-msg-md.ai-md.markdown-body` 渲染 markdown（渲染中尾部光标 `.ai-caret`），用户消息纯文本 pre-wrap；挂载时 `restoreChat()` 读回 `blog-ai-chat`、变化 / 结束时 `persistChat()` 写入、清空时 `clearStoredMessages()`；来源里笔记链接跳 `#/doc/`、网页来源带 `网络` 标记 + `target=_blank`；`.ai-web` 一行显示「联网检索：<query> · N 条结果 / 暂无结果」（`msg.web` 来自 SSE `sources` 事件）；状态 `ready/locked/nopass/missing/offline`（`fetchAiStatus(token)`）决定能否发送；`locked` 时只渲染 `.ai-lock` 锁屏（`type="password"` 输入框 + 解锁按钮，提交走 `unlockAi(password)`，成功存 `localStorage['blog-ai-token']`），`ready` 且有密码保护时底部显示「锁定」（`lock()` 清令牌 + 回到锁屏）；`send()` 带 `token: readToken()`，收到 401 清令牌并回到锁屏 |
+| `src/ai.js` / `src/lib/ai.js` | `fetchAiStatus(token)`（GET `/api/ai/status` → ready/locked/nopass/missing/offline，带 Bearer 令牌）、`unlockAi(password)`（POST `/api/ai/auth` → `{ ok, token }` / 中文错误）、`streamChat(payload, { onSources, onDelta, onError, signal, token })`（带 Bearer 令牌；`response.body.getReader()` 读 SSE；`onSources({ sources, web })`；返回 `unauthorized` 标记 401）；纯函数：`buildChatPayload`（带 `searchNotes` / `webSearch`）、`buildHistory`（最近 6 条 × 1500 字，滤掉 error/空消息）、`extractSseEvents`（按 `\n\n` 切事件、半截留到下次）、`canAsk`、`effectiveQuestion`（没写问题 → 总结片段 / 总结当前笔记）、`describeAiError`、`aiStateFromStatus`、`renderAnswerHtml`（AI 回答 markdown → 安全 HTML，带浅缓存）、`pruneStoredMessages` / `loadStoredMessages` / `saveStoredMessages` / `clearStoredMessages`（`blog-ai-chat` 会话缓存）、`loadStoredToken` / `saveStoredToken` / `clearStoredToken`（`blog-ai-token` 访问令牌） |
+| `.env` / `.env.example` | 真实密钥 / 访问密码写 `blog/.env`（**不入库**，`.gitignore` 里 `.env` + `.env.*` 但 `!.env.example`）；`.env.example` 只放空占位（`DEEPSEEK_API_KEY=` / `AI_ACCESS_PASSWORD=`）；改 `.env` 不用重启（每次请求现读） |
 | `src/lib/tree.js` | `buildTree(posts, { rootName, dirs })`：文件夹在前文件在后，同级 `order` 优先→自然序；文件节点带 `{slug,path,title,date,tags,summary,readingMinutes,order}` |
 | `src/lib/wiki.js` | 解析顺序：完整路径 → 路径后缀 → 文件名（不含 .md）→ 标题；**只对标题/文件名 NFKC+lowercase**，`collectBacklinks` 自引用不计 |
 | `src/lib/markdown.js` | `wikilink` 行内规则插在 `link` 之前（代码块/行内代码/转义里的 `[[..]]` 不受影响）；未解析 → `<span class="wikilink-missing">`；锚点用 `slugify(anchor)` 与标题 id 对齐 |

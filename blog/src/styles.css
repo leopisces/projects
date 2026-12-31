@@ -3469,6 +3469,18 @@ mark {
 .ai-status-offline .ai-status-dot {
   background: var(--danger);
 }
+.ai-status-locked {
+  color: var(--ink-soft);
+}
+.ai-status-locked .ai-status-dot {
+  background: var(--accent);
+}
+.ai-status-nopass {
+  color: var(--danger);
+}
+.ai-status-nopass .ai-status-dot {
+  background: var(--danger);
+}
 .ai-close {
   margin-left: auto;
   display: inline-grid;
@@ -3487,6 +3499,101 @@ mark {
   color: var(--ink);
   border-color: var(--rule);
   background: var(--paper-sunk);
+}
+
+/* 访问密码锁屏：面板没解锁时只显示这一块，不渲染对话与输入区 */
+.ai-lock {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 28px 22px 44px;
+  text-align: center;
+}
+.ai-lock-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-sm);
+  background: var(--paper-sunk);
+  color: var(--accent);
+}
+.ai-lock-title {
+  margin: 4px 0 0;
+  font-family: var(--font-serif);
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.ai-lock-text {
+  margin: 0;
+  max-width: 260px;
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+.ai-lock-row {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+  max-width: 280px;
+  margin-top: 6px;
+}
+.ai-lock-input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-sm);
+  background: var(--paper-sunk);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+  transition: border-color var(--dur-quick) var(--ease), background-color var(--dur-quick) var(--ease);
+}
+.ai-lock-input:focus {
+  border-color: var(--accent-line);
+  background: var(--paper);
+  box-shadow: 0 0 0 3px var(--accent-wash);
+}
+.ai-lock-input::placeholder {
+  color: var(--ink-faint);
+}
+.ai-lock-submit {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 64px;
+  padding: 0 12px;
+  border: 1px solid var(--accent);
+  border-radius: var(--r-sm);
+  background: var(--accent);
+  color: var(--bg-base);
+  font-size: 12.5px;
+  transition: opacity var(--dur-quick) var(--ease), background-color var(--dur-quick) var(--ease),
+    border-color var(--dur-quick) var(--ease);
+}
+.ai-lock-submit:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.ai-lock-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.ai-lock-now {
+  margin-left: auto;
+}
+.ai-lock-now + .ai-clear {
+  margin-left: 0;
 }
 
 .ai-body {

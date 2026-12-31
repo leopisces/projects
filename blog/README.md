@@ -12,7 +12,7 @@
 - **纸墨 × 索引卡**：冷白纸底 + 白色纸面卡片 + 发丝线，无玻璃无阴影；单一墨蓝作强调色；圆角 4px；标题衬线（Newsreader，本地打包）+ 中文宋体栈 + 等宽数字，日期在页边的编辑式文章清单与横线表，刊头一道版心刻度尺
 - **动效**：首屏墨幕揭幕、刊名逐字彩字（六色：蓝 / 靛 / 紫 / 梅 / 玫 / 赭）+ 手绘墨线、`notes` 巨型水印视差、标签双向跑马灯、三团彩墨漂浮、指针墨晕随位置换色、粒子墨场（点击炸粒子）、统计数字滚动、打字机标语、正文滚动入场、章节墨线、页脚六色色标、顶栏 / 页脚六色流线、进度条流动；一律只做平面位移 / 颜色 / 阴影（不做 3D 倾斜、跟随光标、换场特效、首字下沉 —— 会糊字或不好看），`prefers-reduced-motion` 下全部关掉
 - **宠物小恐龙**：页面上一共 3 只 22px 的 Google 风像素小恐龙（淡墨灰 / 蓝 / 赭）到处溜达，碰面会打招呼、三只凑一块儿会「密谋」一下；（两帧交替迈腿、转身、偶尔撒欢），在整个可视窗口里溜达（让开顶栏），淡墨灰不抢正文；点它跳一下并喊一声，鼠标凑近会受惊跑一小段，歇久了偶尔挖洞钻走再从远处冒出来。**勿扰**：右下角 AI 按钮上面那枚带斜杠的铃铛图标，点一下小恐龙就只在右下角那一小块地方（236×160）活动，不再跑到正文上；再点一下放回满屏（开关记在浏览器里）
-- **AI 助手**：右下角 AI 图标按钮（纯星芒图标、无文字，悬停显示提示）打开右侧抽屉。选中文里的一段话再打开（自动带入「引用片段」），或粘贴一段笔记，让它**总结 / 解释 / 出题 / 答疑**；上下文可以带上《当前笔记》整篇 + 按问题在 `notes/` 里检索相关片段 + **联网搜索**（服务端代搜 Bing RSS，不依赖额外 Key），流式回答，回答下方列出参考笔记与网页。**知道当前日期 / 星期**（服务端把北京时间写进系统提示）；模型 `deepseek-flash`，密钥只放本地 `blog/.env`（不入库）
+- **AI 助手**：右下角 AI 图标按钮（纯星芒图标、无文字，悬停显示提示）打开右侧抽屉。选中文里的一段话再打开（自动带入「引用片段」），或粘贴一段笔记，让它**总结 / 解释 / 出题 / 答疑**；上下文可以带上《当前笔记》整篇 + 按问题在 `notes/` 里检索相关片段 + **联网搜索**（服务端代搜 Bing RSS，不依赖额外 Key），流式回答，回答下方列出参考笔记与网页。**知道当前日期 / 星期**（服务端把北京时间写进系统提示）；模型 `deepseek-flash`，密钥只放本地 `blog/.env`（不入库）；**访问密码**（`AI_ACCESS_PASSWORD`，开放公网必填）：打开抽屉先输入密码解锁，没配密码 = AI 助手锁定不可用
 
 ## 配色主题
 
@@ -23,7 +23,7 @@
 ```bash
 cd blog
 npm install
-cp .env.example .env   # 填 DEEPSEEK_API_KEY（AI 助手用；不入库）
+cp .env.example .env   # 填 DEEPSEEK_API_KEY + AI_ACCESS_PASSWORD（AI 助手用；不入库）
 npm run dev        # http://localhost:5179   开发预览（实时读 notes/）
 npm run build      # → dist/（含 content.json 快照）
 npm start          # http://localhost:5180   生产：静态站 + 实时 API
@@ -70,15 +70,18 @@ order: 1
 - 联网搜索不需要额外的 Key；只依赖本机能不能访问 `www.bing.com`（国内可达；访问不了就自动降级为仅笔记 + 粘贴片段）。
 - **回答按 Markdown 渲染**（标题 / 粗体 / 列表 / 表格 / 代码块，走 `markdown.js` 的安全渲染：原始 HTML 一律转义，链接自动新窗口）；**会话记录存在浏览器 `localStorage['blog-ai-chat']`**（最多 40 条），刷新页面 / 关抽屉不丢，点「清空对话」才清。
 
+- **访问密码（开放公网防别人蹭用）**：服务端配了 `AI_ACCESS_PASSWORD` 时，抽屉先显示锁屏，输入密码 → `POST /api/ai/auth` 换访问令牌（HMAC 签名，7 天有效，存 `localStorage['blog-ai-token']`）→ 后续 `/api/ai/chat` 带 `Authorization: Bearer <token>`；令牌过期 / 改密码 / 手动点「锁定」后回到锁屏。**没配 `AI_ACCESS_PASSWORD` 时 AI 助手直接锁定不可用**（fail-closed）；同一 IP 连续输错 8 次会被临时限流（10 分钟）。
+
 配置（`blog/.env`，已在 `.gitignore` 里，**绝不入库**）：
 
 ```ini
 DEEPSEEK_API_KEY=sk-...        # 必填
 DEEPSEEK_MODEL=deepseek-flash  # 默认就是 deepseek-flash
+AI_ACCESS_PASSWORD=你的访问密码  # 必填（开放公网）；留空 = AI 助手锁定不可用
 # DEEPSEEK_API_BASE=https://api.deepseek.com
 ```
 
-改完不用重启：`/api/ai/*` 每次请求都会重新读 `.env`。接口：`GET /api/ai/status`（`{ available, model }`，不返回密钥）、`POST /api/ai/chat`（SSE：`sources` → `delta` → `done`）。**AI 助手需要本地服务**（`npm run dev` / `npm start`），纯静态快照模式下抽屉会提示不可用。
+改完不用重启：`/api/ai/*` 每次请求都会重新读 `.env`。接口：`GET /api/ai/status`（`{ available, passwordRequired, unlocked, model }`，不返回密钥 / 密码）、`POST /api/ai/auth`（`{ password }` → `{ ok, token, expiresAt }`）、`POST /api/ai/chat`（需要 `Authorization: Bearer <token>`；SSE：`sources` → `delta` → `done`）。**AI 助手需要本地服务**（`npm run dev` / `npm start`），纯静态快照模式下抽屉会提示不可用。
 
 ## 目录
 
@@ -90,9 +93,9 @@ server/     扫盘 / API（/api/site、/api/events、/api/asset、/api/ai/*）/ 
   env.mjs    极简 .env 解析（不引依赖）
 src/lib/    纯函数：frontmatter、markdown、posts、tree、wiki、naming、highlight、router、ai
 src/        Vue 3 界面（App + FolderTree / DirView / PostView / PostList / AiAssistant）+ styles.css（纸墨令牌）
-  ai.js     AI 助手前端请求层（/api/ai/status、/api/ai/chat → SSE）
+  ai.js     AI 助手前端请求层（/api/ai/status、/api/ai/auth 换令牌、/api/ai/chat → SSE）
 tests/      node:test
-.env.example  AI 密钥模板（真实密钥写 .env，不入库）
+.env.example  AI 密钥 / 访问密码模板（真实值写 .env，不入库）
 ```
 
 开发约定与坑见 [`AGENTS.md`](./AGENTS.md)。
