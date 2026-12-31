@@ -13,9 +13,10 @@
 cd stock
 npm install
 npm run dev      # http://localhost:5190  （Vite dev + /api/* 数据中间件）
-npm test         # 162 条离线测试（不访问网络）
+npm test         # 278 条离线测试（不访问网络）
 npm run build    # 构建到 dist/
 npm run preview  # 预览 dist/（同样挂 /api/*）
+npm start        # 生产：http://localhost:5190（dist/ + /api/*，单进程，server/index.mjs）
 ```
 
 数据来自东方财富公开接口（行情 / 业绩报表 / 分红送配 / 公告），不需要 Key。
@@ -95,7 +96,9 @@ stock/
 ├── docs/策略方法论.md      # 因子公式、打分曲线、门槛、技术面规则、复盘口径、局限、参考文献
 ├── AGENTS.md               # 开发规则（改代码前先读）
 ├── server/                 # eastmoney.mjs（东财：换 host 重试）、sina.mjs（新浪备用：实时行情 + 日 K）、
-│                           # fallback.mjs（内置 ETF 观察池兜底）、api.mjs（中间件 + 缓存 + 兜底接线）
+│                           # fallback.mjs（内置 ETF 观察池兜底）、api.mjs（中间件 + 缓存 + 兜底接线）、
+│                           # index.mjs（生产入口：dist/ 静态托管 + /api/*）
+├── scripts/                # serve.ps1（生产启动 + 日志转录）、install-autostart.ps1（注册登录计划任务 STOCK）
 ├── src/
 │   ├── lib/                # screen / indicators / plan（买卖点）/ paper（费用·测算·模拟持仓）/ sim（100 万模拟账户）/
 │   │                       # backtest（历史回测）/ lessons（失败案例库）/ system（体系常量）/ review / persist / chart / market / format / codes
@@ -106,6 +109,33 @@ stock/
 ├── tests/                  # node:test 162 条（结果可复现，全部离线）
 └── vite.config.js          # base './'；把 /api/* 挂到 dev 与 preview
 ```
+
+## 本地部署（Windows + frp）
+
+部署目录统一挂在 `D:\Deployed\<项目名>`（目录联接 junction → `D:\Codes\projects\<项目名>`，源码仍在 git 仓库）；
+本机服务 `D:\Deployed\stock` 监听 `:5190`，frp 子域名 `stock` → `http://stock.yaowoo.top`。
+
+```powershell
+cd D:\Deployed\stock
+npm install
+npm run build
+powershell -ExecutionPolicy Bypass -File scripts\install-autostart.ps1   # 注册「登录时自动启动」计划任务 STOCK
+Start-ScheduledTask -TaskName STOCK                                      # 立即启动（或前台跑 scripts\serve.ps1）
+```
+
+- 服务：计划任务 `STOCK` → `D:\Deployed\stock\scripts\serve.ps1` → `node server/index.mjs`，监听 `:5190`（`logs\serve.log` 有启动记录）。
+- frp：`D:\Software\frp_0.52.1_windows_amd64\frpc.toml` 里加子域名代理（frps 端 `subDomainHost = yaowoo.top`），改完 `frpc.exe reload -c frpc.toml` 热生效：
+
+```toml
+[[proxies]]
+name = "stock"
+type = "http"
+localIP = "127.0.0.1"
+localPort = 5190
+subdomain = "stock"
+```
+
+访问：`http://stock.yaowoo.top/`（本机 `http://127.0.0.1:5190/`）。
 
 ## 已知限制
 

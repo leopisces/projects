@@ -22,8 +22,11 @@ stock/
 ├── server/
 │   ├── eastmoney.mjs         # 东财公开接口：财报主要指标、分红送配、估值表（兜底）、批量行情快照、日 K、单只行情、指数、公告
 │   │                         #   带超时 / 换镜像 host（push2 / 82.push2 / push2delay）+ 重试
-│   └── api.mjs               # createStockApi()：vite 中间件 + 内存缓存 + 磁盘缓存（.cache/，gitignored）
-│                             #   /api/market /api/screen /api/quotes /api/stock /api/kline /api/search
+│   ├── api.mjs               # createStockApi()：vite 中间件 + 内存缓存 + 磁盘缓存（.cache/，gitignored）
+│   │                         #   /api/market /api/screen /api/quotes /api/stock /api/kline /api/search
+│   └── index.mjs             # 生产入口（npm start）：单进程托管 dist/ + /api/*；未知 /api/* → 404 JSON，其余回落 index.html
+├── scripts/                  # serve.ps1（生产启动 + 日志转录）、install-autostart.ps1（注册登录计划任务 STOCK）
+├── logs/                     # 服务启动日志 serve.log（*.log gitignored）
 ├── .cache/                   # 服务端磁盘缓存（fundamentals/dividends/universe/valuations/indices，gitignored，可随时删）
 ├── src/lib/                  # 纯函数（浏览器 + node:test 共用，无 DOM / 无网络）
 │   ├── screen.js             # ★ REFERENCES / FACTORS / 打分 / 硬门槛 / 模板 / 参数序列化 / mergeRows / screenRows
@@ -130,10 +133,24 @@ stock/
 cd stock
 npm install
 npm run dev       # :5190  开发（Vite dev + /api/* 中间件；首次拉全市场约 2–4 秒，之后走内存/磁盘缓存）
-npm test          # node --test tests/*.test.mjs（162 条，全离线，不访问网络）
+npm test          # node --test tests/*.test.mjs（278 条，全离线，不访问网络）
 npm run build     # → dist/（gitignored）
 npm run preview   # :5190  预览产物（同样挂 /api/*）
+npm start         # :5190  生产：单进程托管 dist/ + /api/*（server/index.mjs，PORT 可改）
 ```
+
+本地部署（本机 `D:\Deployed\stock` → `:5190`；frp 子域名 `stock` → `http://stock.yaowoo.top`）：
+`D:\Deployed\stock` 是指向 `D:\Codes\projects\stock` 的目录联接（junction，项目源码仍在本 git 仓库），计划任务 `STOCK` / frp 都走这个部署路径（见仓库根 `AGENTS.md` 的硬约束）。
+```powershell
+cd D:\Deployed\stock
+npm run build
+powershell -ExecutionPolicy Bypass -File scripts\install-autostart.ps1   # 注册登录计划任务 STOCK
+Start-ScheduledTask -TaskName STOCK                                      # 或直接前台：powershell -File scripts\serve.ps1
+# frp 侧（D:\Software\frp_0.52.1_windows_amd64\frpc.toml）：
+# [[proxies]] name="stock" type="http" localIP="127.0.0.1" localPort=5190 subdomain="stock"
+# 改完热重载： .\frpc.exe reload -c frpc.toml
+```
+日志：`logs/serve.log`（启动）；frp 日志：`frpc.log`（搜 `[stock] start proxy success`）；验证：`curl http://stock.yaowoo.top/` 与 `/api/market`。
 调试真实数据：`node` 里 `import { createStockApi } from './server/api.mjs'` 后用假 `req/res` 调用，或直接 `curl http://127.0.0.1:5190/api/market`。
 **注意**：改了 `server/*.mjs` 后 vite 不一定自动重启（config 依赖），要手动重启 dev 服务才生效。
 

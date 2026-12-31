@@ -70,10 +70,14 @@ projects/
 - **密钥只进 gitignored 文件**：`inline-web-translator/config.json`（提交用空模板 `config.json.simple`）、`ompcb/.env`（模板 `.env.example`）；ompcb 的 `data/`、`dist/`、translator 的 `dist/` 都不入库。
 - 各项目 `.gitignore` 自己管自己；根 `.gitignore` 只用 `/` 前缀锚定仓库根，避免误伤子项目同名文件。
 - **`rea/` 的商业 ROM 本体（`*.nes`）永不入库**；其余 ROM 派生产物（反汇编/图形/合成音频/记谱）当前按用户决定入库，**仓库是公开的**，改动前先确认。
+- **本地部署统一目录 `D:\Deployed\<项目名>`**（2026-12-31 用户定调：「本地部署的这些项目放 D 盘固定位置，以后部署的项目都放该目录下」）：本机常驻服务（现有 `blog` :5180、`ompcb` :4000、`stock` :5190）都从 `D:\Deployed\<name>` 跑，该目录下是**目录联接（junction）** → `D:\Codes\projects\<name>`（源码仍在仓库里受版本管理，不是拷贝；仓库里不要因此 `git rm`）。
+  - 新增部署：先 `cmd /c mklink /J D:\Deployed\<name> D:\Codes\projects\<name>`，再跑 `D:\Deployed\<name>\scripts\install-autostart.ps1` 注册登录计划任务（任务里必须存 `D:\Deployed\...` 的脚本与工作目录）；frp 子域名在 `D:\Software\frp_0.52.1_windows_amd64\frpc.toml`（`subdomain = "<name>"` → `http://<name>.yaowoo.top`），改完 `frpc.exe reload -c frpc.toml`。
+  - 坑：Node 的「是不是直接执行（isMain）」判定不能直接比 `path.resolve(argv[1])` 与 `fileURLToPath(import.meta.url)`——node 会把 `import.meta.url` 解析成真实路径，`argv[1]` 还是联接路径，两者不相等 → **入口静默不启动（exit 0）**；两边都取 `realpathSync`（Windows 还要忽略大小写），stock 已踩过并锁了单测。
 
 ## WHERE TO LOOK
 | 任务 | 位置 |
 |------|------|
+| 本地部署目录（常驻服务 + frp 暴露） | `D:\Deployed\<name>`（junction → 本仓库同名目录）；计划任务 `BLOG` / `OMPCB` / `STOCK`；frp 配置 `D:\Software\frp_0.52.1_windows_amd64\frpc.toml` |
 | 网页正文/字幕翻译、引擎选择 | `inline-web-translator/content.js`（collect → processBlock → translateText） |
 | 字幕轨读取（video.js/Brightcove） | `inline-web-translator/bridge.js`（`collectTracks` / `collectCues`） |
 | Ark 请求转发 / config.json 加载 | `inline-web-translator/background.js`（`llmConfig` 侧 `llmRequest`） |
