@@ -153,6 +153,30 @@ function getMd() {
     return `<div class="code-block">${label}${codeHtml}</div>\n`
   }
 
+  // 表格包一层滚动容器：窄屏里宽表横向滚动，不把单元格挤成一列字；
+  // 表头 ≥ 4 列再加 table-wrap-wide（窄屏给最小宽度）。
+  const renderTableOpen =
+    md.renderer.rules.table_open ||
+    ((tokens, idx, options, env, self) => self.renderToken(tokens, idx, options))
+  const renderTableClose =
+    md.renderer.rules.table_close ||
+    ((tokens, idx, options, env, self) => self.renderToken(tokens, idx, options))
+  const countHeadCells = (tokens, idx) => {
+    let cols = 0
+    for (let i = idx + 1; i < tokens.length; i++) {
+      const token = tokens[i]
+      if (token.type === 'th_open') cols += 1
+      else if (token.type === 'tr_close' || token.type === 'table_close') break
+    }
+    return cols
+  }
+  md.renderer.rules.table_open = (tokens, idx, options, env, self) => {
+    const wide = countHeadCells(tokens, idx) >= 4 ? ' table-wrap-wide' : ''
+    return `<div class="table-wrap${wide}">\n${renderTableOpen(tokens, idx, options, env, self)}`
+  }
+  md.renderer.rules.table_close = (tokens, idx, options, env, self) =>
+    `${renderTableClose(tokens, idx, options, env, self)}</div>\n`
+
   cachedMd = md
   return md
 }

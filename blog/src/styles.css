@@ -52,8 +52,8 @@
   --r-xs: 2px;
   --r-sm: 4px;
 
-  /* 版心：正文最大行宽（中文按 em 算，约 50 字/行） */
-  --measure: 50em;
+  /* 版心：正文最大行宽（中文按 em 算，约 44 字/行） */
+  --measure: 44em;
 
   --maxw: none;
 
@@ -160,6 +160,16 @@ button {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
   border-radius: var(--r-xs);
+}
+
+/* 选中文字：走强调色的印泥（不用浏览器默认的蓝）；光标也跟强调色 */
+::selection {
+  background: var(--accent-line);
+  color: var(--ink);
+}
+input,
+textarea {
+  caret-color: var(--accent);
 }
 
 svg {
@@ -1759,6 +1769,10 @@ kbd {
   line-height: 1.92;
   color: var(--ink-body);
   word-wrap: break-word;
+  /* 中文正文给一点字距：汉字与拉丁字母混排时不粘在一起 */
+  letter-spacing: 0.01em;
+  /* 段尾不出「孤字」（支持的浏览器才生效，不支持的保持默认折行） */
+  text-wrap: pretty;
 }
 
 .markdown-body > :first-child {
@@ -1785,6 +1799,8 @@ kbd {
   font-weight: 600;
   line-height: 1.38;
   scroll-margin-top: 84px;
+  /* 长标题两行时均分宽度，不出现「最后一行一个词」 */
+  text-wrap: balance;
 }
 .markdown-body h1 {
   font-size: 26px;
@@ -1825,7 +1841,7 @@ kbd {
   margin: 28px 0 10px;
 }
 .markdown-body h4 {
-  font-size: 16px;
+  font-size: 17px;
   margin: 22px 0 8px;
   color: var(--accent-strong);
 }
@@ -1930,6 +1946,8 @@ kbd {
   background: var(--paper-sunk);
   border: 1px solid var(--rule);
   color: var(--inline-code);
+  /* 代码不吃正文的字距 */
+  letter-spacing: normal;
 }
 
 .code-block {
@@ -2013,23 +2031,39 @@ kbd {
   font-size: inherit;
 }
 
-/* 表格：编辑式横线表（无竖线、无底色） */
+/* 表格：编辑式横线表（无竖线、无底色）；宽表由 .table-wrap 横向滚动（markdown.js 给 <table> 包的一层容器） */
+.table-wrap {
+  margin: 20px 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
 .markdown-body table {
   width: 100%;
-  margin: 20px 0;
+  margin: 0;
   border-collapse: collapse;
-  font-size: 14.5px;
-  display: block;
-  overflow-x: auto;
   border-spacing: 0;
+  font-size: 14.5px;
 }
 .markdown-body th,
 .markdown-body td {
-  padding: 10px 16px;
+  padding: 10px 14px;
   border: none;
   border-bottom: 1px solid var(--rule);
   text-align: left;
   vertical-align: top;
+}
+/* 首尾两列不收边距：表格的左右边与正文版心对齐（编辑式表格的做法） */
+.markdown-body th:first-child,
+.markdown-body td:first-child {
+  padding-left: 0;
+}
+.markdown-body th:last-child,
+.markdown-body td:last-child {
+  padding-right: 0;
+}
+/* 首列常是名次 / 数字：等宽数字，行与行对得齐 */
+.markdown-body td:first-child {
+  font-variant-numeric: tabular-nums;
 }
 .markdown-body th {
   background: transparent;
@@ -2043,7 +2077,7 @@ kbd {
   border-bottom: none;
 }
 .markdown-body tbody tr:hover td {
-  background: rgba(22, 24, 29, 0.03);
+  background: var(--paper-sunk);
 }
 
 /* highlight.js token 配色（暖纸面） */
@@ -3976,12 +4010,20 @@ mark {
     text-overflow: ellipsis;
   }
   .search {
-    flex: 1 1 110px;
+    flex: 1 1 auto;
     width: auto;
+    min-width: 0;
     margin-left: 0;
   }
   .search-kbd {
     display: none;
+  }
+  /* 窄屏没有「/」快捷键提示，右侧留白收掉把宽度让给占位文字；有清除按钮时再让回来 */
+  .search-input {
+    padding-right: 12px;
+  }
+  .search:has(.search-clear) .search-input {
+    padding-right: 32px;
   }
   .shell {
     padding: 20px 16px 48px;
@@ -4051,8 +4093,22 @@ mark {
   .markdown-body {
     font-size: 16px;
   }
+  /* 列多的宽表：给个最小宽度，横向滚动看，而不是把每列挤成一两个字宽 */
+  .table-wrap-wide table {
+    min-width: 720px;
+  }
   .site-footer {
     padding: 18px 16px 22px;
+  }
+}
+
+@media (max-width: 560px) {
+  /* 手机：顶栏放不下「站名 + 搜索框」，站名收起（首页刊头有全名），宽度让给搜索 */
+  .header-inner {
+    gap: 8px;
+  }
+  .brand-text {
+    display: none;
   }
 }
 
@@ -4081,6 +4137,10 @@ mark {
     right: calc(78px + var(--pet-rest, 0px));
     bottom: 18px;
     cursor: default;
+  }
+  /* 跑马灯不走就收起：轨道里放了两遍做无缝循环，停着看就是重复的两排 */
+  .ticker {
+    display: none;
   }
   /* 宠物「勿扰」：减弱动效时小恐龙本来就蹲在右下角不动，这枚按钮用不上 */
   .pet-dnd {
