@@ -128,6 +128,7 @@ function onPredict() {
         <p class="muted">
           {{ row?.industry || d?.kind || '—' }}<template v-if="listYear"> · {{ listYear }} 年上市</template>
           <template v-if="d?.nonStock"> · 非 A 股（{{ d?.kind || '基金/现货' }}）</template> · 策略 v{{ state.strategy.version }}
+          <template v-if="d?.quote?.source"> · 备用行情源：{{ d.quote.source }}</template>
         </p>
       </div>
       <div class="detail-actions">
@@ -233,7 +234,10 @@ function onPredict() {
             </div>
             <p class="muted" v-else>K 线不足，暂无交易计划。</p>
           </template>
-          <p class="muted" v-else>{{ tech?.reason || 'K 线不足，算不出技术指标。' }}</p>
+          <p class="muted" v-else>
+            {{ tech?.reason || 'K 线不足，算不出技术指标。' }}
+            <template v-if="d?.quote">（东财 K 线接口暂不可用 / 该标的没有备用日 K 源：当前只展示行情；等限流解除后自动恢复 K 线与买卖点）</template>
+          </p>
         </section>
 
         <!-- 基本面 -->

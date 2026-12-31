@@ -44,7 +44,7 @@ const risks = computed(() => score.value?.risks || [])
       <span class="cell-facts num" v-if="mode === 'etf'">
         <span>成交额 <b>{{ fmtBigMoney(row.amount) }}</b></span>
         <span>60日 <b :class="pnlTone(row.chg60)">{{ row.chg60 == null ? '—' : fmtPct(row.chg60) }}</b></span>
-        <span>今开 <b>—</b></span>
+        <span>时机 <b>{{ row.tech?.plan?.label || '—' }}</b></span>
       </span>
       <span class="cell-facts num" v-else>
         <span>ROE <b>{{ row.roe == null ? '—' : fmtNumber(row.roe, 1) + '%' }}</b></span>

@@ -27,12 +27,15 @@ import {
   fetchSuggest,
   fetchEtfList,
 } from './eastmoney.mjs'
+import { fetchSinaKline, fetchSinaQuote, fetchSinaQuotes, fetchSinaSgeQuote } from './sina.mjs'
+import { fetchTencentKline, fetchTencentQuote } from './tencent.mjs'
+import { seedEtfList } from './fallback.mjs'
 import { mergeRows, screenRows, strategyFromQuery, scoreRow } from '../src/lib/screen.js'
 import { analyzeTechnicals } from '../src/lib/indicators.js'
 import { buildTradePlan, sortByRecommendation, recommendBucket, STANCE_PRIORITY } from '../src/lib/plan.js'
 import { runBacktest, summarizeBacktest, benchmarkReturn, backtestVerdict } from '../src/lib/backtest.js'
 import { computeBreadth } from '../src/lib/market.js'
-import { isSymbol, normalizeSymbol, codeOf, isSgeSymbol, kindOfSymbol } from '../src/lib/codes.js'
+import { isSymbol, normalizeSymbol, codeOf, isSgeSymbol, isEmSymbol, kindOfSymbol } from '../src/lib/codes.js'
 import { clamp } from '../src/lib/format.js'
 
 export const TTL = {
@@ -51,17 +54,83 @@ export const TTL = {
 // 磁盘缓存（默认落在 stock/.cache/，gitignored）：重启 dev 服务不用重新翻一遍上游
 const DEFAULT_CACHE_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '.cache')
 
+/**
+ * quote / kline / etfList 带兜底（东财 push2 / push2his 被 IP 限流时）：
+ *   sh/sz 6 位（A 股 / ETF / LOF）→ 新浪（hq.sinajs.cn 实时 + quotes.sina.cn 日 K）
+ *   sge<Code>（上金所现货）        → 新浪 SGE_<Code> 实时行情（没有备用日 K → 个股页降级为只展示行情）
+ *   em 符号（指数 / 港股 / 美股 / 北交所）→ 腾讯（qt.gtimg.cn 实时 + web.ifzq.gtimg.cn 日 K）
+ *   ETF 池列表 → 内置 ETF 观察池（28 只）+ 新浪行情
+ */
+export function createFallbackLoaders({ fetchImpl } = {}) {
+  const isHs = (sym) => /^(sh|sz)\d{6}$/.test(String(sym || ''))
+  return {
+    async quote(symbol) {
+      const sym = normalizeSymbol(symbol)
+      try {
+        const q = await fetchQuote(sym, { fetchImpl })
+        if (q && q.price > 0) return q
+        throw new Error('行情为空')
+      } catch (e) {
+        let q = null
+        try {
+          if (isHs(sym)) q = await fetchSinaQuote(sym, { fetchImpl })
+          else if (isSgeSymbol(sym)) q = await fetchSinaSgeQuote(sym, { fetchImpl })
+          else if (isEmSymbol(sym)) q = await fetchTencentQuote(sym, { fetchImpl })
+        } catch {
+          q = null
+        }
+        if (!q || !(q.price > 0)) throw e
+        if (isHs(sym)) {
+          return { ...q, turnover: null, marketCap: null, floatCap: null, pe: null, pb: null, roe: null, grossMargin: null, netMargin: null, debtRatio: null, revenue: null, revenueGrowth: null, profitGrowth: null, listDate: null, source: 'sina' }
+        }
+        return q
+      }
+    },
+    async kline(symbol, limit) {
+      const sym = normalizeSymbol(symbol)
+      try {
+        const k = await fetchKline(sym, { fetchImpl, limit })
+        if (k && Array.isArray(k.bars) && k.bars.length) return k
+        throw new Error('K 线为空')
+      } catch (e) {
+        let k = null
+        try {
+          if (isHs(sym)) k = await fetchSinaKline(sym, { fetchImpl, limit })
+          else if (isEmSymbol(sym)) k = await fetchTencentKline(sym, { fetchImpl, limit })
+        } catch {
+          k = null
+        }
+        if (!k || !k.bars.length) throw e
+        return k
+      }
+    },
+    async etfList() {
+      try {
+        const list = await fetchEtfList({ fetchImpl })
+        if (Array.isArray(list) && list.length) return list
+        throw new Error('ETF 列表为空')
+      } catch {
+        return seedEtfList(async (symbols) => {
+          try {
+            return await fetchSinaQuotes(symbols, { fetchImpl })
+          } catch {
+            return {}
+          }
+        })
+      }
+    },
+  }
+}
+
 export const defaultLoaders = {
   universe: (symbols) => fetchSnapshots(symbols),
   valuations: () => fetchValuations(),
   fundamentals: () => fetchFundamentals(),
   dividends: () => fetchDividends(),
   indices: () => fetchIndices(),
-  quote: (symbol) => fetchQuote(symbol),
-  kline: (symbol, limit) => fetchKline(symbol, { limit }),
   announcements: (code) => fetchAnnouncements(code),
   suggest: (q) => fetchSuggest(q),
-  etfList: () => fetchEtfList(),
+  ...createFallbackLoaders(),
 }
 
 export function createStockApi({ loaders = {}, now = () => Date.now(), ttl = {}, cacheDir = DEFAULT_CACHE_DIR, diskCache = true } = {}) {
@@ -358,8 +427,9 @@ export function createStockApi({ loaders = {}, now = () => Date.now(), ttl = {},
           // 公告只对 A 股取（指数 / 基金 / 现货 / 港股 / 美股 的 6 位代码会串到别的公司）
           mergedRow ? cached(`ann:${code}`, T.announcements, () => L.announcements(code)).catch(() => []) : Promise.resolve([]),
         ])
-        if (!quote && klineRes?.error) throw klineRes.error
         const bars = Array.isArray(klineRes?.bars) ? klineRes.bars : []
+        // 行情拿到了、但 K 线拿不到（东财限流 + 该标的没有备用日 K，如黄金9999）→ 降级为只展示行情，不整页报错
+        if (!quote && !bars.length) throw klineRes?.error || new Error('行情与 K 线都取不到')
         const tech = analyzeTechnicals(bars)
         if (tech.ok) tech.plan = buildTradePlan(tech)
         const row = mergedRow
@@ -411,8 +481,15 @@ export function createStockApi({ loaders = {}, now = () => Date.now(), ttl = {},
         // ETF 池：东财 ETF 板块按成交额降序取前 40 只，补技术面 / 买卖点，再按推荐优先级排序（时机 → 成交额）
         const limit = Math.round(clamp(Number(url.searchParams.get('limit') ?? 30), 1, 60))
         const pool = await cached('etfList', 30 * 60_000, () => L.etfList(), { disk: 'etf-list.json', diskTtlMs: 12 * 3600_000 })
-        const top = [...(Array.isArray(pool) ? pool : [])].sort((a, b) => (Number(b.amount) || 0) - (Number(a.amount) || 0)).slice(0, 40)
+        const list = (Array.isArray(pool) ? pool : []).filter((r) => r && Number(r.price) > 0)
+        if (!list.length) return send(502, { ok: false, error: 'ETF 池获取失败（东财 ETF 接口与新浪备用行情都不可用）' })
+        // 东财全量 ETF 板块有几百只；走到内置观察池（28 只）说明东财接口被限流了 → 标 degraded
+        const degraded = list.length <= 50
+        const top = [...list].sort((a, b) => (Number(b.amount) || 0) - (Number(a.amount) || 0)).slice(0, 40)
         await annotateTech(top)
+        for (const r of top) {
+          if (r.chg60 == null && r.tech?.chg60 != null) r.chg60 = r.tech.chg60 // 内置池没有 f24，用日 K 算的 60 日涨幅补
+        }
         const ranked = sortByRecommendation(top).slice(0, limit)
         const rows = ranked.map((r, i) => ({
           ...r,
@@ -424,8 +501,10 @@ export function createStockApi({ loaders = {}, now = () => Date.now(), ttl = {},
         }))
         return send(200, {
           ok: true,
-          total: Array.isArray(pool) ? pool.length : 0,
+          total: list.length,
           rows,
+          degraded,
+          source: degraded ? 'seed+sina' : 'eastmoney',
           sort: 'recommendation-priority',
           updatedAt: now(),
         })

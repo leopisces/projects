@@ -141,6 +141,9 @@ async function onPredict(row) {
       <span>ETF 无财报：按技术面买卖点 + 成交额排序</span>
       <span class="muted">想找更多 ETF / 指数 / 黄金（黄金9999）等：直接用右上角搜索框（支持代码 / 名称，非 A 股也能搜到）</span>
     </div>
+    <div class="degrade-note" v-if="isEtf && meta.degraded">
+      东财 ETF 板块接口暂时被限流：已自动改用<strong>内置 ETF 观察池（28 只）+ 新浪行情</strong>兜底（行情 / 日 K 走新浪），买卖点照常计算；限流解除后自动回到东财全量 ETF 池。
+    </div>
 
     <div class="refs-box" v-if="showRefs && !isEtf">
       <h3>因子 ← 文献依据</h3>

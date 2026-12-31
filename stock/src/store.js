@@ -123,7 +123,7 @@ export async function loadScreen() {
 
 // ---------- ETF 池（按成交额取活跃 ETF → 技术面 / 买卖点 → 推荐优先级）----------
 
-export const etfState = reactive({ loading: false, error: '', rows: [], total: 0, updatedAt: 0 })
+export const etfState = reactive({ loading: false, error: '', rows: [], total: 0, degraded: false, updatedAt: 0 })
 
 export async function loadEtf() {
   etfState.loading = true
@@ -132,6 +132,7 @@ export async function loadEtf() {
     const data = await fetchJson('/api/etf?limit=30')
     etfState.rows = data.rows || []
     etfState.total = data.total || 0
+    etfState.degraded = !!data.degraded
     etfState.updatedAt = data.updatedAt || Date.now()
   } catch (e) {
     etfState.error = e?.message || 'ETF 数据获取失败'

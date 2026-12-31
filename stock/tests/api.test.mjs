@@ -571,3 +571,23 @@ test('/api/quotes：港股 / 指数（em 符号）走单只行情兜底，kind �
   assert.equal(r.json.rows[0].nonStock, true)
   assert.equal(r.json.rows[0].score, null)
 })
+
+
+test('/api/stock：行情拿到但 K 线失败（东财限流 + 黄金9999 无备用日 K）→ 降级为只展示行情，不整页 502', async () => {
+  const { loaders } = makeLoaders({
+    quote: async (symbol) => ({ symbol, code: 'AU9999', name: '黄金9999', price: 768, changePct: 0.33, change: 2.49, high: 770, low: 753.6, open: 765.53, prevClose: 765.51, turnover: null, amount: 564913600, marketCap: null, floatCap: null, pe: null, pb: null, roe: null, grossMargin: null, netMargin: null, debtRatio: null, revenue: null, revenueGrowth: null, profitGrowth: null, listDate: null, source: 'sina-sge' }),
+    kline: async () => {
+      throw new Error('fetch failed')
+    },
+  })
+  const api = mkApi({ loaders })
+  const r = await callApi(api, '/api/stock?symbol=sgeAU9999')
+  assert.equal(r.status, 200)
+  assert.equal(r.json.ok, true)
+  assert.equal(r.json.name, '黄金9999')
+  assert.equal(r.json.quote.price, 768)
+  assert.equal(r.json.quote.source, 'sina-sge')
+  assert.equal(r.json.tech.ok, false, '没有 K 线 → tech.ok=false（页面显示原因）')
+  assert.equal(r.json.kline.length, 0)
+  assert.equal(r.json.nonStock, true)
+})
