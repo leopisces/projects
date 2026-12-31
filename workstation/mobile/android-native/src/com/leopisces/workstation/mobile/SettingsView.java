@@ -9,8 +9,10 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import android.widget.Switch;
 import android.widget.TextView;
+
+import com.google.android.material.card.MaterialCardView;
+import com.google.android.material.materialswitch.MaterialSwitch;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -35,7 +37,7 @@ final class SettingsView {
     private final TextView remoteInfo;
     private final EditText maxInput;
     private final EditText intervalInput;
-    private final Switch autoSwitch;
+    private final MaterialSwitch autoSwitch;
     private final TextView taskCfgHint;
 
     SettingsView(Context ctx, Host host) {
@@ -45,15 +47,19 @@ final class SettingsView {
         root.setBackgroundColor(Ui.BG);
         root.setFillViewport(true);
         col = Ui.column(ctx);
-        col.setPadding(Ui.dp(ctx, 14), Ui.dp(ctx, 14), Ui.dp(ctx, 14), Ui.dp(ctx, 24));
+        col.setPadding(Ui.dp(ctx, 14), Ui.dp(ctx, 10), Ui.dp(ctx, 14), Ui.dp(ctx, 28));
         root.addView(col, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        col.addView(Ui.bold(ctx, "设置", 17, Ui.TEXT));
-        col.addView(Ui.spacer(ctx, 12));
+        LinearLayout head = Ui.row(ctx);
+        head.setPadding(Ui.dp(ctx, 2), Ui.dp(ctx, 4), Ui.dp(ctx, 2), Ui.dp(ctx, 12));
+        head.addView(Ui.bold(ctx, "设置", 16f, Ui.TEXT));
+        head.addView(new View(ctx), new LinearLayout.LayoutParams(0, 1, 1));
+        head.addView(Ui.text(ctx, "v" + MainActivity.APP_VERSION, 10f, Ui.DIM));
+        col.addView(head, Ui.lpMatchWrap());
 
         // 连接 / 账号
         LinearLayout card1 = card();
-        card1.addView(Ui.bold(ctx, "服务器与授权", 11.5f, Ui.TEXT));
+        card1.addView(Ui.bold(ctx, "服务器与授权", 12.5f, Ui.TEXT));
         serverInfo = Ui.text(ctx, "", 10.5f, Ui.BODY);
         serverInfo.setPadding(0, Ui.dp(ctx, 6), 0, 0);
         card1.addView(serverInfo);
@@ -72,35 +78,33 @@ final class SettingsView {
         LinearLayout.LayoutParams rowLp = Ui.lpMatchWrap();
         rowLp.topMargin = Ui.dp(ctx, 10);
         card1.addView(row1, rowLp);
-        col.addView(card1);
+
 
         // 任务调度配置
         LinearLayout card2 = card();
-        card2.addView(Ui.bold(ctx, "需求调度配置", 11.5f, Ui.TEXT));
+        card2.addView(Ui.bold(ctx, "需求调度配置", 12.5f, Ui.TEXT));
 
-        TextView l1 = Ui.text(ctx, "并发上限（1~99 条）", 10.5f, Ui.MUTED);
-        LinearLayout.LayoutParams lp1 = Ui.lpMatchWrap();
-        lp1.topMargin = Ui.dp(ctx, 10);
-        card2.addView(l1, lp1);
         LinearLayout rowMax = Ui.row(ctx);
-        maxInput = Ui.input(ctx, "9", 14, true);
+        Ui.Field maxField = Ui.field(ctx, "并发上限（1~99 条）", 14, true);
+        maxInput = maxField.edit;
         maxInput.setInputType(InputType.TYPE_CLASS_NUMBER);
         maxInput.setSingleLine(true);
-        rowMax.addView(maxInput, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        rowMax.addView(maxField.til, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         Button saveMax = Ui.smallButton(ctx, "保存", Ui.TEXT);
+        saveMax.setMinHeight(Ui.dp(ctx, 44));
+        saveMax.setMinimumHeight(Ui.dp(ctx, 44));
         LinearLayout.LayoutParams slp = Ui.lpWrapWrap();
         slp.leftMargin = Ui.dp(ctx, 8);
         rowMax.addView(saveMax, slp);
         saveMax.setOnClickListener(v -> saveMax());
         LinearLayout.LayoutParams rmLp = Ui.lpMatchWrap();
-        rmLp.topMargin = Ui.dp(ctx, 6);
+        rmLp.topMargin = Ui.dp(ctx, 10);
         card2.addView(rowMax, rmLp);
 
         LinearLayout rowAuto = Ui.row(ctx);
-        autoSwitch = new Switch(ctx);
-        autoSwitch.setText("自动执行暂存队列");
-        autoSwitch.setTextColor(Ui.BODY);
-        autoSwitch.setTextSize(13);
+        TextView autoLabel = Ui.text(ctx, "自动执行暂存队列", 13, Ui.BODY);
+        rowAuto.addView(autoLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        autoSwitch = new MaterialSwitch(ctx);
         autoSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
             host.onSaveTaskSettings(null, isChecked, null);
         });
@@ -109,32 +113,31 @@ final class SettingsView {
         autoLp.topMargin = Ui.dp(ctx, 12);
         card2.addView(rowAuto, autoLp);
 
-        TextView l2 = Ui.text(ctx, "扫描间隔（分钟，1~1440）", 10.5f, Ui.MUTED);
-        LinearLayout.LayoutParams lp2 = Ui.lpMatchWrap();
-        lp2.topMargin = Ui.dp(ctx, 10);
-        card2.addView(l2, lp2);
         LinearLayout rowInterval = Ui.row(ctx);
-        intervalInput = Ui.input(ctx, "5", 14, true);
+        Ui.Field intervalField = Ui.field(ctx, "扫描间隔（分钟，1~1440）", 14, true);
+        intervalInput = intervalField.edit;
         intervalInput.setInputType(InputType.TYPE_CLASS_NUMBER);
         intervalInput.setSingleLine(true);
-        rowInterval.addView(intervalInput, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        rowInterval.addView(intervalField.til, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         Button saveInterval = Ui.smallButton(ctx, "保存", Ui.TEXT);
+        saveInterval.setMinHeight(Ui.dp(ctx, 44));
+        saveInterval.setMinimumHeight(Ui.dp(ctx, 44));
         LinearLayout.LayoutParams silp = Ui.lpWrapWrap();
         silp.leftMargin = Ui.dp(ctx, 8);
         rowInterval.addView(saveInterval, silp);
         saveInterval.setOnClickListener(v -> saveInterval());
         LinearLayout.LayoutParams riLp = Ui.lpMatchWrap();
-        riLp.topMargin = Ui.dp(ctx, 6);
+        riLp.topMargin = Ui.dp(ctx, 10);
         card2.addView(rowInterval, riLp);
 
         taskCfgHint = Ui.text(ctx, "", 11f, Ui.DIM);
         taskCfgHint.setPadding(0, Ui.dp(ctx, 8), 0, 0);
         card2.addView(taskCfgHint);
-        col.addView(card2);
+
 
         // 远程访问
         LinearLayout card3 = card();
-        card3.addView(Ui.bold(ctx, "手机访问（电脑端服务）", 11.5f, Ui.TEXT));
+        card3.addView(Ui.bold(ctx, "手机访问（电脑端服务）", 12.5f, Ui.TEXT));
         remoteInfo = Ui.text(ctx, "", 10.5f, Ui.BODY);
         remoteInfo.setPadding(0, Ui.dp(ctx, 8), 0, 0);
         card3.addView(remoteInfo);
@@ -143,24 +146,27 @@ final class SettingsView {
         rrlp.topMargin = Ui.dp(ctx, 10);
         card3.addView(refreshRemote, rrlp);
         refreshRemote.setOnClickListener(v -> host.onRequestRemoteStatus());
-        col.addView(card3);
+
 
         LinearLayout card4 = card();
-        card4.addView(Ui.bold(ctx, "关于", 11.5f, Ui.TEXT));
-        TextView about = Ui.text(ctx, "工作台 · 全原生 Android 界面（Canvas 终端 / 原生控件，不使用 WebView）\n版本 v2.0.1", 10.5f, Ui.MUTED);
+        card4.addView(Ui.bold(ctx, "关于", 12.5f, Ui.TEXT));
+        TextView about = Ui.text(ctx, "工作台 · 原生 Android 客户端（自绘终端 / 原生控件，不使用 WebView）\n版本 v" + MainActivity.APP_VERSION, 10.5f, Ui.MUTED);
         about.setPadding(0, Ui.dp(ctx, 6), 0, 0);
         card4.addView(about);
-        col.addView(card4);
+
         refresh();
     }
 
     private LinearLayout card() {
         LinearLayout c = Ui.column(ctx);
-        c.setBackground(Ui.rounded(Ui.PANEL, Ui.LINE, 12, ctx));
-        c.setPadding(Ui.dp(ctx, 13), Ui.dp(ctx, 12), Ui.dp(ctx, 13), Ui.dp(ctx, 12));
+        c.setPadding(Ui.dp(ctx, 14), Ui.dp(ctx, 14), Ui.dp(ctx, 14), Ui.dp(ctx, 14));
+        MaterialCardView mc = Ui.card(ctx);
+        mc.addView(c, new MaterialCardView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         LinearLayout.LayoutParams lp = Ui.lpMatchWrap();
-        lp.bottomMargin = Ui.dp(ctx, 10);
-        c.setLayoutParams(lp);
+        lp.bottomMargin = Ui.dp(ctx, 12);
+        mc.setLayoutParams(lp);
+        col.addView(mc);
         return c;
     }
 

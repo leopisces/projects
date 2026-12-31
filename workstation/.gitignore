@@ -6,3 +6,5 @@ release/
 *.tmp
 mobile/android/build/
 mobile/android-native/build/
+mobile/android-native/.gradle/
+mobile/android-native/local.properties

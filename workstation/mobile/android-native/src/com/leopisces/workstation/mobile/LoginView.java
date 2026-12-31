@@ -13,6 +13,8 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import com.google.android.material.card.MaterialCardView;
+
 /** 原生登录页：只填访问密码（默认服务器 workstation.yaowoo.top；高级里可改服务器地址）。 */
 final class LoginView {
     interface Host {
@@ -26,6 +28,7 @@ final class LoginView {
     private final EditText passwordInput;
     private final EditText serverInput;
     private final LinearLayout advancedBox;
+    private final MaterialCardView advCard;
     private final TextView errorText;
     private final Button connectButton;
     private boolean busy = false;
@@ -36,35 +39,43 @@ final class LoginView {
         root = Ui.column(ctx);
         root.setBackgroundColor(Ui.BG);
         root.setGravity(Gravity.CENTER_HORIZONTAL);
-        root.setPadding(Ui.dp(ctx, 22), Ui.dp(ctx, 48), Ui.dp(ctx, 22), Ui.dp(ctx, 24));
+        root.setPadding(Ui.dp(ctx, 20), Ui.dp(ctx, 28), Ui.dp(ctx, 20), Ui.dp(ctx, 24));
 
         ScrollView scroll = new ScrollView(ctx);
         scroll.setFillViewport(true);
         scroll.setBackgroundColor(Ui.BG);
         LinearLayout col = Ui.column(ctx);
-        col.setPadding(Ui.dp(ctx, 2), Ui.dp(ctx, 32), Ui.dp(ctx, 2), Ui.dp(ctx, 24));
+        col.setPadding(Ui.dp(ctx, 4), Ui.dp(ctx, 34), Ui.dp(ctx, 4), Ui.dp(ctx, 24));
         scroll.addView(col, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        TextView logo = Ui.bold(ctx, "W", 24, 0xFFFFFFFF);
+        TextView logo = Ui.bold(ctx, "W", 26, 0xFFFFFFFF);
+        logo.setTypeface(Typeface.DEFAULT_BOLD);
         logo.setGravity(Gravity.CENTER);
-        logo.setBackground(Ui.rounded(Ui.ACCENT, 0, 12, ctx));
-        LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(Ui.dp(ctx, 48), Ui.dp(ctx, 48));
-        logoLp.bottomMargin = Ui.dp(ctx, 16);
+        logo.setBackground(Ui.brandTile(ctx, 16));
+        LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(Ui.dp(ctx, 58), Ui.dp(ctx, 58));
+        logoLp.bottomMargin = Ui.dp(ctx, 18);
         col.addView(logo, logoLp);
 
-        col.addView(Ui.bold(ctx, "工作台", 22, Ui.TEXT));
-        TextView sub = Ui.text(ctx, "原生 Android 客户端 · 提交需求 / 验收确认 / 实时会话终端", 11f, Ui.MUTED);
+        col.addView(Ui.bold(ctx, "工作台", 25, Ui.TEXT));
+        TextView sub = Ui.text(ctx, "远程操作电脑的工作台 · 需求派发 / 验收确认 / 实时终端", 12f, Ui.MUTED);
+        sub.setLineSpacing(Ui.dp(ctx, 3), 1.0f);
         LinearLayout.LayoutParams subLp = Ui.lpMatchWrap();
-        subLp.topMargin = Ui.dp(ctx, 6);
+        subLp.topMargin = Ui.dp(ctx, 8);
         col.addView(sub, subLp);
 
-        TextView pwdLabel = Ui.text(ctx, "访问密码", 12, Ui.MUTED);
-        LinearLayout.LayoutParams llp = Ui.lpMatchWrap();
-        llp.topMargin = Ui.dp(ctx, 26);
-        llp.bottomMargin = Ui.dp(ctx, 6);
-        col.addView(pwdLabel, llp);
+        // 表单卡片
+        LinearLayout form = Ui.column(ctx);
+        form.setPadding(Ui.dp(ctx, 14), Ui.dp(ctx, 14), Ui.dp(ctx, 14), Ui.dp(ctx, 14));
+        MaterialCardView formCard = Ui.card(ctx);
+        formCard.setRadius(Ui.dp(ctx, 20));
+        formCard.addView(form, new MaterialCardView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams formLp = Ui.lpMatchWrap();
+        formLp.topMargin = Ui.dp(ctx, 24);
+        formCard.setLayoutParams(formLp);
 
-        passwordInput = Ui.input(ctx, "访问密码（电脑端「手机访问」里设置的）", 15, false);
+        Ui.Field pwdField = Ui.field(ctx, "访问密码", 15, false);
+        passwordInput = pwdField.edit;
         passwordInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         passwordInput.setImeOptions(EditorInfo.IME_ACTION_DONE);
         passwordInput.setOnEditorActionListener((v, actionId, event) -> {
@@ -74,47 +85,57 @@ final class LoginView {
             }
             return false;
         });
-        col.addView(passwordInput, Ui.lpMatchWrap());
+        LinearLayout.LayoutParams pilp = Ui.lpMatchWrap();
+        pilp.topMargin = Ui.dp(ctx, 4);
+        form.addView(pwdField.til, pilp);
 
         errorText = Ui.text(ctx, "", 12, Ui.DANGER);
         errorText.setVisibility(View.GONE);
         LinearLayout.LayoutParams errLp = Ui.lpMatchWrap();
-        errLp.topMargin = Ui.dp(ctx, 10);
-        col.addView(errorText, errLp);
+        errLp.topMargin = Ui.dp(ctx, 8);
+        form.addView(errorText, errLp);
 
         connectButton = Ui.primaryButton(ctx, "连接");
         connectButton.setTextSize(15);
+        connectButton.setMinHeight(Ui.dp(ctx, 44));
+        connectButton.setMinimumHeight(Ui.dp(ctx, 44));
         LinearLayout.LayoutParams btnLp = Ui.lpMatchWrap();
-        btnLp.topMargin = Ui.dp(ctx, 18);
+        btnLp.topMargin = Ui.dp(ctx, 14);
         connectButton.setLayoutParams(btnLp);
         connectButton.setOnClickListener(v -> submit());
-        col.addView(connectButton);
+        form.addView(connectButton);
+        col.addView(formCard);
 
-        TextView advToggle = Ui.text(ctx, "高级设置（服务器地址）", 12.5f, Ui.ACCENT);
+        TextView advToggle = Ui.medium(ctx, "高级设置（服务器地址）", 12f, Ui.ACCENT_TEXT);
         advToggle.setGravity(Gravity.CENTER);
-        advToggle.setPadding(Ui.dp(ctx, 8), Ui.dp(ctx, 14), Ui.dp(ctx, 8), Ui.dp(ctx, 8));
+        advToggle.setPadding(Ui.dp(ctx, 8), Ui.dp(ctx, 16), Ui.dp(ctx, 8), Ui.dp(ctx, 8));
         col.addView(advToggle);
 
         advancedBox = Ui.column(ctx);
-        advancedBox.setVisibility(View.GONE);
-        advancedBox.addView(Ui.text(ctx, "服务器地址（默认已填好，一般不用改）", 12, Ui.MUTED));
-        serverInput = Ui.input(ctx, Api.DEFAULT_SERVER, 13, true);
+        advancedBox.setPadding(Ui.dp(ctx, 12), Ui.dp(ctx, 12), Ui.dp(ctx, 12), Ui.dp(ctx, 12));
+        advCard = Ui.card(ctx);
+        advCard.setVisibility(View.GONE);
+        advCard.addView(advancedBox, new MaterialCardView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        Ui.Field serverField = Ui.field(ctx, "服务器地址", 13, true);
+        serverInput = serverField.edit;
         serverInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         serverInput.setText(Api.DEFAULT_SERVER);
         LinearLayout.LayoutParams slp = Ui.lpMatchWrap();
-        slp.topMargin = Ui.dp(ctx, 6);
-        advancedBox.addView(serverInput, slp);
-        col.addView(advancedBox);
+        slp.topMargin = Ui.dp(ctx, 4);
+        advancedBox.addView(serverField.til, slp);
+        col.addView(advCard);
 
         TextView tip = Ui.text(ctx,
                 "默认连接 workstation.yaowoo.top，验证通过后自动换取访问令牌并记住，下次不用再输密码。\n所有页面 / 接口 / WebSocket 都需要授权；" +
                         "本应用为原生 Android 界面（非 WebView 套壳）。",
-                11f, Ui.DIM);
+                10.5f, Ui.DIM);
+        tip.setLineSpacing(Ui.dp(ctx, 3), 1.0f);
         LinearLayout.LayoutParams tipLp = Ui.lpMatchWrap();
-        tipLp.topMargin = Ui.dp(ctx, 14);
+        tipLp.topMargin = Ui.dp(ctx, 16);
         col.addView(tip, tipLp);
 
-        advToggle.setOnClickListener(v -> advancedBox.setVisibility(advancedBox.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE));
+        advToggle.setOnClickListener(v -> advCard.setVisibility(advCard.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE));
 
         root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
@@ -129,7 +150,7 @@ final class LoginView {
         connectButton.setText("连接");
         String b = base == null || base.isEmpty() ? Api.DEFAULT_SERVER : base;
         serverInput.setText(b);
-        advancedBox.setVisibility(View.VISIBLE);
+        advCard.setVisibility(View.VISIBLE);
         if (error != null && !error.isEmpty()) {
             errorText.setText(error);
             errorText.setVisibility(View.VISIBLE);

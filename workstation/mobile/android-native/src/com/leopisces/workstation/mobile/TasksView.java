@@ -1,11 +1,11 @@
 package com.leopisces.workstation.mobile;
 
-import android.app.AlertDialog;
 import android.app.Dialog;
 import android.graphics.drawable.ColorDrawable;
 import android.view.Window;
 import android.view.WindowManager;
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Typeface;
@@ -27,6 +27,11 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
+
+import androidx.appcompat.app.AlertDialog;
+
+import com.google.android.material.card.MaterialCardView;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -83,6 +88,10 @@ final class TasksView {
     private String filter = "all";
     private boolean rendering = false;
     private boolean pendingScrollRestore = false;
+    private AlertDialog busyDlg = null;
+    private Runnable busyTimeout = null;
+    private int forkReqSeq = 0;
+    private int pendingForkReqId = 0;
     private int savedScrollY = 0;
     private final Set<String> expandedIds = new HashSet<>();
     private final Set<String> expandedBlockIds = new HashSet<>();
@@ -107,35 +116,42 @@ final class TasksView {
 
         // 标题
         LinearLayout head = Ui.row(ctx);
-        head.setPadding(Ui.dp(ctx, 14), Ui.dp(ctx, 7), Ui.dp(ctx, 14), Ui.dp(ctx, 4));
-        TextView title = Ui.bold(ctx, "需求调度", 14f, Ui.TEXT);
+        head.setPadding(Ui.dp(ctx, 16), Ui.dp(ctx, 10), Ui.dp(ctx, 16), Ui.dp(ctx, 6));
+        TextView title = Ui.bold(ctx, "需求调度", 15.5f, Ui.TEXT);
         head.addView(title);
+        head.addView(new View(ctx), new LinearLayout.LayoutParams(0, 1, 1));
+        TextView hint = Ui.text(ctx, "多条需求空一行分隔", 10f, Ui.DIM);
+        head.addView(hint);
         root.addView(head, Ui.lpMatchWrap());
 
         // 输入区
-        LinearLayout composerCard = Ui.column(ctx);
-        composerCard.setBackground(Ui.rounded(Ui.PANEL, Ui.LINE, 12, ctx));
+        LinearLayout composerBody = Ui.column(ctx);
+        composerBody.setPadding(Ui.dp(ctx, 12), Ui.dp(ctx, 12), Ui.dp(ctx, 12), Ui.dp(ctx, 10));
+        MaterialCardView composerCard = Ui.card(ctx);
         LinearLayout.LayoutParams cclp = Ui.lpMatchWrap();
         cclp.setMargins(Ui.dp(ctx, 12), Ui.dp(ctx, 2), Ui.dp(ctx, 12), Ui.dp(ctx, 6));
         composerCard.setLayoutParams(cclp);
-        composer = Ui.input(ctx, "把需求贴在这里… 多条空一行，或写成列表（1. / -）；可点「附件」/「相册」", 14, false);
+        Ui.Field composerField = Ui.field(ctx, "描述需求（多条空一行分隔）", 14, false);
+        composerField.til.setHelperText("可点「附件」/「相册」传图；长按粘贴文字");
+        composerField.til.setHelperTextColor(ColorStateList.valueOf(Ui.DIM));
+        composer = composerField.edit;
         composer.setMinLines(2);
         composer.setMaxLines(6);
         composer.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        composer.setPadding(Ui.dp(ctx, 12), Ui.dp(ctx, 10), Ui.dp(ctx, 12), Ui.dp(ctx, 8));
-        composerCard.addView(composer, Ui.lpMatchWrap());
+        composer.setGravity(Gravity.TOP | Gravity.START);
+        composerBody.addView(composerField.til, Ui.lpMatchWrap());
 
         LinearLayout optRow = Ui.row(ctx);
-        optRow.setPadding(Ui.dp(ctx, 8), 0, Ui.dp(ctx, 8), Ui.dp(ctx, 6));
+        optRow.setPadding(0, Ui.dp(ctx, 6), 0, 0);
         targetSpinner = new Spinner(ctx, Spinner.MODE_DROPDOWN);
-        targetSpinner.setBackground(Ui.rounded(Ui.INPUT, Ui.LINE, 7, ctx));
-        targetSpinner.setPadding(Ui.dp(ctx, 8), Ui.dp(ctx, 4), Ui.dp(ctx, 4), Ui.dp(ctx, 4));
+        targetSpinner.setBackground(Ui.rounded(Ui.INPUT, Ui.LINE, 10, ctx));
+        targetSpinner.setPadding(Ui.dp(ctx, 10), Ui.dp(ctx, 4), Ui.dp(ctx, 4), Ui.dp(ctx, 4));
         targetAdapter = new ArrayAdapter<String>(ctx, android.R.layout.simple_spinner_item, targetLabels) {
             @Override
             public View getView(int position, View convertView, ViewGroup parent) {
                 TextView tv = (TextView) super.getView(position, convertView, parent);
                 tv.setTextColor(Ui.TEXT);
-                tv.setTextSize(10.5f);
+                tv.setTextSize(11f);
                 tv.setSingleLine(true);
                 tv.setEllipsize(TextUtils.TruncateAt.END);
                 return tv;
@@ -162,25 +178,23 @@ final class TasksView {
             @Override
             public void onNothingSelected(android.widget.AdapterView<?> parent) {}
         });
-        optRow.addView(targetSpinner, new LinearLayout.LayoutParams(0, Ui.dp(ctx, 32), 1));
+        optRow.addView(targetSpinner, new LinearLayout.LayoutParams(0, Ui.dp(ctx, 34), 1));
 
-        Button attachBtn = Ui.smallButton(ctx, "附件", Ui.TEXT);
-        attachBtn.setPadding(Ui.dp(ctx, 9), Ui.dp(ctx, 5), Ui.dp(ctx, 9), Ui.dp(ctx, 5));
+        Button attachBtn = Ui.smallButton(ctx, "附件", Ui.BODY);
         LinearLayout.LayoutParams ablp = Ui.lpWrapWrap();
-        ablp.leftMargin = Ui.dp(ctx, 5);
+        ablp.leftMargin = Ui.dp(ctx, 6);
         optRow.addView(attachBtn, ablp);
         attachBtn.setOnClickListener(v -> host.pickAttachment());
-        Button pasteImgBtn = Ui.smallButton(ctx, "相册", Ui.TEXT);
-        pasteImgBtn.setPadding(Ui.dp(ctx, 9), Ui.dp(ctx, 5), Ui.dp(ctx, 9), Ui.dp(ctx, 5));
+        Button pasteImgBtn = Ui.smallButton(ctx, "相册", Ui.BODY);
         LinearLayout.LayoutParams pblp = Ui.lpWrapWrap();
-        pblp.leftMargin = Ui.dp(ctx, 5);
+        pblp.leftMargin = Ui.dp(ctx, 6);
         optRow.addView(pasteImgBtn, pblp);
         pasteImgBtn.setOnClickListener(v -> host.pickImages());
-        composerCard.addView(optRow, Ui.lpMatchWrap());
+        composerBody.addView(optRow, Ui.lpMatchWrap());
 
         LinearLayout actionRow = Ui.row(ctx);
         actionRow.setGravity(Gravity.END);
-        actionRow.setPadding(Ui.dp(ctx, 8), 0, Ui.dp(ctx, 8), Ui.dp(ctx, 6));
+        actionRow.setPadding(0, Ui.dp(ctx, 6), 0, 0);
         Button queueBtn = Ui.ghostButton(ctx, "入队列");
         queueBtn.setOnClickListener(v -> submit(true));
         actionRow.addView(queueBtn);
@@ -189,13 +203,16 @@ final class TasksView {
         sblp.leftMargin = Ui.dp(ctx, 8);
         actionRow.addView(sendBtn, sblp);
         sendBtn.setOnClickListener(v -> submit(false));
-        composerCard.addView(actionRow, Ui.lpMatchWrap());
+        composerBody.addView(actionRow, Ui.lpMatchWrap());
+        composerCard.addView(composerBody, new MaterialCardView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         root.addView(composerCard);
 
         // 暂存队列条
         queueBar = Ui.row(ctx);
-        queueBar.setPadding(Ui.dp(ctx, 14), 0, Ui.dp(ctx, 14), Ui.dp(ctx, 4));
-        queueInfo = Ui.text(ctx, "", 10.5f, Ui.MUTED);
+        queueBar.setBackground(Ui.rounded(0xFF15211E, 0xFF24443D, 10, ctx));
+        queueBar.setPadding(Ui.dp(ctx, 10), Ui.dp(ctx, 5), Ui.dp(ctx, 6), Ui.dp(ctx, 5));
+        queueInfo = Ui.text(ctx, "", 10.5f, Ui.BODY);
         queueBar.addView(queueInfo, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         autoBtn = Ui.smallButton(ctx, "自动执行", Ui.TEXT);
         autoBtn.setOnClickListener(v -> host.setTaskAutoRun(!host.state().autoRun));
@@ -212,13 +229,15 @@ final class TasksView {
             } catch (Exception ignored) {}
             host.send(m);
         });
-        root.addView(queueBar, Ui.lpMatchWrap());
+        LinearLayout.LayoutParams qblp = Ui.lpMatchWrap();
+        qblp.setMargins(Ui.dp(ctx, 12), Ui.dp(ctx, 2), Ui.dp(ctx, 12), Ui.dp(ctx, 4));
+        root.addView(queueBar, qblp);
 
         // 筛选条
         filterScroll = new HorizontalScrollView(ctx);
         filterScroll.setHorizontalScrollBarEnabled(false);
         filterRow = Ui.row(ctx);
-        filterRow.setPadding(Ui.dp(ctx, 12), 0, Ui.dp(ctx, 12), Ui.dp(ctx, 4));
+        filterRow.setPadding(Ui.dp(ctx, 12), Ui.dp(ctx, 4), Ui.dp(ctx, 12), Ui.dp(ctx, 6));
         filterScroll.addView(filterRow, new HorizontalScrollView.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         root.addView(filterScroll, Ui.lpMatchWrap());
 
@@ -590,11 +609,12 @@ final class TasksView {
             final String key = d[0];
             int count = s.count(key);
             boolean on = key.equals(filter);
-            Button b = Ui.smallButton(ctx, d[1] + " " + count, on ? Ui.TEXT : Ui.MUTED);
-            b.setBackground(Ui.rounded(on ? Ui.ACCENT_SOFT : Ui.INPUT, on ? 0xFF3B6CB5 : Ui.LINE, 8, ctx));
-            b.setPadding(Ui.dp(ctx, 9), Ui.dp(ctx, 5), Ui.dp(ctx, 9), Ui.dp(ctx, 5));
+            Button b = Ui.smallButton(ctx, d[1] + " " + count, on ? Ui.ACCENT_TEXT : Ui.MUTED);
+            Ui.styleButton(b, on ? Ui.ACCENT_SOFT : Ui.PANEL,
+                    on ? Ui.alpha(Ui.ACCENT, 0x99) : Ui.LINE, 999);
+            b.setPadding(Ui.dp(ctx, 11), Ui.dp(ctx, 6), Ui.dp(ctx, 11), Ui.dp(ctx, 6));
             LinearLayout.LayoutParams lp = Ui.lpWrapWrap();
-            lp.rightMargin = Ui.dp(ctx, 5);
+            lp.rightMargin = Ui.dp(ctx, 6);
             filterRow.addView(b, lp);
             b.setOnClickListener(v -> {
                 if (key.equals(filter)) return;
@@ -646,47 +666,51 @@ final class TasksView {
         return n.endsWith(".md") || n.endsWith(".markdown") || n.endsWith(".mdx");
     }
 
-    private LinearLayout buildCard(JSONObject t) {
+    private View buildCard(JSONObject t) {
         final String id = t.optString("id", "");
         final String st = t.optString("status", "");
-        LinearLayout card = Ui.column(ctx);
-        card.setBackground(Ui.rounded(Ui.PANEL, statusStroke(st), 10, ctx));
-        card.setPadding(Ui.dp(ctx, 9), Ui.dp(ctx, 6), Ui.dp(ctx, 9), Ui.dp(ctx, 6));
+        LinearLayout body = Ui.column(ctx);
+        body.setPadding(Ui.dp(ctx, 12), Ui.dp(ctx, 9), Ui.dp(ctx, 12), Ui.dp(ctx, 9));
+        MaterialCardView card = Ui.card(ctx);
         LinearLayout.LayoutParams clp = Ui.lpMatchWrap();
-        clp.bottomMargin = Ui.dp(ctx, 6);
+        clp.bottomMargin = Ui.dp(ctx, 8);
         card.setLayoutParams(clp);
+        // 签名细节：卡片左侧状态轨（颜色=任务状态），扫一眼就能分辨进行中/待验收/需处理/已完成
+        View rail = new View(ctx);
+        rail.setBackground(Ui.rounded(statusColor(st), 0, 99, ctx));
+        MaterialCardView.LayoutParams railLp = new MaterialCardView.LayoutParams(Ui.dp(ctx, 3), Ui.dp(ctx, 38));
+        railLp.gravity = Gravity.LEFT | Gravity.TOP;
+        railLp.topMargin = Ui.dp(ctx, 11);
+        card.addView(rail, railLp);
 
         // 第一行：状态 / 项目 / 时间 / 关闭
         LinearLayout top = Ui.row(ctx);
-        TextView chip = Ui.bold(ctx, "● " + statusLabel(st), 10f, statusColor(st));
+        TextView chip = Ui.badge(ctx, statusLabel(st), statusColor(st));
         top.addView(chip);
         TextView proj = Ui.text(ctx, projectLabel(t), 10f, Ui.MUTED);
         proj.setPadding(Ui.dp(ctx, 8), 0, 0, 0);
         proj.setSingleLine(true);
         proj.setEllipsize(TextUtils.TruncateAt.END);
         top.addView(proj, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        TextView time = Ui.text(ctx, fmtTime(t.optString("createdAt", "")), 10f, Ui.DIM);
+        TextView time = Ui.text(ctx, fmtTime(t.optString("createdAt", "")), 9.5f, Ui.DIM);
         top.addView(time);
         if (!"running".equals(st) && !"waiting".equals(st) && !"committing".equals(st)) {
-            Button del = Ui.smallButton(ctx, "×", Ui.MUTED);
-            del.setMinWidth(Ui.dp(ctx, 30));
-            del.setMinimumWidth(Ui.dp(ctx, 30));
-            del.setPadding(Ui.dp(ctx, 8), Ui.dp(ctx, 2), Ui.dp(ctx, 8), Ui.dp(ctx, 2));
+            Button del = Ui.circleButton(ctx, "×", Ui.MUTED);
             LinearLayout.LayoutParams dlp = Ui.lpWrapWrap();
             dlp.leftMargin = Ui.dp(ctx, 6);
             top.addView(del, dlp);
             del.setOnClickListener(v -> dismissTask(id));
         }
-        card.addView(top, Ui.lpMatchWrap());
+        body.addView(top, Ui.lpMatchWrap());
 
         // 需求正文
-        TextView text = Ui.text(ctx, t.optString("text", ""), 11f, Ui.TEXT);
+        TextView text = Ui.text(ctx, t.optString("text", ""), 11.5f, Ui.TEXT);
         boolean exp = expandedIds.contains(id);
         text.setMaxLines(exp ? 200 : 3);
         text.setEllipsize(exp ? null : TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams tlp = Ui.lpMatchWrap();
         tlp.topMargin = Ui.dp(ctx, 6);
-        card.addView(text, tlp);
+        body.addView(text, tlp);
         text.setOnClickListener(v -> {
             if (expandedIds.contains(id)) expandedIds.remove(id);
             else expandedIds.add(id);
@@ -696,21 +720,21 @@ final class TasksView {
         // 结果块
         String summary = Ui.str(t, "summary");
         String reason = Ui.str(t, "reason");
-        String body = !summary.isEmpty() ? summary : reason;
-        if (!body.isEmpty()) {
+        String resultBody = !summary.isEmpty() ? summary : reason;
+        if (!resultBody.isEmpty()) {
             LinearLayout block = Ui.column(ctx);
             int blockBg;
             int blockBorder;
             switch (st) {
-                case "review": blockBg = 0xFF262235; blockBorder = 0xFF54478A; break;
+                case "review": blockBg = 0xFF221F33; blockBorder = 0xFF4D4480; break;
                 case "needs_human":
                 case "failed":
-                case "interrupted": blockBg = 0xFF2B2418; blockBorder = 0xFF6B5A2A; break;
-                case "done": blockBg = 0xFF1D2B29; blockBorder = 0xFF2B4A44; break;
-                default: blockBg = 0xFF20242B; blockBorder = 0xFF2F5A8A; break;
+                case "interrupted": blockBg = 0xFF2A2318; blockBorder = 0xFF6A5630; break;
+                case "done": blockBg = 0xFF162723; blockBorder = 0xFF275046; break;
+                default: blockBg = 0xFF18202B; blockBorder = 0xFF2E4C70; break;
             }
-            block.setBackground(Ui.rounded(blockBg, blockBorder, 8, ctx));
-            block.setPadding(Ui.dp(ctx, 8), Ui.dp(ctx, 5), Ui.dp(ctx, 8), Ui.dp(ctx, 5));
+            block.setBackground(Ui.rounded(blockBg, blockBorder, 10, ctx));
+            block.setPadding(Ui.dp(ctx, 10), Ui.dp(ctx, 7), Ui.dp(ctx, 10), Ui.dp(ctx, 7));
             LinearLayout.LayoutParams blp = Ui.lpMatchWrap();
             blp.topMargin = Ui.dp(ctx, 8);
             block.setLayoutParams(blp);
@@ -719,10 +743,10 @@ final class TasksView {
             else if ("failed".equals(st)) bTitle = "失败原因";
             else if ("interrupted".equals(st)) bTitle = "已中断";
             else if ("review".equals(st)) bTitle = "验收摘要";
-            else if ("done".equals(st)) bTitle = "已完成";
+            else if ("done".equals(st)) bTitle = "执行结果";
             else bTitle = "运行摘要";
-            block.addView(Ui.bold(ctx, bTitle, 11f, statusColor(st)));
-            TextView bText = Ui.text(ctx, body, 10.5f, Ui.BODY);
+            block.addView(Ui.bold(ctx, bTitle, 10.5f, statusColor(st)));
+            TextView bText = Ui.text(ctx, resultBody, 10.5f, Ui.BODY);
             boolean bexp = expandedBlockIds.contains(id);
             bText.setMaxLines(bexp ? 200 : 4);
             bText.setEllipsize(bexp ? null : TextUtils.TruncateAt.END);
@@ -733,7 +757,7 @@ final class TasksView {
                 else expandedBlockIds.add(id);
                 scheduleRender(true);
             });
-            card.addView(block);
+            body.addView(block);
         }
 
         // 验收证据
@@ -760,7 +784,7 @@ final class TasksView {
                 for (String name : images) {
                     ImageView iv = new ImageView(ctx);
                     iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                    iv.setBackground(Ui.rounded(Ui.INPUT, Ui.LINE, 6, ctx));
+                    iv.setBackground(Ui.rounded(Ui.INPUT, Ui.LINE, 8, ctx));
                     String url = host.evidenceUrl(id, name);
                     loadImage(url, iv, 320);
                     LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(Ui.dp(ctx, 84), Ui.dp(ctx, 56));
@@ -775,8 +799,9 @@ final class TasksView {
                 LinearLayout fileRow = Ui.column(ctx);
                 fileRow.setPadding(0, Ui.dp(ctx, 4), 0, 0);
                 for (String name : files) {
-                    Button fb = Ui.smallButton(ctx, name + (isMdFile(name) ? "  · 预览" : ""), 0xFFCFD6E2);
+                    Button fb = Ui.smallButton(ctx, name + (isMdFile(name) ? "  · 预览" : ""), Ui.BODY);
                     fb.setTypeface(Typeface.DEFAULT);
+                    Ui.styleButton(fb, Ui.INPUT, Ui.LINE, 10);
                     LinearLayout.LayoutParams flp = Ui.lpMatchWrap();
                     flp.topMargin = Ui.dp(ctx, 4);
                     fileRow.addView(fb, flp);
@@ -784,7 +809,7 @@ final class TasksView {
                 }
                 evBox.addView(fileRow, Ui.lpMatchWrap());
             }
-            card.addView(evBox);
+            body.addView(evBox);
         }
 
         // git / 归档信息
@@ -793,7 +818,7 @@ final class TasksView {
             boolean clean = git.optBoolean("clean", true);
             TextView gt = Ui.text(ctx, clean ? "工作区干净" : "工作区有改动待提交", 11f, clean ? Ui.MUTED : Ui.WARN);
             gt.setPadding(0, Ui.dp(ctx, 6), 0, 0);
-            card.addView(gt);
+            body.addView(gt);
         }
         if ("done".equals(st)) {
             JSONObject archive = t.optJSONObject("archive");
@@ -805,7 +830,7 @@ final class TasksView {
                         : ("已自动归档：" + (dir.isEmpty() ? title : dir));
                 TextView at = Ui.text(ctx, line, 10.5f, failed ? Ui.WARN : Ui.DIM);
                 at.setPadding(0, Ui.dp(ctx, 4), 0, 0);
-                card.addView(at);
+                body.addView(at);
             }
         }
 
@@ -859,7 +884,9 @@ final class TasksView {
             foot.addView(open, olp);
             open.setOnClickListener(v -> host.openSession(sessionId));
         }
-        if (foot.getChildCount() > 0) card.addView(foot, Ui.lpMatchWrap());
+        if (foot.getChildCount() > 0) body.addView(foot, Ui.lpMatchWrap());
+        card.addView(body, new MaterialCardView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return card;
     }
 
@@ -904,21 +931,23 @@ final class TasksView {
     }
 
     private void showForkDialog(JSONObject t) {
-        EditText input = Ui.input(ctx, "输入新的需求（会 fork 新会话带上原对话历史）", 14, false);
+        Ui.Field forkField = Ui.field(ctx, "输入新的需求（会 fork 新会话带上原对话历史）", 14, false);
+        EditText input = forkField.edit;
         input.setMinLines(3);
         input.setMaxLines(6);
+        input.setGravity(Gravity.TOP | Gravity.START);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         LinearLayout box = Ui.column(ctx);
-        box.setPadding(Ui.dp(ctx, 18), Ui.dp(ctx, 8), Ui.dp(ctx, 18), 0);
+        box.setPadding(Ui.dp(ctx, 22), Ui.dp(ctx, 8), Ui.dp(ctx, 22), 0);
         TextView orig = Ui.text(ctx, "原需求参考：" + t.optString("text", ""), 12, Ui.MUTED);
         orig.setMaxLines(3);
         orig.setEllipsize(TextUtils.TruncateAt.END);
         box.addView(orig);
         LinearLayout.LayoutParams ilp = Ui.lpMatchWrap();
-        ilp.topMargin = Ui.dp(ctx, 10);
-        box.addView(input, ilp);
+        ilp.topMargin = Ui.dp(ctx, 12);
+        box.addView(forkField.til, ilp);
 
-        AlertDialog dlg = new AlertDialog.Builder(ctx)
+        AlertDialog dlg = new MaterialAlertDialogBuilder(ctx)
                 .setTitle("继续对话（fork 新会话）")
                 .setView(box)
                 .setPositiveButton("开始", null)
@@ -930,16 +959,52 @@ final class TasksView {
                 host.toast("请输入新的需求");
                 return;
             }
+            final int reqId = ++forkReqSeq;
+            pendingForkReqId = reqId;
             JSONObject m = new JSONObject();
             try {
                 m.put("type", "task_fork");
                 m.put("id", t.optString("id", ""));
                 m.put("text", text);
+                m.put("reqId", reqId);
             } catch (Exception ignored) {}
             host.send(m);
             dlg.dismiss();
+            busyDlg = Ui.showBusy(ctx, "正在 Fork 新会话，请稍候…");
+            busyTimeout = () -> {
+                if (pendingForkReqId != reqId) return;
+                pendingForkReqId = 0;
+                dismissForkBusy();
+                host.toast("Fork 超时：电脑端没有响应，请稍后重试");
+            };
+            ui.postDelayed(busyTimeout, 30000);
         }));
         dlg.show();
+    }
+
+    private void dismissForkBusy() {
+        if (busyTimeout != null) {
+            ui.removeCallbacks(busyTimeout);
+            busyTimeout = null;
+        }
+        if (busyDlg != null) {
+            try { busyDlg.dismiss(); } catch (Exception ignored) {}
+            busyDlg = null;
+        }
+    }
+
+    /** MainActivity 分发 task_forked 回包：关闭加载框并提示成功/失败。 */
+    void onTaskForked(JSONObject msg) {
+        int reqId = msg.optInt("reqId", 0);
+        if (pendingForkReqId == 0 || reqId != pendingForkReqId) return;
+        pendingForkReqId = 0;
+        dismissForkBusy();
+        if (msg.optBoolean("ok", false)) {
+            host.toast("已 Fork 新会话（带原对话历史）");
+        } else {
+            String err = Ui.str(msg, "error");
+            host.toast(err.isEmpty() ? "继续对话失败" : err);
+        }
     }
 
     /** 按需下采样解码（缩略图 320px / 大图预览 2000px），避免多张 1272×2800 原图把内存吃爆。 */
@@ -1108,7 +1173,7 @@ final class TasksView {
                 int pad = Ui.dp(ctx, 14);
                 tv.setPadding(pad, pad, pad, pad);
                 sv.addView(tv, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-                new AlertDialog.Builder(ctx)
+                new MaterialAlertDialogBuilder(ctx)
                         .setTitle(name)
                         .setView(sv)
                         .setPositiveButton("关闭", null)

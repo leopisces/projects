@@ -98,6 +98,21 @@ final class AppState {
         tasks.add(t);
     }
 
+    /** 新会话插到列表最前（与服务端列表按最新排序一致，Fork/新建后一眼能看到）。返回是否新增。 */
+    boolean upsertSessionNewest(JSONObject s) {
+        if (s == null) return false;
+        String id = s.optString("id");
+        if (id.isEmpty()) return false;
+        for (int i = 0; i < sessions.size(); i++) {
+            if (id.equals(sessions.get(i).optString("id"))) {
+                sessions.set(i, s);
+                return false;
+            }
+        }
+        sessions.add(0, s);
+        return true;
+    }
+
     void upsertSession(JSONObject s) {
         if (s == null) return;
         String id = s.optString("id");

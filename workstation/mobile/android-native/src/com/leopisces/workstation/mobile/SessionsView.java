@@ -20,6 +20,11 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import androidx.appcompat.app.AlertDialog;
+
+import com.google.android.material.card.MaterialCardView;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+
 import org.json.JSONObject;
 
 /** 会话页：原生列表 + 原始终端详情（NativeTerminalView，不走 WebView）。 */
@@ -29,6 +34,7 @@ final class SessionsView {
         void send(JSONObject msg);
         void toast(String msg);
         void onOpenSessionRequested(String sessionId);
+        void pickImages();
     }
 
     private static final String[] KEY_LABELS = {"Esc", "Tab", "^C", "↑", "↓", "←", "→", "滚上", "滚下", "回车", "删除"};
@@ -49,6 +55,10 @@ final class SessionsView {
     private final TextView bannerText;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private Runnable resizeDebounce = null;
+    private AlertDialog busyDlg = null;
+    private Runnable busyTimeout = null;
+    private int reqSeq = 0;
+    private int pendingForkReqId = 0;
 
     private String detailId = null;
     private boolean attached = false;
@@ -76,14 +86,14 @@ final class SessionsView {
         detailView.setBackgroundColor(Ui.BG);
         detailView.setVisibility(View.GONE);
         LinearLayout header = Ui.row(ctx);
-        header.setBackgroundColor(Ui.PANEL);
-        header.setPadding(Ui.dp(ctx, 6), Ui.dp(ctx, 5), Ui.dp(ctx, 10), Ui.dp(ctx, 5));
-        Button back = Ui.smallButton(ctx, "← 返回", Ui.TEXT);
+        header.setBackgroundColor(Ui.HEADER);
+        header.setPadding(Ui.dp(ctx, 8), Ui.dp(ctx, 7), Ui.dp(ctx, 10), Ui.dp(ctx, 7));
+        Button back = Ui.smallButton(ctx, "← 返回", Ui.BODY);
         back.setOnClickListener(v -> handleBack());
         header.addView(back);
         LinearLayout titleCol = Ui.column(ctx);
         titleCol.setPadding(Ui.dp(ctx, 10), 0, 0, 0);
-        detailTitle = Ui.bold(ctx, "", 11.5f, Ui.TEXT);
+        detailTitle = Ui.bold(ctx, "", 12.5f, Ui.TEXT);
         detailTitle.setSingleLine(true);
         detailTitle.setEllipsize(TextUtils.TruncateAt.END);
         detailSub = Ui.text(ctx, "", 10f, Ui.MUTED);
@@ -93,12 +103,13 @@ final class SessionsView {
         titleCol.addView(detailSub);
         header.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         detailView.addView(header, Ui.lpMatchWrap());
+        detailView.addView(Ui.divider(ctx, Ui.LINE));
 
         FrameLayout termWrap = new FrameLayout(ctx);
         terminal = new NativeTerminalView(ctx);
         termWrap.addView(terminal, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         banner = Ui.column(ctx);
-        banner.setBackground(Ui.rounded(0xF21B1C20, Ui.LINE_STRONG, 10, ctx));
+        banner.setBackground(Ui.rounded(0xF2181C24, Ui.LINE_STRONG, 12, ctx));
         banner.setPadding(Ui.dp(ctx, 10), Ui.dp(ctx, 7), Ui.dp(ctx, 10), Ui.dp(ctx, 7));
         bannerText = Ui.text(ctx, "", 10.5f, Ui.TEXT);
         banner.addView(bannerText);
@@ -120,19 +131,28 @@ final class SessionsView {
         // 辅助按键条
         HorizontalScrollView keyScroll = new HorizontalScrollView(ctx);
         keyScroll.setHorizontalScrollBarEnabled(false);
-        keyScroll.setBackgroundColor(0xFF17181C);
+        keyScroll.setBackgroundColor(0xFF12151B);
         LinearLayout keyRow = Ui.row(ctx);
-        keyRow.setPadding(Ui.dp(ctx, 6), Ui.dp(ctx, 6), Ui.dp(ctx, 6), Ui.dp(ctx, 6));
+        keyRow.setPadding(Ui.dp(ctx, 8), Ui.dp(ctx, 7), Ui.dp(ctx, 8), Ui.dp(ctx, 7));
+        Button photoBtn = Ui.button(ctx, "相册", Ui.ACCENT_SOFT, Ui.ACCENT_TEXT, 10.5f);
+        Ui.styleButton(photoBtn, Ui.ACCENT_SOFT, Ui.alpha(Ui.ACCENT, 0x99), 10);
+        photoBtn.setPadding(Ui.dp(ctx, 11), Ui.dp(ctx, 4), Ui.dp(ctx, 11), Ui.dp(ctx, 4));
+        photoBtn.setMinHeight(Ui.dp(ctx, 30));
+        photoBtn.setMinimumHeight(Ui.dp(ctx, 30));
+        photoBtn.setOnClickListener(v -> host.pickImages());
+        LinearLayout.LayoutParams photoLp = Ui.lpWrapWrap();
+        photoLp.rightMargin = Ui.dp(ctx, 6);
+        keyRow.addView(photoBtn, photoLp);
         for (int i = 0; i < KEY_LABELS.length; i++) {
             final String seq = KEY_SEQS[i];
-            Button kb = Ui.button(ctx, KEY_LABELS[i], Ui.RAISED, Ui.TEXT, 10.5f);
-            kb.setPadding(Ui.dp(ctx, 8), Ui.dp(ctx, 4), Ui.dp(ctx, 8), Ui.dp(ctx, 4));
-            kb.setMinHeight(Ui.dp(ctx, 27));
-            kb.setMinimumHeight(Ui.dp(ctx, 27));
-            kb.setMinimumWidth(Ui.dp(ctx, 40));
+            Button kb = Ui.button(ctx, KEY_LABELS[i], Ui.RAISED, Ui.BODY, 10.5f);
+            kb.setPadding(Ui.dp(ctx, 10), Ui.dp(ctx, 4), Ui.dp(ctx, 10), Ui.dp(ctx, 4));
+            kb.setMinHeight(Ui.dp(ctx, 30));
+            kb.setMinimumHeight(Ui.dp(ctx, 30));
+            kb.setMinimumWidth(Ui.dp(ctx, 42));
             kb.setOnClickListener(v -> sendKey(seq));
             LinearLayout.LayoutParams klp = Ui.lpWrapWrap();
-            klp.rightMargin = Ui.dp(ctx, 5);
+            klp.rightMargin = Ui.dp(ctx, 6);
             keyRow.addView(kb, klp);
         }
         keyScroll.addView(keyRow, new HorizontalScrollView.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -174,6 +194,22 @@ final class SessionsView {
                 ui.postDelayed(resizeDebounce, 220);
             }
         });
+    }
+
+    /** 会话里上传照片后：把电脑上的文件路径插入当前终端输入行（不自动回车，用户可继续输入说明后发送）。 */
+    boolean insertPathIntoTerminal(String path) {
+        if (detailId == null || detailView.getVisibility() != View.VISIBLE) return false;
+        if (path == null || path.isEmpty()) return false;
+        final String add = path.contains(" ") ? "\"" + path + "\"" : path;
+        sendPtyInput(add + " ");
+        ui.post(() -> {
+            try {
+                terminal.requestFocus();
+                InputMethodManager imm = (InputMethodManager) ctx.getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (imm != null) imm.showSoftInput(terminal, InputMethodManager.SHOW_IMPLICIT);
+            } catch (Exception ignored) {}
+        });
+        return true;
     }
 
     private void sendKey(String seq) {
@@ -248,10 +284,17 @@ final class SessionsView {
         renderedOnce = true;
         listBox.removeAllViews();
         AppState s = host.state();
+        LinearLayout head = Ui.row(ctx);
+        head.setPadding(Ui.dp(ctx, 2), Ui.dp(ctx, 6), Ui.dp(ctx, 2), Ui.dp(ctx, 10));
+        head.addView(Ui.bold(ctx, "会话", 16f, Ui.TEXT));
+        head.addView(new View(ctx), new LinearLayout.LayoutParams(0, 1, 1));
+        head.addView(Ui.text(ctx, "共 " + s.sessionTotal + " 个", 10.5f, Ui.MUTED));
+        listBox.addView(head, Ui.lpMatchWrap());
         if (s.sessions.isEmpty()) {
-            TextView empty = Ui.text(ctx, "还没有会话\n点左侧「需求」派发一条需求，或在电脑端新建会话", 13, Ui.MUTED);
+            TextView empty = Ui.text(ctx, "还没有会话\n点下方「需求」派发一条需求，或在电脑端新建会话", 12.5f, Ui.MUTED);
             empty.setGravity(Gravity.CENTER);
-            empty.setPadding(0, Ui.dp(ctx, 60), 0, Ui.dp(ctx, 20));
+            empty.setLineSpacing(Ui.dp(ctx, 4), 1.0f);
+            empty.setPadding(0, Ui.dp(ctx, 64), 0, Ui.dp(ctx, 20));
             listBox.addView(empty);
             return;
         }
@@ -260,22 +303,22 @@ final class SessionsView {
             if (id.isEmpty()) continue;
             JSONObject task = s.taskBySession(id);
             LinearLayout row = Ui.row(ctx);
-            row.setBackground(Ui.rounded(Ui.PANEL, 0, 9, ctx));
-            row.setPadding(Ui.dp(ctx, 10), Ui.dp(ctx, 8), Ui.dp(ctx, 9), Ui.dp(ctx, 8));
+            row.setPadding(Ui.dp(ctx, 12), Ui.dp(ctx, 11), Ui.dp(ctx, 8), Ui.dp(ctx, 11));
+            MaterialCardView rowCard = Ui.card(ctx);
             LinearLayout.LayoutParams rlp = Ui.lpMatchWrap();
-            rlp.bottomMargin = Ui.dp(ctx, 5);
-            row.setLayoutParams(rlp);
+            rlp.bottomMargin = Ui.dp(ctx, 8);
+            rowCard.setLayoutParams(rlp);
 
             View dot = new View(ctx);
             boolean alive = session.optBoolean("alive", false);
-            dot.setBackground(Ui.pill(alive ? Ui.RUN : 0xFF4B4E57, 0, ctx));
+            dot.setBackground(Ui.pill(alive ? Ui.RUN : 0xFF454B56, 0, ctx));
             LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(Ui.dp(ctx, 8), Ui.dp(ctx, 8));
-            dlp.rightMargin = Ui.dp(ctx, 9);
+            dlp.rightMargin = Ui.dp(ctx, 10);
             row.addView(dot, dlp);
 
             LinearLayout meta = Ui.column(ctx);
             String name = task != null ? task.optString("text", "") : session.optString("name", "");
-            TextView nameView = Ui.text(ctx, name.isEmpty() ? "新会话" : name, 11.5f, Ui.TEXT);
+            TextView nameView = Ui.medium(ctx, name.isEmpty() ? "新会话" : name, 12.5f, Ui.TEXT);
             nameView.setMaxLines(2);
             nameView.setEllipsize(TextUtils.TruncateAt.END);
             meta.addView(nameView);
@@ -286,8 +329,18 @@ final class SessionsView {
             subView.setPadding(0, Ui.dp(ctx, 2), 0, 0);
             meta.addView(subView);
             row.addView(meta, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            final String rowName = name.isEmpty() ? "会话" : name;
+            Button menuBtn = Ui.circleButton(ctx, "⋯", Ui.MUTED);
+            menuBtn.setTextSize(16f);
+            LinearLayout.LayoutParams menuLp = Ui.lpWrapWrap();
+            menuLp.leftMargin = Ui.dp(ctx, 4);
+            row.addView(menuBtn, menuLp);
             row.setOnClickListener(v -> openSession(id));
-            listBox.addView(row);
+            menuBtn.setOnClickListener(v -> showSessionMenu(id, rowName, alive));
+            row.setOnLongClickListener(v -> { showSessionMenu(id, rowName, alive); return true; });
+            rowCard.addView(row, new MaterialCardView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            listBox.addView(rowCard);
         }
         if (s.sessionCursor < s.sessionTotal) {
             int more = Math.max(0, s.sessionTotal - s.sessionCursor);
@@ -309,6 +362,114 @@ final class SessionsView {
             mlp.topMargin = Ui.dp(ctx, 8);
             listBox.addView(moreBtn, mlp);
         }
+    }
+
+    /** 会话操作菜单：Fork 会话 / 关闭会话 / 删除会话（和 PC 端右键菜单对齐）。 */
+    private void showSessionMenu(String id, String name, boolean alive) {
+        String[] items = {"Fork 会话（带原会话历史）", "关闭会话", "删除会话"};
+        new MaterialAlertDialogBuilder(ctx)
+                .setTitle(name)
+                .setItems(items, (d, which) -> {
+                    if (which == 0) forkSession(id);
+                    else if (which == 1) closeSession(id, name, alive);
+                    else confirmDeleteSession(id, name);
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void closeSession(String id, String name, boolean alive) {
+        if (!alive) {
+            host.toast("会话「" + name + "」已经关闭了，点它可重新打开");
+            return;
+        }
+        JSONObject m = new JSONObject();
+        try {
+            m.put("type", "session_close");
+            m.put("id", id);
+        } catch (Exception ignored) {}
+        host.send(m);
+        host.toast("已关闭会话「" + name + "」，再点会话可重新打开");
+    }
+
+    private void confirmDeleteSession(String id, String name) {
+        new MaterialAlertDialogBuilder(ctx)
+                .setTitle("删除会话")
+                .setMessage("删除会话「" + name + "」并结束其中的终端？")
+                .setPositiveButton("删除", (d, w) -> {
+                    JSONObject m = new JSONObject();
+                    try {
+                        m.put("type", "delete");
+                        m.put("id", id);
+                    } catch (Exception ignored) {}
+                    host.send(m);
+                    host.toast("已删除会话「" + name + "」");
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void dismissBusy() {
+        if (busyTimeout != null) {
+            ui.removeCallbacks(busyTimeout);
+            busyTimeout = null;
+        }
+        if (busyDlg != null) {
+            try { busyDlg.dismiss(); } catch (Exception ignored) {}
+            busyDlg = null;
+        }
+    }
+
+    /** 会话 Fork：立即弹「正在 Fork」加载框，服务端回包后自动打开新会话（避免点了像卡住）。 */
+    private void forkSession(String id) {
+        if (busyDlg != null) return;
+        final int reqId = ++reqSeq;
+        pendingForkReqId = reqId;
+        busyDlg = Ui.showBusy(ctx, "正在 Fork 新会话，请稍候…");
+        busyTimeout = () -> {
+            if (pendingForkReqId != reqId) return;
+            pendingForkReqId = 0;
+            dismissBusy();
+            host.toast("Fork 超时：电脑端没有响应，请稍后重试");
+        };
+        ui.postDelayed(busyTimeout, 30000);
+        JSONObject m = new JSONObject();
+        try {
+            m.put("type", "session_fork");
+            m.put("id", id);
+            m.put("reqId", reqId);
+        } catch (Exception ignored) {}
+        host.send(m);
+    }
+
+    /** MainActivity 分发 session_forked 回包：关闭加载框、打开新会话或提示失败原因。 */
+    void onSessionForked(JSONObject msg) {
+        int reqId = msg.optInt("reqId", 0);
+        if (pendingForkReqId == 0 || reqId != pendingForkReqId) return;
+        pendingForkReqId = 0;
+        dismissBusy();
+        JSONObject s = msg.optJSONObject("session");
+        if (msg.optBoolean("ok", false) && s != null) {
+            host.toast("已 Fork 新会话（带原会话历史），原会话保持不动");
+            openSession(s.optString("id"));
+        } else {
+            String err = Ui.str(msg, "error");
+            host.toast(err.isEmpty() ? "Fork 会话失败" : err);
+        }
+    }
+
+    /** 会话被删除（可能来自手机端或电脑端）：若正看着这个会话的终端，退回会话列表。 */
+    void onSessionDeleted(String id) {
+        if (id == null || detailId == null || !detailId.equals(id)) return;
+        hideKeyboard();
+        detailId = null;
+        attached = false;
+        frozen = false;
+        awaitingReset = false;
+        terminal.reset();
+        banner.setVisibility(View.GONE);
+        detailView.setVisibility(View.GONE);
+        listScroll.setVisibility(View.VISIBLE);
     }
 
     /** 打开某个会话的终端详情（外部比如需求卡片「打开会话」也走这里）。 */
