@@ -41,7 +41,8 @@ public class MainActivity extends Activity {
     private static final String KEY_BASE = "base_url";
     private static final String KEY_TOKEN = "token";
     private static final int REQ_FILE = 2001;
-    public static final String APP_VERSION = "2.0.1";
+    private static final int REQ_IMAGE = 2002;
+    public static final String APP_VERSION = "2.0.4";
 
     private final AppState state = new AppState();
     private final WsClient ws = new WsClient();
@@ -164,12 +165,13 @@ public class MainActivity extends Activity {
 
             @Override
             public void pickAttachment() {
-                pickAttachment();
+                // 必须显式写 MainActivity.this，否则会递归调用匿名类自己的 pickAttachment() 导致 StackOverflowError
+                MainActivity.this.pickAttachment();
             }
 
             @Override
-            public void pasteClipboardImage() {
-                pasteClipboardImage();
+            public void pickImages() {
+                MainActivity.this.pickImages();
             }
 
             @Override
@@ -711,18 +713,44 @@ public class MainActivity extends Activity {
         intent.setType("*/*");
         intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
         try {
-            startActivityForResult(Intent.createChooser(intent, "选择图片 / 文件"), REQ_FILE);
+            startActivityForResult(Intent.createChooser(intent, "选择文件"), REQ_FILE);
         } catch (Exception e) {
             toast("无法打开文件选择器");
         }
     }
 
+    /** 手机端从相册选图：Android 13+ 用系统照片选择器，旧系统回退到 image/* 文件选择。 */
+    private void pickImages() {
+        Intent intent;
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            intent = new Intent("android.provider.action.PICK_IMAGES");
+            intent.setType("image/*");
+            intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            intent.putExtra("android.provider.extra.PICK_IMAGES_MAX", 10);
+        } else {
+            intent = new Intent(Intent.ACTION_GET_CONTENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("image/*");
+            intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        }
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                startActivityForResult(intent, REQ_IMAGE);
+            } else {
+                startActivityForResult(Intent.createChooser(intent, "选择照片"), REQ_IMAGE);
+            }
+        } catch (Exception e) {
+            toast("无法打开相册");
+        }
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        if (requestCode != REQ_FILE) {
+        if (requestCode != REQ_FILE && requestCode != REQ_IMAGE) {
             super.onActivityResult(requestCode, resultCode, data);
             return;
         }
+        final boolean imageMode = requestCode == REQ_IMAGE;
         if (resultCode != RESULT_OK || data == null) return;
         final List<Uri> uris = new ArrayList<>();
         if (data.getClipData() != null && data.getClipData().getItemCount() > 0) {
@@ -759,81 +787,13 @@ public class MainActivity extends Activity {
             ui.post(() -> {
                 if (!paths.isEmpty()) {
                     for (String p : paths) tasksView.insertIntoDraft(p);
-                    toast("已上传 " + paths.size() + " 个附件，路径已插入需求");
+                    toast(imageMode
+                            ? "已上传 " + paths.size() + " 张图片，路径已插入需求"
+                            : "已上传 " + paths.size() + " 个附件，路径已插入需求");
                 }
                 if (!ferr.isEmpty()) toast(ferr);
             });
         });
-    }
-
-    /** 读取手机剪贴板里的图片（相册/截图里「复制图片」得到的 content URI）→ 上传电脑 → 路径插入需求。 */
-    private void pasteClipboardImage() {
-        try {
-            final android.content.ClipboardManager cm =
-                    (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-            if (cm == null || !cm.hasPrimaryClip()) {
-                toast("剪贴板为空：请先在相册/截图里复制图片");
-                return;
-            }
-            android.content.ClipData clip = cm.getPrimaryClip();
-            if (clip == null || clip.getItemCount() == 0) {
-                toast("剪贴板为空：请先在相册/截图里复制图片");
-                return;
-            }
-            Uri uri = null;
-            for (int i = 0; i < clip.getItemCount() && uri == null; i++) {
-                android.content.ClipData.Item it = clip.getItemAt(i);
-                Uri u = it.getUri();
-                if (u == null && it.getIntent() != null) u = it.getIntent().getData();
-                if (u != null) {
-                    String mime = getContentResolver().getType(u);
-                    if (mime == null || mime.startsWith("image/")) uri = u;
-                }
-            }
-            if (uri == null) {
-                android.content.ClipDescription desc = clip.getDescription();
-                boolean hasImage = false;
-                if (desc != null) {
-                    for (int i = 0; i < desc.getMimeTypeCount(); i++) {
-                        if (desc.getMimeType(i).startsWith("image/")) hasImage = true;
-                    }
-                }
-                if (hasImage) uri = clip.getItemAt(0).getUri();
-            }
-            if (uri == null) {
-                toast("剪贴板里没有图片：请先在相册/截图里点「复制图片」，或直接点「附件」选图");
-                return;
-            }
-            final Uri furi = uri;
-            final String name0 = queryName(furi);
-            final String mime0 = getContentResolver().getType(furi);
-            final String base = state.baseUrl;
-            final String token = state.token;
-            toast("正在上传剪贴板图片…");
-            io.execute(() -> {
-                try {
-                    byte[] bytes = readUri(furi);
-                    if (bytes == null) {
-                        ui.post(() -> toast("读取剪贴板图片失败，请改用「附件」"));
-                        return;
-                    }
-                    String nm = name0 == null || name0.isEmpty() ? "clipboard.png" : name0;
-                    JSONObject r = Api.upload(base, token, nm, mime0, bytes);
-                    ui.post(() -> {
-                        if (r.optBoolean("ok", false) && !r.optString("path", "").isEmpty()) {
-                            tasksView.insertIntoDraft(r.optString("path"));
-                            toast("已上传剪贴板图片，路径已插入需求");
-                        } else {
-                            toast(r.optString("error", "上传失败"));
-                        }
-                    });
-                } catch (Exception e) {
-                    ui.post(() -> toast("读取剪贴板图片失败：" + e.getMessage()));
-                }
-            });
-        } catch (Exception e) {
-            toast("读取剪贴板失败：" + e.getMessage());
-        }
     }
 
     private String queryName(Uri uri) {

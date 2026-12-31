@@ -50,7 +50,7 @@ final class TasksView {
         void toast(String msg);
         void openSession(String sessionId);
         void pickAttachment();
-        void pasteClipboardImage();
+        void pickImages();
         String evidenceUrl(String taskId, String file);
         void setTaskAutoRun(boolean enabled);
     }
@@ -118,7 +118,7 @@ final class TasksView {
         LinearLayout.LayoutParams cclp = Ui.lpMatchWrap();
         cclp.setMargins(Ui.dp(ctx, 12), Ui.dp(ctx, 2), Ui.dp(ctx, 12), Ui.dp(ctx, 6));
         composerCard.setLayoutParams(cclp);
-        composer = Ui.input(ctx, "把需求贴在这里… 多条空一行，或写成列表（1. / -）；可点「附件」/「粘贴图」", 14, false);
+        composer = Ui.input(ctx, "把需求贴在这里… 多条空一行，或写成列表（1. / -）；可点「附件」/「相册」", 14, false);
         composer.setMinLines(2);
         composer.setMaxLines(6);
         composer.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
@@ -170,12 +170,12 @@ final class TasksView {
         ablp.leftMargin = Ui.dp(ctx, 5);
         optRow.addView(attachBtn, ablp);
         attachBtn.setOnClickListener(v -> host.pickAttachment());
-        Button pasteImgBtn = Ui.smallButton(ctx, "粘贴图", Ui.TEXT);
+        Button pasteImgBtn = Ui.smallButton(ctx, "相册", Ui.TEXT);
         pasteImgBtn.setPadding(Ui.dp(ctx, 9), Ui.dp(ctx, 5), Ui.dp(ctx, 9), Ui.dp(ctx, 5));
         LinearLayout.LayoutParams pblp = Ui.lpWrapWrap();
         pblp.leftMargin = Ui.dp(ctx, 5);
         optRow.addView(pasteImgBtn, pblp);
-        pasteImgBtn.setOnClickListener(v -> host.pasteClipboardImage());
+        pasteImgBtn.setOnClickListener(v -> host.pickImages());
         composerCard.addView(optRow, Ui.lpMatchWrap());
 
         LinearLayout actionRow = Ui.row(ctx);
@@ -694,8 +694,8 @@ final class TasksView {
         });
 
         // 结果块
-        String summary = t.optString("summary", "");
-        String reason = t.optString("reason", "");
+        String summary = Ui.str(t, "summary");
+        String reason = Ui.str(t, "reason");
         String body = !summary.isEmpty() ? summary : reason;
         if (!body.isEmpty()) {
             LinearLayout block = Ui.column(ctx);

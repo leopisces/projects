@@ -176,6 +176,13 @@ final class Ui {
         return "…\\" + parts[parts.length - 2] + "\\" + parts[parts.length - 1];
     }
 
+    /** Android org.json 的 optString 对 JSON null 会返回字符串 "null"，统一转成空串。 */
+    static String str(org.json.JSONObject o, String key) {
+        if (o == null || !o.has(key) || o.isNull(key)) return "";
+        String v = o.optString(key, "");
+        return v == null || "null".equals(v) ? "" : v;
+    }
+
     static String maskToken(String token) {
         if (token == null || token.isEmpty()) return "";
         if (token.length() <= 8) return token;

@@ -41,10 +41,12 @@ test('原生 APK：全原生 UI（无 WebView）+ Canvas 终端 + 原生安卓�
   assert.match(terminal, /requestFocus\(\)/, '点击终端才弹键盘');
   assert.match(terminal, /COMPLEX_UNIT_SP, 8f/, '终端字号调小到 8sp（多看内容）');
   assert.match(tasks, /11f, Ui\.TEXT/, '任务卡片正文调小到 11sp');
-  assert.match(manifest, /versionCode="4"/, '原生版图片预览 versionCode 4 (v2.0.2)');
+  assert.match(manifest, /versionCode="6"/, '原生版 v2.0.4：直连输入 + 相册选图 + 修复运行摘要 null');
   assert.match(sessions, /new NativeTerminalView\(/, '会话详情用原生终端视图');
-  assert.match(sessions, /输入消息发给会话/, '会话详情底部原生对话输入框（字号更大）');
-  assert.match(sessions, /sendSessionInput/, '对话输入框发送到 pty');
+  assert.doesNotMatch(sessions, /输入消息发给会话|sessionInput|sendSessionInput/, '移除会话底部独立输入框，直接在终端里输入');
+  assert.match(terminal, /commitText\(/, '终端直接接收输入法文字发给 pty');
+  assert.match(terminal, /KEYCODE_ENTER[\s\S]*?sendTextToPty\("\\r"\)/, '终端内回车发送');
+  assert.match(main, /MainActivity\.this\.pickAttachment\(\)/, '附件按钮调用外层 Activity 方法（修复递归 StackOverflow）');
   assert.match(sessions, /session_size/, '跟随服务端多端尺寸同步（暂停/接管）');
   assert.match(sessions, /onAppBackground\(/, '切后台自动 detach 交还尺寸');
   // 任务页：原生卡片 + 协议动作
@@ -52,16 +54,22 @@ test('原生 APK：全原生 UI（无 WebView）+ Canvas 终端 + 原生安卓�
     assert.ok(tasks.includes(type) || main.includes(type) || settings.includes(type), `应发送 WS 消息 ${type}`);
   }
   assert.match(tasks, /splitItems/, '多需求拆分');
-  assert.match(tasks, /粘贴图/, '输入区支持粘贴剪贴板图片');
+  assert.match(tasks, /相册/, '输入区支持从相册选图');
+  assert.doesNotMatch(tasks, /粘贴图|pasteClipboardImage/, '手机端不做剪贴板粘贴图片，统一从相册选');
   assert.match(tasks, /保存到相册/, '验收证据图片可保存到手机相册');
   assert.match(tasks, /decodeSampled/, '证据图片按需下采样解码（缩略图/大图预览）');
   assert.match(tasks, /iv\.setTag\(key\)/, 'loadImage 设置 tag（修复异步回来 tag 为空导致预览黑屏）');
   assert.match(tasks, /loadBitmap\(url, 2000/, '预览大图使用大图分辨率');
   assert.match(tasks, /new ZoomImageView\(/, '图片预览用自定义全屏深色查看器（可缩放）');
   assert.match(tasks, /双指缩放/, '预览支持双指缩放 / 双击 / 拖动');
-  assert.match(main, /pasteClipboardImage/, '读取系统剪贴板图片并上传');
+  assert.match(main, /PICK_IMAGES/, 'Android 13+ 用系统照片选择器选图');
+  assert.match(main, /MainActivity\.this\.pickImages\(\)/, '相册按钮调用外层 Activity 方法（避免递归 StackOverflow）');
+  assert.doesNotMatch(main, /pasteClipboardImage/, '移除剪贴板粘贴图片逻辑');
   assert.match(terminal, /measureText\("0000000000"\) \/ 10f/, '格宽用数字平均 advance 测量（避免 M 过宽导致排版空隙）');
   assert.match(tasks, /确认并提交推送/, '验收确认按钮');
+  assert.match(tasks, /Ui\.str\(t, "summary"\)/, '运行摘要/结果块读取 summary 时把 JSON null 转空串（不再显示 null）');
+  assert.match(tasks, /Ui\.str\(t, "reason"\)/, 'reason 同样处理 JSON null');
+  assert.match(read(`${nativeDir}/Ui.java`), /isNull\(key\)/, 'Ui.str 统一处理 org.json 的 JSONObject.NULL');
   assert.match(tasks, /继续对话/, 'done 任务继续对话');
   assert.match(tasks, /showImageDialog|previewEvidenceText/, '验收证据图片/文档预览');
   assert.match(api, /\/api\/login/, '密码登录换令牌');
@@ -69,7 +77,7 @@ test('原生 APK：全原生 UI（无 WebView）+ Canvas 终端 + 原生安卓�
   assert.match(ws, /newWebSocket/, 'OkHttp WebSocket 实时通道');
   // 包信息 / 同包覆盖安装 / 名称 工作台
   assert.match(manifest, /package="com\.leopisces\.workstation\.mobile"/, '同包名覆盖安装（保留登录令牌）');
-  assert.match(manifest, /versionCode="4"/);
+  assert.match(manifest, /versionCode="6"/);
   assert.match(manifest, /android:label="@string\/app_name"/);
   assert.match(read('mobile/android-native/res/values/strings.xml'), /app_name">工作台</, '应用名称 工作台');
   assert.match(manifest, /usesCleartextTraffic="true"/);

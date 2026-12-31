@@ -45,7 +45,6 @@ final class SessionsView {
     private final TextView detailTitle;
     private final TextView detailSub;
     private final NativeTerminalView terminal;
-    private final EditText sessionInput;
     private final LinearLayout banner;
     private final TextView bannerText;
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -117,31 +116,6 @@ final class SessionsView {
         bannerLp.rightMargin = Ui.dp(ctx, 8);
         termWrap.addView(banner, bannerLp);
         detailView.addView(termWrap, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
-
-        // 底部对话输入框（原生 EditText，比终端内 8sp 输入行好按；回车/发送把文字发给 pty）
-        LinearLayout inputRow = Ui.row(ctx);
-        inputRow.setBackgroundColor(0xFF17181C);
-        inputRow.setPadding(Ui.dp(ctx, 8), Ui.dp(ctx, 6), Ui.dp(ctx, 8), Ui.dp(ctx, 4));
-        sessionInput = Ui.input(ctx, "输入消息发给会话…", 13.5f, false);
-        sessionInput.setSingleLine(true);
-        sessionInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        sessionInput.setImeOptions(EditorInfo.IME_ACTION_SEND);
-        sessionInput.setOnEditorActionListener((v, actionId, event) -> {
-            if (actionId == EditorInfo.IME_ACTION_SEND || actionId == EditorInfo.IME_ACTION_DONE
-                    || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER && event.getAction() == KeyEvent.ACTION_DOWN)) {
-                sendSessionInput();
-                return true;
-            }
-            return false;
-        });
-        inputRow.addView(sessionInput, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        Button sendBtn = Ui.primaryButton(ctx, "发送");
-        sendBtn.setTextSize(12.5f);
-        LinearLayout.LayoutParams sndLp = Ui.lpWrapWrap();
-        sndLp.leftMargin = Ui.dp(ctx, 6);
-        inputRow.addView(sendBtn, sndLp);
-        sendBtn.setOnClickListener(v -> sendSessionInput());
-        detailView.addView(inputRow, Ui.lpMatchWrap());
 
         // 辅助按键条
         HorizontalScrollView keyScroll = new HorizontalScrollView(ctx);
@@ -216,14 +190,6 @@ final class SessionsView {
             msg.put("data", data);
         } catch (Exception ignored) {}
         host.send(msg);
-    }
-
-    private void sendSessionInput() {
-        if (sessionInput == null || detailId == null) return;
-        String text = sessionInput.getText().toString();
-        if (text.isEmpty()) return;
-        sendPtyInput(text + "\r");
-        sessionInput.setText("");
     }
 
     private String statusLabel(String st) {
@@ -362,7 +328,6 @@ final class SessionsView {
             resizeDebounce = null;
         }
         terminal.reset();
-        if (sessionInput != null) sessionInput.setText("");
         terminal.setRemoteScroll("pi".equals(session.optString("launch", "")));
         banner.setVisibility(View.GONE);
         updateDetailHeader();

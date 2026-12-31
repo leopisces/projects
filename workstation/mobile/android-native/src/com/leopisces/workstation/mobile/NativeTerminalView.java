@@ -1015,6 +1015,15 @@ class NativeTerminalView extends View {
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (handleKeyCode(keyCode)) return true;
+        // 软键盘字符走 commitText()；这里兜底实体键盘 / adb input text 的可见字符
+        int meta = event.getMetaState();
+        if ((meta & (KeyEvent.META_CTRL_ON | KeyEvent.META_ALT_ON)) == 0) {
+            int cp = event.getUnicodeChar(meta);
+            if (cp >= 0x20 && cp != 0x7f) {
+                sendTextToPty(new String(Character.toChars(cp)));
+                return true;
+            }
+        }
         return super.onKeyDown(keyCode, event);
     }
 
