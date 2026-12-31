@@ -1,10 +1,11 @@
 <script setup>
 import { computed, reactive, watch } from 'vue'
 import KlineChart from './KlineChart.vue'
-import { state, detailState, ui, closeDetail, toggleWatch, inWatchlist, recordFromDetail, hasPredictionToday, showToast, addPaperTrade } from '../store.js'
+import { state, detailState, ui, closeDetail, toggleWatch, inWatchlist, recordFromDetail, hasPredictionToday, showToast, addPaperTrade, paperSummary } from '../store.js'
 import { FACTORS, REFERENCES } from '../lib/screen.js'
 import { buildTradePlan } from '../lib/plan.js'
 import { simulateTrade, maxQty, validateQty, estimateFee } from '../lib/paper.js'
+import { canAffordBuy, lotCost } from '../lib/sim.js'
 import { fmtNumber, fmtPct, fmtBigMoney, fmtSignedMoney, pnlTone, round2 } from '../lib/format.js'
 import { codeOf } from '../lib/codes.js'
 
@@ -65,8 +66,10 @@ const calc = reactive({ price: 0, qty: 0, capital: 10000 })
 function resetCalc() {
   const t = plan.value
   const p = t?.buyZone ? round2((t.buyZone[0] + t.buyZone[1]) / 2) : round2(Number(price.value) || 0)
+  const cash = Number(paperSummary.value.cash) || 0
+  const budget = cash > 0 ? Math.min(10000, Math.floor(cash)) : 10000
   calc.price = p > 0 ? p : 0
-  calc.capital = 10000
+  calc.capital = budget > 0 ? budget : 10000
   calc.qty = p > 0 ? maxQty({ capital: calc.capital, price: p }) : 0
 }
 
@@ -95,10 +98,28 @@ const sim = computed(() =>
   })
 )
 const calcFeePreview = computed(() => estimateFee({ side: 'buy', price: Number(calc.price) || 0, qty: Number(calc.qty) || 0 }).total)
+/** 模拟账户可用资金（总资金 − 已投入 + 已回款）；买入不能超过它 */
+const availableCash = computed(() => Number(paperSummary.value.cash) || 0)
+const afford = computed(() =>
+  canAffordBuy({ cash: availableCash.value, price: Number(calc.price) || 0, qty: Number(calc.qty) || 0 })
+)
+const canSimBuy = computed(() => !calcErrors.value.length && afford.value.ok)
+/** 1 手（100 股 + 费用）要多少钱 —— 连 1 手都买不起时说明用 */
+const lotNeed = computed(() => lotCost(Number(calc.price) || 0))
+/** 数量不合法提示（买不起 1 手时改由「可用资金」框说明，不重复报「至少 100 股」） */
+const qtyErrorText = computed(() => {
+  if (!calcErrors.value.length) return ''
+  if (Number(calc.qty) === 0 && !afford.value.ok) return ''
+  return '数量要是 100 股的整数倍（至少 100 股）'
+})
 
 function simBuy() {
   if (calcErrors.value.length) {
     showToast(calcErrors.value[0], 'warn')
+    return
+  }
+  if (!afford.value.ok) {
+    showToast(`可用资金不足：本单需 ${afford.value.cost} 元，当前可用 ${afford.value.cash} 元（总资金已投入部分不能重复用）`, 'warn')
     return
   }
   const res = addPaperTrade({ symbol: symbol.value, name: d.value?.name, side: 'buy', price: Number(calc.price), qty: Number(calc.qty), note: '个股页模拟测算' })
@@ -316,10 +337,22 @@ function onPredict() {
               <template v-if="calcFeePreview"> · 本单买入费用 ≈ ¥{{ fmtNumber(calcFeePreview) }}</template>
             </p>
           </div>
-          <p class="error-box" v-else-if="calcErrors.length">数量要是 100 股的整数倍（至少 100 股）</p>
+          <p class="error-box" v-if="qtyErrorText">{{ qtyErrorText }}</p>
+          <p class="error-box" v-if="!afford.ok">
+            <template v-if="afford.cost > 0">
+              可用资金不足：本单需 ¥{{ fmtNumber(afford.cost) }}（含费用），模拟账户可用 ¥{{ fmtNumber(afford.cash) }}，还差 ¥{{ fmtNumber(afford.shortfall) }}
+              —— 减少数量 / 调大总资金 / 先卖出持仓
+            </template>
+            <template v-else>
+              可用资金 ¥{{ fmtNumber(afford.cash) }} 买不起 1 手 {{ d?.name || '' }}（100 股约 ¥{{ fmtNumber(lotNeed) }}，含费用）—— 总资金买完了 / 调大总资金 / 换便宜点的
+            </template>
+          </p>
           <div class="calc-actions">
-            <button class="btn btn-primary btn-sm" @click="simBuy">模拟买入</button>
-            <span class="muted">记进「模拟账户」，行情变了在那里看浮动盈亏；纯模拟，不接券商、不下单</span>
+            <button class="btn btn-primary btn-sm" :disabled="!canSimBuy" @click="simBuy">模拟买入</button>
+            <span class="muted">
+              模拟账户可用资金 <b class="num">¥{{ fmtNumber(availableCash) }}</b>（总资金 ¥{{ fmtNumber(state.paperSim.capitalTotal, 0) }}；
+              买入金额 + 费用不能超过可用资金，总资金买完了不能再买）· 记进「模拟账户」，纯模拟不接券商
+            </span>
           </div>
         </section>
 

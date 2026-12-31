@@ -145,14 +145,34 @@ export function normalizeSnapshot(raw) {
 }
 
 /** 模拟账户设置：总资金 / 参与只数 / 预留现金% / 单只上限% */
+/** 追加资金记录（入金）：amount > 0 才留 */
+export function normalizeCapitalFlow(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const amount = round2(num(raw.amount, 0))
+  if (!(amount > 0) || amount > 100000000) return null
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(String(raw.date || '')) ? String(raw.date) : ''
+  return {
+    id: String(raw.id || `cap-${num(raw.at, 0)}-${amount}`),
+    date,
+    amount,
+    note: String(raw.note || '').trim().slice(0, 60),
+    at: num(raw.at, 0),
+  }
+}
+
 export function normalizePaperSim(raw) {
   const src = raw && typeof raw === 'object' ? raw : {}
   const capitalTotal = num(src.capitalTotal, num(src.capitalEach ? src.capitalEach * 10 : 1000000))
+  const autoDate = /^\d{4}-\d{2}-\d{2}$/.test(String(src.autoDate || '')) ? String(src.autoDate) : ''
   return {
     capitalTotal: Math.round(clamp(capitalTotal, 1000, 100000000)), // 可手动输入任意整数（1,000 ~ 1 亿）
     maxPositions: Math.round(clamp(num(src.maxPositions, 10), 1, 30)),
     cashReservePct: clamp(num(src.cashReservePct, 5), 0, 50),
     maxWeightPct: clamp(num(src.maxWeightPct, 20), 1, 100),
+    autoTrade: src.autoTrade !== false, // 自动买卖（默认开）：交易日自动找买卖点买入 + 持仓到止损/目标自动卖出
+    autoDate: autoDate, // 最近一次自动买入的日期
+    autoRounds: Math.round(clamp(num(src.autoRounds, 0), 0, 10)), // 当天已自动买入的轮数（≤3）
+    autoCash: Math.max(0, round2(num(src.autoCash, 0))), // 上次自动买入后的可用资金（用来判断卖出回款后是否再买）
   }
 }
 
@@ -193,6 +213,12 @@ export function normalizeState(raw) {
     .filter((x) => (seenSnap.has(x.date) ? false : (seenSnap.add(x.date), true)))
     .sort((a, b) => (a.date < b.date ? -1 : 1))
     .slice(-120)
+  const paperCapitalLog = (Array.isArray(src.paperCapitalLog) ? src.paperCapitalLog : [])
+    .map(normalizeCapitalFlow)
+    .filter(Boolean)
+    .sort((a, b) => a.at - b.at)
+  const seenCap = new Set()
+  const dedupCap = paperCapitalLog.filter((f) => (seenCap.has(f.id) ? false : (seenCap.add(f.id), true)))
   return {
     version: 1,
     strategy,
@@ -202,6 +228,7 @@ export function normalizeState(raw) {
     paperTrades: dedupPaper,
     paperOrders: dedupOrders,
     paperSnapshots: dedupSnaps,
+    paperCapitalLog: dedupCap,
     paperSim: normalizePaperSim(src.paperSim),
   }
 }
@@ -227,6 +254,7 @@ export function saveState(state, storage = globalThis.localStorage) {
       paperTrades: state.paperTrades,
       paperOrders: state.paperOrders,
       paperSnapshots: state.paperSnapshots,
+      paperCapitalLog: state.paperCapitalLog,
       paperSim: state.paperSim,
     }))
     return true
@@ -273,6 +301,7 @@ export function exportState(state) {
       paperTrades: state.paperTrades,
       paperOrders: state.paperOrders,
       paperSnapshots: state.paperSnapshots,
+      paperCapitalLog: state.paperCapitalLog,
       paperSim: state.paperSim,
     },
     null,
@@ -308,6 +337,8 @@ export function importState(text, current) {
     if (!prev || Number(x.at) >= Number(prev.at)) snapMap.set(x.date, x)
   }
   const paperSnapshots = [...snapMap.values()].sort((a, b) => (a.date < b.date ? -1 : 1)).slice(-120)
+  const capIds = new Set(cur.paperCapitalLog.map((f) => f.id))
+  const paperCapitalLog = [...cur.paperCapitalLog, ...next.paperCapitalLog.filter((f) => !capIds.has(f.id))].sort((a, b) => a.at - b.at)
   const strategy = parsed.strategy ? next.strategy : cur.strategy
   const history = normalizeHistory([...cur.strategyHistory, ...next.strategyHistory])
   if (!history.some((h) => h.version === strategy.version)) history.push({ ...strategy, at: strategy.updatedAt })
@@ -319,6 +350,7 @@ export function importState(text, current) {
     paperTrades,
     paperOrders,
     paperSnapshots,
+    paperCapitalLog,
     paperSim: parsed.paperSim ? next.paperSim : cur.paperSim,
   })
 }

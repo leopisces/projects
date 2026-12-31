@@ -27,12 +27,13 @@ import {
   dayPnl,
   simAllocated,
   buildCashLedger,
+  canAffordBuy,
 } from './lib/sim.js'
 import { strategyToQuery } from './lib/screen.js'
 import { evaluatePrediction, summarizeReviews, suggestAdjustments, buildEquityCurve } from './lib/review.js'
 import { isSymbol, normalizeSymbol, codeOf } from './lib/codes.js'
-import { todayStr } from './lib/format.js'
-import { isMarketOpen } from './lib/market.js'
+import { todayStr, round2 } from './lib/format.js'
+import { isMarketOpen, isTradingDay, afterTradingOpen } from './lib/market.js'
 import { failureDigest } from './lib/lessons.js'
 
 // ---------- 本地持久化状态 ----------
@@ -452,7 +453,9 @@ export const paperView = computed(() => summarizePaper(paperBook.value, paperQuo
 export const paperSummary = computed(() =>
   summarizeSim({ capitalTotal: state.paperSim.capitalTotal, orders: state.paperOrders, trades: state.paperTrades, view: paperView.value })
 )
-export const paperLedger = computed(() => buildCashLedger({ capitalTotal: state.paperSim.capitalTotal, trades: state.paperTrades }))
+export const paperLedger = computed(() =>
+  buildCashLedger({ capitalTotal: state.paperSim.capitalTotal, trades: state.paperTrades, deposits: state.paperCapitalLog || [] })
+)
 // 策略验证（复盘校准用）：按买入时机 / 策略版本归因 + 校准建议
 export const paperValidation = computed(() => summarizeSimByStrategy({ orders: state.paperOrders, view: paperView.value }))
 export const paperAdvice = computed(() => simStrategyAdvice(paperValidation.value))
@@ -567,14 +570,30 @@ export async function applyPaperFills() {
   const { triggered } = matchSimOrders(state.paperOrders, paperQuotes)
   if (!triggered.length) return []
   const fills = []
+  const rejected = []
   const now = Date.now()
   const nextOrders = [...state.paperOrders]
   const nextTrades = [...state.paperTrades]
+  // 可用资金 = 总资金 − 已买入（含费用）+ 已卖出回款；按触发顺序逐笔扣减，钱不够就撤单、不再透支买入
+  let cash = round2(Number(paperSummary.value.cash) || 0)
   for (const { order, fillPrice } of triggered) {
     const trade = simFillToTrade(order, fillPrice, { now, date: todayStr(now) })
     if (!trade) continue
-    fills.push({ order, trade })
     const idx = nextOrders.findIndex((o) => o.id === order.id)
+    const afford = canAffordBuy({ cash, price: trade.price, qty: trade.qty })
+    if (!afford.ok) {
+      rejected.push({ order, cost: afford.cost, cash: afford.cash })
+      if (idx >= 0) {
+        nextOrders[idx] = normalizePaperOrder({
+          ...order,
+          status: 'cancelled',
+          reason: `资金不足没成交，已自动撤单（本单需 ${afford.cost} 元，可用 ${afford.cash} 元）`,
+        })
+      }
+      continue
+    }
+    cash = round2(cash - afford.cost)
+    fills.push({ order, trade })
     if (idx >= 0) {
       nextOrders[idx] = normalizePaperOrder({ ...order, status: 'filled', filledAt: now, filledPrice: trade.price, tradeId: trade.id })
     }
@@ -585,6 +604,9 @@ export async function applyPaperFills() {
   persist()
   if (fills.length) {
     showToast(`模拟成交 ${fills.length} 笔：${fills.map((f) => `${f.order.name || f.order.code} ${f.order.qty} 股 @${f.trade.price}`).join('、')}`, 'info', 4200)
+  }
+  if (rejected.length) {
+    showToast(`资金不足，${rejected.length} 笔挂单没成交（已自动撤单）：${rejected.map((r) => `${r.order.name || r.order.code} 需 ${r.cost} 元 / 可用 ${r.cash} 元`).join('、')}`, 'warn', 5600)
   }
   snapshotPaper()
   return fills
@@ -639,26 +661,39 @@ export function snapshotPaper() {
  *   资金自适应分配（按推荐优先级逐只 1 手铺底 → 余钱按评分加权加仓，单只上限 maxWeightPct%、尽量留 cashReservePct% 现金），再按买卖点下市价 / 限价 / 突破单。
  * @returns { orders, capitalTotal, allocated }
  */
-export async function generateSimPortfolio({ capitalTotal = state.paperSim.capitalTotal, maxPositions = state.paperSim.maxPositions } = {}) {
+export async function generateSimPortfolio({ capitalTotal = state.paperSim.capitalTotal, maxPositions = state.paperSim.maxPositions, auto = false, excludeSymbols = [] } = {}) {
   if (!screenState.rows.length) {
     await loadScreen()
   }
-  const rows = screenState.rows
+  const exclude = new Set(Array.isArray(excludeSymbols) ? excludeSymbols : [])
+  const rows = screenState.rows.filter((r) => r && !exclude.has(r.symbol))
   if (!rows.length) {
     showToast('先在「选股」页拿到候选（当前没数据）', 'warn')
+    if (auto) return { noOrder: true, reason: '没有候选可买', orders: [], allocated: 0, cashAvailable: 0, capitalTotal: round2(capitalTotal) }
     return null
   }
   const sim = { ...state.paperSim, capitalTotal, maxPositions }
+  // 只能用「可用资金」= 总资金 − 已投入 + 已回款；已经买满就不能再生成买入
+  const cashAvailable = Math.max(0, round2(Number(paperSummary.value.cash) || 0))
+  if (cashAvailable < 1) {
+    if (auto) return { noOrder: true, reason: `可用资金 ${cashAvailable} 元（已满仓）`, orders: [], allocated: 0, cashAvailable, capitalTotal: round2(sim.capitalTotal) }
+    showToast(`可用资金 ${cashAvailable} 元（总资金 ${round2(sim.capitalTotal)} 元已全部投入）—— 不能再买；先卖出持仓 / 调大总资金 / 清空模拟账户`, 'warn', 4800)
+    return null
+  }
   // 清掉旧的未成交挂单（已成交的留作历史）
   const kept = state.paperOrders.filter((o) => o.status !== 'pending')
   const plan = planSimOrders(rows, {
-    capitalTotal: sim.capitalTotal,
+    capitalTotal: cashAvailable,
     maxPositions: sim.maxPositions,
     cashReservePct: sim.cashReservePct,
     maxWeightPct: sim.maxWeightPct,
     now: Date.now(),
     strategyVersion: state.strategy.version,
   })
+  if (auto && !plan.orders.some((o) => o.status === 'pending')) {
+    // 自动模式：买不起任何 1 手 → 不动现有委托，只回报原因
+    return { noOrder: true, reason: plan.orders[0]?.reason || '没有可买的候选', orders: plan.orders, allocated: 0, cashAvailable, capitalTotal: plan.capitalTotal }
+  }
   state.paperSim = sim
   state.paperOrders = [...kept, ...plan.orders.map(normalizePaperOrder).filter(Boolean)]
   persist()
@@ -674,12 +709,110 @@ export async function generateSimPortfolio({ capitalTotal = state.paperSim.capit
   await loadPaperQuotes()
   const pending = state.paperOrders.filter((o) => o.status === 'pending').length
   const participating = plan.orders.filter((o) => o.status === 'pending').length
+  if (!auto) {
+    // 手动点生成也算「今天已建仓」（自动买卖当天不再重复买，但卖出回款后仍可触发自动再买）
+    const today = todayStr()
+    const sameDay = state.paperSim.autoDate === today
+    state.paperSim = {
+      ...state.paperSim,
+      autoDate: today,
+      autoRounds: sameDay ? Math.max(1, Number(state.paperSim.autoRounds) || 1) : 1,
+      autoCash: round2(Number(paperSummary.value.cash) || 0),
+    }
+    persist()
+  }
   showToast(
-    `模拟组合已生成${plan.smallCapital ? '（小资金：不留现金缓冲，按优先级买得起几只买几只）' : ''}：总资金 ${sim.capitalTotal} 元，${participating} 只参与（${fills.length} 只已成交，${pending} 只挂单等待），计划投入 ${simAllocated(state.paperOrders)} 元`,
+    `模拟组合已生成${plan.smallCapital ? '（小资金：不留现金缓冲，按优先级买得起几只买几只）' : ''}：总资金 ${sim.capitalTotal} 元${
+      cashAvailable < sim.capitalTotal - 0.005 ? `（本次可用 ${cashAvailable} 元）` : ''
+    }，${participating} 只参与（${fills.length} 只已成交，${pending} 只挂单等待），本次计划投入 ${plan.allocated} 元`,
     'info',
     5200
   )
-  return { orders: plan.orders, capitalTotal: plan.capitalTotal, allocated: plan.allocated }
+  return { orders: plan.orders, capitalTotal: plan.capitalTotal, allocated: plan.allocated, cashAvailable }
+}
+
+/** 自动买卖状态（界面展示用）：lastDate = 最近一次自动买入日期，note = 最近一次自动执行说明 */
+export const autoTradeState = reactive({ running: false, lastDate: '', lastAt: 0, note: '' })
+
+/**
+ * 自动买卖（自动找买卖点，全程不用手动点）：
+ *   - 自动买入：交易日 9:15 后，自动按今日选股的买卖点生成委托（市价单立即成交；等回踩限价单 / 等突破突破单 由行情 tick 自动触发成交）
+ *     · 每个交易日第一轮：今天还没建仓（autoDate ≠ 今天、也没有今天的委托）→ 用可用资金买
+ *     · 卖出回款后再买：当天卖出腾出的现金 > 上次自动买入后的 baseline（autoCash）→ 再找一轮买点（当天最多 3 轮，排除今天刚卖掉的股票防追跌）
+ *   - 自动卖出：pollPaperLive 每次 tick 里的 applyAutoSells —— 现价 ≤ 止损清仓 / ≥ 目标1 减半 / ≥ 目标2 清仓
+ *   - 关掉 state.paperSim.autoTrade 就回到纯手动
+ */
+export async function autoPaperTick({ now = Date.now() } = {}) {
+  if (!state.paperSim.autoTrade) return { ran: false, reason: 'off' }
+  if (autoTradeState.running) return { ran: false, reason: 'busy' }
+  const today = todayStr(now)
+  if (!isTradingDay(now)) return { ran: false, reason: 'weekend' }
+  if (!afterTradingOpen(now)) return { ran: false, reason: 'before-open' }
+  if (paperState.loading || screenState.loading) return { ran: false, reason: 'loading' }
+
+  const sameDay = state.paperSim.autoDate === today
+  const rounds = sameDay ? Number(state.paperSim.autoRounds) || 0 : 0
+  const baseline = sameDay ? Number(state.paperSim.autoCash) || 0 : 0
+  const cashNow = round2(Number(paperSummary.value.cash) || 0)
+
+  // 今天已有委托（手动生成过）→ 记成第 1 轮，不重复买；等卖出回款后的下一轮
+  const startOfDay = new Date(now)
+  startOfDay.setHours(0, 0, 0, 0)
+  const plannedToday = state.paperOrders.some(
+    (o) => Number(o.createdAt) >= startOfDay.getTime() && (o.status === 'pending' || o.status === 'filled')
+  )
+  if (rounds === 0 && plannedToday) {
+    setPaperSim({ autoDate: today, autoRounds: 1, autoCash: cashNow })
+    autoTradeState.lastDate = today
+    autoTradeState.note = '今日已有委托，等卖出回款后再自动找买点'
+    return { ran: false, reason: 'already-planned' }
+  }
+  // 当天第一轮：随便买（现金够就行）；后续轮：必须比上次自动买入后的现金多（有卖出回款），且当天 ≤ 3 轮
+  if (rounds > 0) {
+    if (rounds >= 3) return { ran: false, reason: 'rounds-cap' }
+    if (!(cashNow > baseline + 1)) return { ran: false, reason: 'no-new-cash' }
+  }
+  if (cashNow < 1) {
+    if (rounds === 0) {
+      setPaperSim({ autoDate: today, autoRounds: 1, autoCash: cashNow })
+      autoTradeState.lastDate = today
+      autoTradeState.note = `可用资金 ${cashNow} 元（已满仓）—— 等自动卖出回款后再自动找买点`
+    }
+    return { ran: false, reason: 'no-cash', note: autoTradeState.note }
+  }
+
+  autoTradeState.running = true
+  try {
+    // 排除今天刚自动卖出（止损/止盈）的股票，避免止损后立刻又追回去
+    const soldToday = state.paperTrades
+      .filter((t) => t.side === 'sell' && t.date === today)
+      .map((t) => t.symbol)
+    const res = await generateSimPortfolio({
+      capitalTotal: state.paperSim.capitalTotal,
+      maxPositions: state.paperSim.maxPositions,
+      auto: true,
+      excludeSymbols: soldToday,
+    })
+    setPaperSim({
+      autoDate: today,
+      autoRounds: rounds + 1,
+      autoCash: round2(Number(paperSummary.value.cash) || 0),
+    })
+    autoTradeState.lastDate = today
+    autoTradeState.lastAt = now
+    if (!res || res.noOrder) {
+      autoTradeState.note = `今日自动买入第 ${rounds + 1} 轮没买：${res?.reason || '没有可买的候选'}`
+      showToast(`自动买卖：${autoTradeState.note}`, 'info', 4600)
+      return { ran: false, reason: 'no-order', note: autoTradeState.note }
+    }
+    autoTradeState.note = `今日已自动买入（第 ${rounds + 1} 轮）：按今日选股找买卖点下单，持仓到止损/目标自动卖出`
+    return { ran: true, result: res, round: rounds + 1 }
+  } catch (e) {
+    autoTradeState.note = `自动买入失败：${e?.message || e}`
+    return { ran: false, reason: 'error', note: autoTradeState.note }
+  } finally {
+    autoTradeState.running = false
+  }
 }
 
 /** 撤单（未成交的挂单） */
@@ -699,6 +832,17 @@ export function addPaperTrade({ symbol, name, side = 'buy', price, qty, date, no
   const held = paperBook.value.positions.find((x) => x.symbol === sym)?.shares || 0
   const errors = validateQty({ side, qty: q, held })
   if (!(p > 0)) errors.push('价格要大于 0')
+  if (side === 'buy' && p > 0 && q > 0) {
+    // 买入必须考虑总资金：本单（成交额 + 费用）不能超过当前可用资金，不许透支
+    const afford = canAffordBuy({ cash: paperSummary.value.cash, price: p, qty: q })
+    if (!afford.ok) {
+      errors.push(
+        `可用资金不足：本单需 ${afford.cost} 元（含费用 ${afford.fee} 元），当前可用 ${afford.cash} 元${
+          afford.cash <= 0 ? '（总资金已全部投入）' : `（还差 ${afford.shortfall} 元）`
+        } → 减数量 / 调大总资金 / 先卖出`
+      )
+    }
+  }
   if (errors.length) return { ok: false, errors }
   const fee = estimateFee({ side, price: p, qty: q }).total
   const seq = state.paperTrades.reduce((m, t) => Math.max(m, Number(t.seq) || 0), 0) + 1
@@ -770,10 +914,68 @@ export function calcSimTrade({ price, qty, currentPrice, targetPrice, stopPrice 
   return simulateTrade({ price, qty, currentPrice, targetPrice, stopPrice })
 }
 
-/** 修改模拟组合设置（每只预算 / 参与只数） */
+/**
+ * 追加资金（入金）：总资金 + amount、可用资金同步 + amount，并在资金流水记一笔「追加资金」（真实记录，不伪造）
+ * 自动买卖开着时，会立刻把新资金按今日选股再找一轮买点（当天已跑满 3 轮也放行一次）
+ * @returns { ok, flow, capitalTotal, cash } | { ok:false, errors }
+ */
+export function addPaperCapital(amount, { note = '', now = Date.now(), skipAuto = false } = {}) {
+  const amt = round2(Number(amount))
+  if (!Number.isFinite(amt) || !(amt > 0)) {
+    const msg = '追加金额要大于 0'
+    showToast(msg, 'warn')
+    return { ok: false, errors: [msg] }
+  }
+  const cur = round2(Number(state.paperSim.capitalTotal) || 0)
+  const next = round2(cur + amt)
+  if (next > 100000000) {
+    const msg = `追加后总资金 ${next} 元超过上限 100,000,000 元（当前 ${cur} 元）`
+    showToast(msg, 'warn', 4000)
+    return { ok: false, errors: [msg] }
+  }
+  const flow = {
+    id: uid(),
+    date: todayStr(now),
+    amount: amt,
+    note: String(note || `追加资金 +${amt}`).slice(0, 60),
+    at: now,
+  }
+  state.paperCapitalLog = [...(state.paperCapitalLog || []), flow]
+  const today = todayStr(now)
+  const sameDay = state.paperSim.autoDate === today
+  state.paperSim = {
+    ...state.paperSim,
+    capitalTotal: next,
+    // 自动买卖：追加资金 = 有新钱 → 允许当天再自动买一轮（原本 0 轮的抬到 1，已满 3 轮的降到 2）
+    ...(state.paperSim.autoTrade && sameDay
+      ? { autoRounds: Math.max(1, Math.min(Number(state.paperSim.autoRounds) || 0, 2)) }
+      : {}),
+  }
+  persist()
+  const cashNow = round2(Number(paperSummary.value.cash) || 0)
+  showToast(
+    `已追加资金 ${amt} 元：总资金 ${next} 元，可用 ${cashNow} 元${state.paperSim.autoTrade ? ' —— 自动买卖会把新资金按今日选股买进去' : ''}`,
+    'info',
+    4400
+  )
+  if (state.paperSim.autoTrade && !skipAuto) autoPaperTick({ now })
+  return { ok: true, flow, capitalTotal: next, cash: cashNow }
+}
+
+/** 修改模拟组合设置（总资金 / 最多只数 / 权重上限…）：总资金不能低于已投入金额，否则可用资金会变负 */
 export function setPaperSim(patch = {}) {
+  if (patch && patch.capitalTotal != null) {
+    const next = Number(patch.capitalTotal)
+    const tied = round2(Math.max(0, (Number(paperSummary.value.spent) || 0) - (Number(paperSummary.value.received) || 0)))
+    if (Number.isFinite(next) && next < tied) {
+      const msg = `总资金不能低于已投入 ${tied} 元（否则可用资金为负）→ 先卖出持仓 / 清空模拟账户`
+      showToast(msg, 'warn', 4200)
+      return { ok: false, errors: [msg] }
+    }
+  }
   state.paperSim = { ...state.paperSim, ...patch }
   persist()
+  return { ok: true }
 }
 
 export function simCapitalTotal() {

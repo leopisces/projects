@@ -212,6 +212,20 @@ export function planSimOrders(rows, {
   return { orders, capitalTotal: round2(capitalTotal), investable, allocated, smallCapital, createdAt: now }
 }
 
+/**
+ * 买入资金检查：当前可用资金够不够本单（成交额 + 买入费用）
+ * @returns { ok, cost, fee, cash, shortfall }
+ */
+export function canAffordBuy({ cash, price, qty, rules = FEE_RULES } = {}) {
+  const p = Number(price) || 0
+  const q = Math.round(Number(qty) || 0)
+  const have = round2(Number(cash) || 0)
+  const fee = p > 0 && q > 0 ? estimateFee({ side: 'buy', price: p, qty: q, rules }).total : 0
+  const cost = p > 0 && q > 0 ? round2(round2(p * q) + fee) : 0
+  const ok = q > 0 && p > 0 && cost <= have + 0.005
+  return { ok, cost, fee, cash: have, shortfall: ok ? 0 : round2(Math.max(0, cost - have)) }
+}
+
 /** 1 手（100 股）成本（含买入费用）—— 给界面 / 测试用 */
 export function lotCost(price, rules = FEE_RULES) {
   const p = Number(price)
@@ -382,20 +396,36 @@ export function simSellToTrade(sell, { now = Date.now(), date, id, seq = 0, rule
 }
 
 /**
- * 资金流水（同花顺「资金流水」口径）：期初注入资金 + 每笔成交的资金变动 + 逐笔余额
+ * 资金流水（同花顺「资金流水」口径）：期初注入资金 → 追加资金（入金）→ 每笔成交的资金变动 → 逐笔余额
+ * 全部由真实记录算出来（不伪造）：期初 = 当前总资金 − 追加资金合计；余额一路滚下来必须等于可用资金
+ * @param deposits 追加资金记录 [{ id, date, amount, note, at }]
  * 返回按时间倒序（最新在上）；每笔含：业务类型、成交金额、手续费、资金变动、余额
  */
-export function buildCashLedger({ capitalTotal, budgetTotal, trades = [] } = {}) {
+export function buildCashLedger({ capitalTotal, budgetTotal, trades = [], deposits = [] } = {}) {
   const capital = round2(Number(capitalTotal ?? budgetTotal ?? 0) || 0)
+  const deps = (Array.isArray(deposits) ? deposits : [])
+    .map((d, i) => ({ ...d, _i: i }))
+    .filter((d) => round2(Number(d.amount) || 0) > 0)
+    .sort((a, b) => (Number(a.at) || 0) - (Number(b.at) || 0) || a._i - b._i)
+  const depositSum = round2(deps.reduce((a, d) => a + round2(Number(d.amount) || 0), 0))
+  const base = round2(capital - depositSum) // 期初注入 = 总资金 − 追加资金合计
+
   const list = (Array.isArray(trades) ? trades : [])
     .map((t, i) => ({ ...t, _i: i }))
     .sort((a, b) => (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0) || (Number(a.seq) || 0) - (Number(b.seq) || 0) || a._i - b._i)
 
+  // 把「追加资金」和「成交」按时间先后排在一起（追加资金是入金，先记；同一时刻按原始顺序）
+  const stream = [
+    ...deps.map((d) => ({ kind: 'deposit', at: Number(d.at) || 0, ord: 0, _i: d._i, dep: d })),
+    ...list.map((t) => ({ kind: 'trade', at: Number(t.createdAt) || 0, ord: 1, _i: t._i, trade: t })),
+  ].sort((a, b) => a.at - b.at || a.ord - b.ord || a._i - b._i)
+
   const entries = []
-  let balance = capital
-  if (capital > 0) {
+  let balance = base > 0 ? base : 0
+  if (base > 0) {
     entries.push({
       key: 'init',
+      source: 'init',
       date: '',
       createdAt: 0,
       type: 'in',
@@ -404,20 +434,45 @@ export function buildCashLedger({ capitalTotal, budgetTotal, trades = [] } = {})
       name: '',
       price: null,
       qty: 0,
-      amount: capital,
+      amount: base,
       fee: 0,
-      change: capital,
+      change: base,
       balance,
       note: '模拟账户期初资金',
     })
   }
-  for (const t of list) {
+  for (const item of stream) {
+    if (item.kind === 'deposit') {
+      const d = item.dep
+      const amount = round2(Number(d.amount) || 0)
+      balance = round2(balance + amount)
+      entries.push({
+        key: `cap-${d.id || item._i}`,
+        source: 'deposit',
+        date: d.date || '',
+        createdAt: Number(d.at) || 0,
+        type: 'in',
+        label: '追加资金',
+        symbol: '',
+        name: '',
+        price: null,
+        qty: 0,
+        amount,
+        fee: 0,
+        change: amount,
+        balance,
+        note: d.note || '追加资金（入金）',
+      })
+      continue
+    }
+    const t = item.trade
     const amount = round2(Number(t.price) * Number(t.qty))
     const fee = round2(Number(t.fee) || 0)
     const change = t.side === 'buy' ? round2(-(amount + fee)) : round2(amount - fee)
     balance = round2(balance + change)
     entries.push({
       key: t.id,
+      source: 'trade',
       date: t.date || '',
       createdAt: Number(t.createdAt) || 0,
       type: t.side === 'buy' ? 'buy' : 'sell',

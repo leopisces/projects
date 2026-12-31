@@ -9,7 +9,8 @@ import StockDetail from './components/StockDetail.vue'
 import PaperView from './components/PaperView.vue'
 import SystemView from './components/SystemView.vue'
 import CloakView from './components/CloakView.vue'
-import { state, ui, loadMarket, loadScreen, loadWatch, loadReviews, toast, searchStocks, openDetail, closeDetail, paperView } from './store.js'
+import { state, ui, loadMarket, loadScreen, loadWatch, loadReviews, toast, searchStocks, openDetail, closeDetail, paperView, pollPaperLive, autoPaperTick } from './store.js'
+import { isMarketOpen } from './lib/market.js'
 
 const tabs = computed(() => [
   { id: 'screen', label: '选股' },
@@ -67,14 +68,30 @@ function onKeydown(e) {
   if (ui.symbol) closeDetail()
 }
 
+// 自动买卖（默认开，不用点任何按钮）：全局每 5 秒 tick（收盘后 30 秒）——
+// pollPaperLive 刷实时行情 + 自动检查挂单触发 + 自动止损/止盈；autoPaperTick 交易日 9:15 后自动按今日选股找买卖点买入
+let autoTimer = null
+let autoTick = 0
 onMounted(() => {
   window.addEventListener('keydown', onKeydown)
   loadMarket()
-  loadScreen()
+  loadScreen().finally(() => autoPaperTick())
   if (state.watchlist.length) loadWatch()
   loadReviews()
+  pollPaperLive()
+  autoPaperTick()
+  autoTimer = setInterval(() => {
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+    autoTick += 1
+    if (!isMarketOpen() && autoTick % 6 !== 0) return
+    pollPaperLive()
+    autoPaperTick()
+  }, 5000)
 })
-onUnmounted(() => window.removeEventListener('keydown', onKeydown))
+onUnmounted(() => {
+  window.removeEventListener('keydown', onKeydown)
+  if (autoTimer) clearInterval(autoTimer)
+})
 </script>
 
 <template>

@@ -52,6 +52,19 @@ export function computeBreadth(rows = []) {
  * A 股是否在交易时段（粗略，含集合竞价与尾盘）：周一~周五 9:15–11:30、13:00–15:05
  * 只用来决定前端轮询频率 / 显示「实时 / 已收盘」，不参与任何计算。
  */
+/** 是否交易日（周一~周五；不含节假日日历，节假日按休市行情处理即可） */
+export function isTradingDay(ts = Date.now()) {
+  const day = new Date(ts).getDay()
+  return day !== 0 && day !== 6
+}
+
+/** 交易日是否已到开盘时间（9:15 后；盘后也算 —— 自动买卖用收盘价模拟） */
+export function afterTradingOpen(ts = Date.now()) {
+  if (!isTradingDay(ts)) return false
+  const d = new Date(ts)
+  return d.getHours() * 60 + d.getMinutes() >= 9 * 60 + 15
+}
+
 export function isMarketOpen(ts = Date.now()) {
   const d = new Date(ts)
   const day = d.getDay()

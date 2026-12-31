@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, onUnmounted } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import CurveChart from './CurveChart.vue'
 import LiveNum from './LiveNum.vue'
 import {
@@ -12,13 +12,15 @@ import {
   paperDayPnl,
   paperQuotes,
   loadPaperQuotes,
-  pollPaperLive,
+  autoTradeState,
+  autoPaperTick,
   generateSimPortfolio,
   cancelPaperOrder,
   sellPaperPosition,
   removePaperTrade,
   clearPaperAccount,
   setPaperSim,
+  addPaperCapital,
   openDetail,
   screenState,
   showToast,
@@ -26,12 +28,15 @@ import {
 import { orderDistance } from '../lib/sim.js'
 import { fmtNumber, fmtMoney, fmtSignedMoney, fmtPct, pnlTone, fmtTime, fmtClock, round2 } from '../lib/format.js'
 import { isMarketOpen } from '../lib/market.js'
+import { todayStr } from '../lib/format.js'
 
 const view = computed(() => paperView.value)
 const summary = computed(() => paperSummary.value)
 const ledger = computed(() => paperLedger.value)
 const day = computed(() => paperDayPnl.value)
 const pendingOrders = computed(() => state.paperOrders.filter((o) => o.status === 'pending'))
+/** 当前挂单（待成交）冻结的预算合计 —— 只用 pending 委托，不把历史已成交的预算算进来（那会越滚越大、显示成负的） */
+const pendingBudget = computed(() => round2(pendingOrders.value.reduce((a, o) => a + (Number(o.budget) || 0), 0)))
 const skippedOrders = computed(() => state.paperOrders.filter((o) => o.status === 'skipped'))
 const filledCount = computed(() => state.paperOrders.filter((o) => o.status === 'filled').length)
 const curvePoints = computed(() => state.paperSnapshots.map((s) => ({ date: s.date, retPct: s.returnPct })))
@@ -68,13 +73,32 @@ function onCapitalChange(event) {
     return
   }
   const v = Math.round(raw)
-  if (v !== state.paperSim.capitalTotal) showToast(`模拟总资金已设为 ${fmtNumber(v, 0)} 元（改成别 = 入金 / 出金）`)
-  setPaperSim({ capitalTotal: v })
+  const prev = state.paperSim.capitalTotal
+  const res = setPaperSim({ capitalTotal: v })
+  if (res && res.ok === false) {
+    event.target.value = state.paperSim.capitalTotal
+    return
+  }
+  if (v !== prev) showToast(`模拟总资金已设为 ${fmtNumber(v, 0)} 元（改成别 = 入金 / 出金）`)
 }
 
 function pickCapital(c) {
-  if (c !== state.paperSim.capitalTotal) showToast(`模拟总资金已设为 ${fmtNumber(c, 0)} 元`)
-  setPaperSim({ capitalTotal: c })
+  const prev = state.paperSim.capitalTotal
+  const res = setPaperSim({ capitalTotal: c })
+  if (res && res.ok === false) return
+  if (c !== prev) showToast(`模拟总资金已设为 ${fmtNumber(c, 0)} 元`)
+}
+
+// 追加资金（入金）：总资金 + 可用资金一起加，资金流水记真实一笔「追加资金」；自动买卖会把新资金买进去
+const addAmount = ref(null)
+function onAddCapital() {
+  const amt = Number(addAmount.value)
+  if (!(amt > 0)) {
+    showToast('先填要追加的金额（元）', 'warn')
+    return
+  }
+  const res = addPaperCapital(amt)
+  if (res && res.ok) addAmount.value = null
 }
 
 async function onGenerate() {
@@ -91,20 +115,33 @@ function onClear() {
 const liveOpen = computed(() => paperLive.marketOpen || isMarketOpen())
 const liveAt = computed(() => paperLive.at || paperState.updatedAt)
 
-let timer = null
-let tick = 0
+// 自动买卖：默认开 —— 全局轮询（App.vue）每 5 秒刷行情、自动触发挂单、自动止损止盈、交易日自动找买点；这里只展示状态
+const autoNote = computed(() => {
+  const sim = state.paperSim
+  if (!sim.autoTrade) return '已关闭（纯手动：要自己点「生成模拟组合」/「按现价卖出」）'
+  if (autoTradeState.running) return '自动买卖执行中…'
+  if (sim.autoDate === todayStr()) {
+    return autoTradeState.note || `今日已自动买入（第 ${sim.autoRounds || 1} 轮）· 卖出回款后会自动再找买点（每天最多 3 轮）`
+  }
+  return '交易日 9:15 后自动按今日选股找买卖点买入；持仓到止损 / 目标自动卖出（保持页面开着就行，不用点任何按钮）'
+})
+
+function onAutoToggle(event) {
+  const on = !!event.target.checked
+  if (on) {
+    // 重新打开：清掉今日已跑标记 → 下一个 tick 立即自动找买点
+    setPaperSim({ autoTrade: true, autoDate: '', autoRounds: 0, autoCash: 0 })
+    showToast('自动买卖已打开：交易日 9:15 后自动找买卖点买入，持仓到止损/目标自动卖出', 'info', 3800)
+    autoPaperTick()
+  } else {
+    setPaperSim({ autoTrade: false })
+    showToast('自动买卖已关闭：改为手动点「按今日选股生成模拟组合」/「按现价卖出」', 'info', 3600)
+  }
+}
+
 onMounted(() => {
   loadPaperQuotes()
-  pollPaperLive()
-  timer = setInterval(() => {
-    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
-    tick += 1
-    if (!isMarketOpen() && tick % 6 !== 0) return
-    pollPaperLive()
-  }, 5000)
-})
-onUnmounted(() => {
-  if (timer) clearInterval(timer)
+  autoPaperTick()
 })
 </script>
 
@@ -116,14 +153,14 @@ onUnmounted(() => {
         <p class="view-sub">
           用 {{ fmtNumber(state.paperSim.capitalTotal, 0) }} 元模拟盘<b>验证策略</b>：<b>资金自适应</b> —— 按推荐优先级逐只先买 1 手铺底（买得起才买，不固定只数），
           剩余资金再按评分加权加仓（单只上限 {{ state.paperSim.maxWeightPct }}%、尽量留 {{ state.paperSim.cashReservePct }}% 现金；小资金自动让出缓冲）；
-          按买卖点下委托（回踩到位→市价买；等回踩→挂限价；等突破→挂突破单；观望→不参与）；
-          买入后按规则<b>自动卖出</b>（现价≤止损→清仓，≥目标1→减半止盈，≥目标2→清仓）。
-          纯模拟，不接券商、不下单；交易时段每 5 秒自动刷新行情并检查挂单/自动卖出。
+          <b>全自动</b>：默认打开<b>自动买卖</b>，交易日 9:15 后自动按今日选股找买卖点下单（回踩到位→市价买；等回踩→挂限价；等突破→挂突破单；观望→不参与），
+          挂单由行情自动触发成交，持仓按规则<b>自动卖出</b>（现价≤止损→清仓，≥目标1→减半止盈，≥目标2→清仓），卖出回款当天自动再找买点（最多 3 轮）。
+          保持页面开着即可，不用点任何按钮；纯模拟，不接券商、不下单；交易时段每 5 秒自动刷新行情。
         </p>
       </div>
       <div class="view-actions">
-        <button class="btn btn-primary" :disabled="paperState.loading || screenState.loading" @click="onGenerate">
-          {{ paperState.loading || screenState.loading ? '生成中…' : '按今日选股生成模拟组合' }}
+        <button class="btn btn-ghost" :disabled="paperState.loading || screenState.loading" @click="onGenerate" title="自动买卖是默认开着的；这个按钮只是立即手动跑一次（等价于自动那一轮）">
+          {{ paperState.loading || screenState.loading ? '生成中…' : '立即按今日选股生成' }}
         </button>
         <button class="btn btn-ghost" :disabled="paperState.loading" @click="loadPaperQuotes({ force: true })">
           {{ paperState.loading ? '刷新中…' : '刷新行情' }}
@@ -163,7 +200,25 @@ onUnmounted(() => {
           <option v-for="n in countOptions" :key="n" :value="n">{{ n }} 只</option>
         </select>
       </label>
+      <span class="capital-add" title="追加资金 = 入金：总资金和可用资金一起加，资金流水里记一笔「追加资金」（真实记录）；自动买卖会把新资金按今日选股买进去">
+        <input
+          class="capital-input num"
+          type="number"
+          min="1"
+          step="1000"
+          v-model.number="addAmount"
+          placeholder="追加金额"
+          aria-label="追加资金（元）"
+          @keyup.enter="onAddCapital"
+        />
+        <button class="btn btn-ghost btn-sm" @click="onAddCapital">追加资金</button>
+      </span>
+      <label class="auto-trade-field" title="开（默认）：一键都不用点 —— 交易日 9:15 后自动按今日选股找买卖点买入、行情自动触发挂单、持仓到止损/目标自动卖出、卖出回款后自动再找买点（当天最多 3 轮）。保持页面开着即可">
+        <input type="checkbox" :checked="state.paperSim.autoTrade" @change="onAutoToggle" aria-label="自动买卖" />
+        <span>自动买卖<b v-if="state.paperSim.autoTrade"> · 开</b><b v-else class="muted"> · 关</b></span>
+      </label>
       <button class="link-btn" v-if="hasAccount" @click="onClear">清空模拟账户</button>
+      <span class="auto-note" :class="{ on: state.paperSim.autoTrade }">{{ autoNote }}</span>
       <span class="live-tag warn" v-if="hasAccount && paperLive.error" :title="paperLive.error">
         <i class="live-dot" />实时行情不可用：{{ paperLive.error }}（已降级到缓存行情）
       </span>
@@ -196,7 +251,7 @@ onUnmounted(() => {
         <div><dt>已实现盈亏</dt><dd><LiveNum kind="signed" :value="summary.realized" :tone="pnlTone(summary.realized)" /></dd></div>
         <div><dt>手续费合计</dt><dd>{{ fmtMoney(summary.fees) }}</dd></div>
         <div><dt>总资金</dt><dd>{{ fmtNumber(summary.capitalTotal) }}</dd></div>
-        <div><dt>计划投入 / 现金</dt><dd>{{ fmtNumber(summary.allocated) }} / 留 {{ fmtNumber(round2(summary.capitalTotal - summary.allocated)) }}</dd></div>
+        <div><dt>挂单预算 / 可用</dt><dd>{{ fmtNumber(pendingBudget) }} / {{ fmtNumber(summary.cash) }}</dd></div>
         <div><dt>持仓 / 挂单</dt><dd>{{ summary.positionCount }} 只 / {{ summary.pendingCount }} 笔</dd></div>
       </dl>
     </div>
@@ -204,8 +259,9 @@ onUnmounted(() => {
     <div v-else class="empty">
       <p>模拟账户还是空的。</p>
       <p class="muted">
-        点右上角「按今日选股生成模拟组合」：按当前策略的选股结果，用 {{ fmtNumber(state.paperSim.capitalTotal, 0) }} 元总资金 —— 按推荐优先级逐只先买 1 手铺底（钱够就买、不固定只数），剩余按评分加权加仓（单只上限 {{ state.paperSim.maxWeightPct }}%、尽量留 {{ state.paperSim.cashReservePct }}% 现金），
-        自动生成市价 / 限价 / 突破委托；之后每次刷新都会检查挂单是否触发、自动止损/止盈，并更新总资产、浮动盈亏与资金流水。
+        <b>自动买卖默认开着</b>：保持页面打开，交易日 9:15 后会自动按今日选股用 {{ fmtNumber(state.paperSim.capitalTotal, 0) }} 元总资金找买卖点买入（按推荐优先级逐只先买 1 手铺底，剩余按评分加权加仓，单只上限 {{ state.paperSim.maxWeightPct }}%、尽量留 {{ state.paperSim.cashReservePct }}% 现金），
+        市价单立即成交、等回踩 / 等突破挂单由行情自动触发；持仓到止损 / 目标自动卖出，卖出回款后自动再找买点 —— 不用点任何按钮。
+        也可以点右上角「立即按今日选股生成」手动跑一次，或先「追加资金」把本金加上去。
       </p>
     </div>
 
@@ -315,10 +371,10 @@ onUnmounted(() => {
     <section class="card" v-if="ledger.length">
       <header class="card-head">
         <h3>资金流水</h3>
-        <span class="muted">期初资金 → 每笔成交的资金变动与余额（同花顺「资金流水」口径）</span>
+        <span class="muted">期初资金 → 追加资金 → 每笔买入/卖出的资金变动与余额（同花顺「资金流水」口径；逐笔真实记录，最后一行余额 = 可用资金）</span>
       </header>
       <div class="table-wrap">
-        <table class="data-table">
+        <table class="data-table ledger-table">
           <thead>
             <tr>
               <th>日期</th>
@@ -343,7 +399,7 @@ onUnmounted(() => {
               <td class="r num">{{ e.fee ? fmtNumber(e.fee) : '—' }}</td>
               <td class="r num" :class="pnlTone(e.change)">{{ fmtSignedMoney(e.change) }}</td>
               <td class="r num">{{ fmtNumber(e.balance) }}</td>
-              <td><small class="muted">{{ e.note }}</small></td>
+              <td class="note-cell"><small class="muted">{{ e.note }}</small></td>
               <td class="r">
                 <button v-if="e.type !== 'in'" class="icon-btn danger" aria-label="删除这条模拟成交" @click="removePaperTrade(e.key)">
                   <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
