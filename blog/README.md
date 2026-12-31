@@ -31,6 +31,34 @@ npm test           # node:test 单元测试
 npm run new -- "我的新文章" --tags 随笔,技术 --dir SaaS   # 生成一篇新笔记
 ```
 
+## 本地部署（Windows 服务 + frp）
+
+生产模式是单进程 Node 服务：静态托管 `dist/` + 实时 API（默认 `:5180`）。
+
+```powershell
+cd blog
+npm install
+npm test
+npm run build
+# 管理员 PowerShell：装成 NSSM Windows 服务，开机自启（不登录也跑）
+powershell -ExecutionPolicy Bypass -File scripts\install-service.ps1
+# 无管理员权限时的备选：登录后自动启动的计划任务
+# powershell -ExecutionPolicy Bypass -File scripts\install-autostart.ps1
+```
+
+frp 侧在 `frpc.toml` 追加子域名代理（frps `subDomainHost = yaowoo.top` → `http://blog.yaowoo.top`）：
+
+```toml
+[[proxies]]
+name = "blog"
+type = "http"
+localIP = "127.0.0.1"
+localPort = 5180
+subdomain = "blog"
+```
+
+改完 `frpc.exe reload -c frpc.toml` 热生效。完整步骤、验证清单与排障见笔记：`notes/Server/部署/blog 本地部署与 frp 内网穿透.md`。
+
 ## 写一篇笔记
 
 `notes/` 是长期记笔记的地方：在里任意建文件夹（主题），再把 `.md` 放进去即可（也可以直接 `npm run new` 生成）：
