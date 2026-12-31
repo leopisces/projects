@@ -706,8 +706,8 @@ export async function generateSimPortfolio({ capitalTotal = state.paperSim.capit
     const cost = round2(Number(h?.cost ?? p.cost ?? 0) || 0)
     heldIndustryWeight[ind] = round2((heldIndustryWeight[ind] || 0) + cost)
   }
-  // 清掉旧的未成交挂单（已成交的留作历史）
-  const kept = state.paperOrders.filter((o) => o.status !== 'pending')
+  // 清掉旧的未成交挂单（已成交的留作历史）；旧的 skipped 也一起清 —— 那只是上一轮的「为什么没买」诊断，留着会在多轮生成后重复列同一只股票
+  const kept = state.paperOrders.filter((o) => o.status !== 'pending' && o.status !== 'skipped')
   const plan = planSimOrders(rows, {
     capitalTotal: cashAvailable,
     accountTotal: sim.capitalTotal, // 单只上限 / 同行业上限 / 单笔风险上限 都按「总资金」算

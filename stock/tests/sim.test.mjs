@@ -9,6 +9,7 @@ import {
   orderDistance,
   simAllocated,
   summarizeSim,
+  todaySkippedOrders,
   simFillToTrade,
   simSellToTrade,
   buildCashLedger,
@@ -18,6 +19,7 @@ import {
   SIM_DEFAULTS,
 } from '../src/lib/sim.js'
 import { buildPaperBook, summarizePaper } from '../src/lib/paper.js'
+import { todayStr } from '../src/lib/format.js'
 
 function row(over = {}) {
   const plan = {
@@ -453,4 +455,30 @@ test('策略校准建议（来自模拟盘）：样本少先积累；亏钱的�
   const goodOrders = [{ id: 'g1', symbol: 'sh600000', status: 'filled', orderType: 'market', stance: 'buy_now', stanceLabel: '回踩到位 · 可分批', strategyVersion: 1 }]
   const goodTips = simStrategyAdvice(summarizeSimByStrategy({ orders: goodOrders, view: { rows: [{ symbol: 'sh600000', shares: 100, realized: 0, unrealized: 300 }] } }))
   assert.equal(goodTips.some((t) => /收紧/.test(t)), false)
+})
+
+test('todaySkippedOrders：老数据里多轮/多天的 skipped 去重，只留今天的、同一只留最近一轮的原因', () => {
+  const today = new Date(2026, 11, 31, 10, 0).getTime() // 2026-12-31
+  const yesterday = today - 24 * 3600 * 1000
+  const orders = [
+    // 昨天：美的 / 伟星（旧数据）
+    { id: 'a1', symbol: 'sz000333', name: '美的集团', status: 'skipped', reason: '昨日原因', createdAt: yesterday },
+    { id: 'a2', symbol: 'sz002003', name: '伟星股份', status: 'skipped', reason: '昨日原因', createdAt: yesterday },
+    // 今天第 1 轮：美的 / 伟星 / 大参林
+    { id: 'b1', symbol: 'sz000333', name: '美的集团', status: 'skipped', reason: '第1轮原因', createdAt: today },
+    { id: 'b2', symbol: 'sz002003', name: '伟星股份', status: 'skipped', reason: '第1轮原因', createdAt: today + 1 },
+    { id: 'b3', symbol: 'sh603233', name: '大参林', status: 'skipped', reason: '第1轮原因', createdAt: today + 2 },
+    // 今天第 2 轮：美的 / 伟星（同样两只又列了一次）
+    { id: 'c1', symbol: 'sz000333', name: '美的集团', status: 'skipped', reason: '第2轮原因', createdAt: today + 100 },
+    { id: 'c2', symbol: 'sz002003', name: '伟星股份', status: 'skipped', reason: '第2轮原因', createdAt: today + 100 },
+    // 非 skipped 的不算
+    { id: 'd1', symbol: 'sh600236', name: '桂冠电力', status: 'filled', reason: '1 手铺底', createdAt: today + 200 },
+    { id: 'd2', symbol: 'sh600237', name: '别的', status: 'pending', reason: '', createdAt: today + 200 },
+  ]
+  const list = todaySkippedOrders(orders, { today: todayStr(today) })
+  assert.deepEqual(list.map((o) => o.symbol), ['sz000333', 'sz002003', 'sh603233'], '每只只出现一次，不显示昨天的')
+  assert.equal(list.find((o) => o.symbol === 'sz000333').reason, '第2轮原因', '同一只保留最近一轮的原因')
+  assert.equal(list.find((o) => o.symbol === 'sh603233').reason, '第1轮原因', '只在第 1 轮出现过的保留原原因')
+  assert.equal(todaySkippedOrders([]).length, 0)
+  assert.equal(todaySkippedOrders(null).length, 0)
 })

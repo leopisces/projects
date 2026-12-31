@@ -18,7 +18,7 @@
 //
 // 纯模拟，不接券商；成交价按挂单价近似（限价单取更优价，突破单按触发的现价），不计滑点/涨跌停买不到。
 
-import { round2, round3, roundTo } from './format.js'
+import { round2, round3, roundTo, todayStr } from './format.js'
 import { estimateFee, FEE_RULES } from './paper.js'
 import { stanceLabel } from './plan.js'
 import { codeOf } from './codes.js'
@@ -425,6 +425,28 @@ export function simAllocated(orders = []) {
       .filter((o) => o && (o.status === 'pending' || o.status === 'filled'))
       .reduce((a, o) => a + (Number(o.budget) || 0), 0)
   )
+}
+
+/**
+ * 「今日未参与的候选」展示用：只看 skipped 委托，按股票代码去重（同一只多轮重新生成过 → 只留最近一轮的原因）
+ * 历史 localStorage 里可能攒了多轮 / 多天的 skipped（旧版本每次生成都追加一份）→ 这里过滤掉非今天的 + 去重，界面不再重复列同一只
+ * @param orders state.paperOrders
+ * @param today 指定日期 YYYY-MM-DD（默认今天）
+ */
+export function todaySkippedOrders(orders = [], { today = todayStr() } = {}) {
+  const list = Array.isArray(orders) ? orders : []
+  const map = new Map()
+  list.forEach((o, i) => {
+    if (!o || o.status !== 'skipped') return
+    const key = String(o.symbol || o.code || '').trim()
+    if (!key) return
+    const at = Number(o.createdAt) || 0
+    if (today && at > 0 && todayStr(at) !== today) return // 昨天 / 更早的「为什么没买」不算今日
+    const prev = map.get(key)
+    if (!prev || prev.at <= at) map.set(key, { o, at, i }) // 同一只留最近一轮
+  })
+  // 最近一轮的排前面（同一轮里保持原推荐顺序）
+  return [...map.values()].sort((a, b) => b.at - a.at || a.i - b.i).map((x) => x.o)
 }
 
 /**

@@ -25,7 +25,7 @@ import {
   screenState,
   showToast,
 } from '../store.js'
-import { orderDistance } from '../lib/sim.js'
+import { orderDistance, todaySkippedOrders } from '../lib/sim.js'
 import { fmtNumber, fmtMoney, fmtSignedMoney, fmtPct, pnlTone, fmtTime, fmtClock, round2 } from '../lib/format.js'
 import { isMarketOpen } from '../lib/market.js'
 import { todayStr } from '../lib/format.js'
@@ -37,7 +37,8 @@ const day = computed(() => paperDayPnl.value)
 const pendingOrders = computed(() => state.paperOrders.filter((o) => o.status === 'pending'))
 /** 当前挂单（待成交）冻结的预算合计 —— 只用 pending 委托，不把历史已成交的预算算进来（那会越滚越大、显示成负的） */
 const pendingBudget = computed(() => round2(pendingOrders.value.reduce((a, o) => a + (Number(o.budget) || 0), 0)))
-const skippedOrders = computed(() => state.paperOrders.filter((o) => o.status === 'skipped'))
+/** 今日未参与的候选：按代码去重（同一只多轮重新生成过只留最近一轮的原因）+ 只留今天的 —— 旧 localStorage 攒下来的重复 skipped 也不再多列 */
+const skippedOrders = computed(() => todaySkippedOrders(state.paperOrders))
 const filledCount = computed(() => state.paperOrders.filter((o) => o.status === 'filled').length)
 const curvePoints = computed(() => state.paperSnapshots.map((s) => ({ date: s.date, retPct: s.returnPct })))
 const hasAccount = computed(() => state.paperOrders.length > 0 || state.paperTrades.length > 0)

@@ -156,6 +156,26 @@ test('generateSimPortfolio：只用可用资金；买满后再点生成不再买
   assert.equal(paperSummary.value.cash, 0)
 })
 
+test('「今日未参与的候选」不重复累积：多轮重新生成只留最近一轮、同一只不重复列', async () => {
+  reset(1000)
+  // 1000 元买不起这两只的一手（美的 60.5 → 6055；伟星 13.4 → 1345.01）
+  screenState.rows = [screenRow('sz000333', '美的集团', 60.5, 80.1), screenRow('sz002003', '伟星股份', 13.4, 77.4)]
+  for (let i = 0; i < 3; i++) {
+    await generateSimPortfolio({ capitalTotal: 1000, maxPositions: 10 })
+  }
+  assert.equal(state.paperTrades.length, 0, '买不起 → 没有成交')
+  const skipped = state.paperOrders.filter((o) => o.status === 'skipped')
+  assert.deepEqual(skipped.map((o) => o.symbol), ['sz000333', 'sz002003'], '3 轮生成后每只只留 1 条，不重复累积')
+  assert.equal(new Set(skipped.map((o) => o.symbol)).size, skipped.length, 'skipped 里没有重复的股票')
+  assert.ok(skipped.every((o) => /买不起任何 1 手/.test(o.reason)), '原因来自最近一轮')
+
+  // 换一批更贵的候选再生成：上一轮的 skipped 也被替换掉，不残留
+  screenState.rows = [screenRow('sh600519', '贵州茅台', 1500, 81.2)]
+  await generateSimPortfolio({ capitalTotal: 1000, maxPositions: 10 })
+  const after = state.paperOrders.filter((o) => o.status === 'skipped')
+  assert.deepEqual(after.map((o) => o.symbol), ['sh600519'], '只保留最近一轮的未参与候选')
+})
+
 test('setPaperSim：总资金不能调到低于已投入（否则可用资金为负）', () => {
   reset(1000)
   addPaperTrade({ symbol: 'sh600236', name: '桂冠电力', side: 'buy', price: 9.75, qty: 100 })
