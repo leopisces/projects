@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { computeBreadth, median } from '../src/lib/market.js'
+import { computeBreadth, median, isMarketOpen } from '../src/lib/market.js'
 
 test('市场宽度：涨跌家数 / 大涨大跌 / 成交额 / 中位与平均涨幅', () => {
   const rows = [
@@ -40,4 +40,20 @@ test('median', () => {
   assert.equal(median([1, 2, 3, 4]), 2.5)
   assert.equal(median([]), null)
   assert.equal(median([NaN, 5, 7]), 6)
+})
+
+
+test('isMarketOpen：A 股交易时段（周一~周五 9:15–11:30 / 13:00–15:05）', () => {
+  const at = (y, mo, d, h, mi) => new Date(y, mo - 1, d, h, mi).getTime()
+  assert.equal(isMarketOpen(at(2026, 12, 31, 10, 0)), true, '周四上午')
+  assert.equal(isMarketOpen(at(2026, 12, 31, 9, 30)), true)
+  assert.equal(isMarketOpen(at(2026, 12, 31, 11, 30)), true)
+  assert.equal(isMarketOpen(at(2026, 12, 31, 12, 0)), false, '午休')
+  assert.equal(isMarketOpen(at(2026, 12, 31, 9, 5)), false, '9:15 前')
+  assert.equal(isMarketOpen(at(2026, 12, 31, 14, 59)), true)
+  assert.equal(isMarketOpen(at(2026, 12, 31, 15, 4)), true)
+  assert.equal(isMarketOpen(at(2026, 12, 31, 15, 30)), false, '收盘后')
+  assert.equal(isMarketOpen(at(2026, 12, 31, 20, 0)), false, '晚上')
+  assert.equal(isMarketOpen(at(2026, 12, 26, 10, 0)), false, '周六')
+  assert.equal(isMarketOpen(at(2026, 12, 27, 10, 0)), false, '周日')
 })

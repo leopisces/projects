@@ -1,7 +1,24 @@
 <script setup>
-import { computed } from 'vue'
-import { fmtNumber, fmtPct, fmtBigMoney, pnlTone, fmtTime } from '../lib/format.js'
-import { loadMarket, marketState } from '../store.js'
+import { computed, onMounted, onUnmounted } from 'vue'
+import LiveNum from './LiveNum.vue'
+import { fmtNumber, fmtPct, fmtBigMoney, pnlTone, fmtTime, fmtClock } from '../lib/format.js'
+import { loadMarket, marketState, marketLive, pollMarketLive } from '../store.js'
+import { isMarketOpen } from '../lib/market.js'
+
+let timer = null
+let tick = 0
+onMounted(() => {
+  timer = setInterval(() => {
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+    tick += 1
+    if (!isMarketOpen() && tick % 6 !== 0) return
+    if (marketState.data?.indices?.length) pollMarketLive()
+  }, 5000)
+})
+onUnmounted(() => clearInterval(timer))
+
+const liveOpen = computed(() => marketLive.marketOpen || isMarketOpen())
+const liveAt = computed(() => marketLive.at)
 
 const data = computed(() => marketState.data)
 const indices = computed(() => data.value?.indices || [])
@@ -13,9 +30,12 @@ const breadth = computed(() => data.value?.breadth || null)
     <div class="tape-row">
       <div class="tape-idx" v-for="idx in indices" :key="idx.code">
         <span class="idx-name">{{ idx.name }}</span>
-        <span class="idx-px num">{{ fmtNumber(idx.price, 2) }}</span>
-        <span class="idx-chg num" :class="pnlTone(idx.changePct)">{{ fmtPct(idx.changePct) }}</span>
+        <LiveNum class="idx-px" :value="idx.price" :digits="2" />
+        <LiveNum class="idx-chg" kind="pct" :value="idx.changePct" :tone="pnlTone(idx.changePct)" />
       </div>
+      <span class="live-tag" :class="{ on: liveOpen && indices.length }" v-if="indices.length">
+        <i class="live-dot" />{{ liveOpen ? '实时' : '已收盘' }}<template v-if="liveAt"> {{ fmtClock(liveAt) }}</template>
+      </span>
       <div class="tape-skeleton num" v-if="!indices.length">{{ marketState.loading ? '指数加载中…' : '指数暂无数据' }}</div>
       <button class="tape-refresh" :disabled="marketState.loading" @click="loadMarket()">
         <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" :class="{ spin: marketState.loading }">

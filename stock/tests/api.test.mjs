@@ -591,3 +591,38 @@ test('/api/stock：行情拿到但 K 线失败（东财限流 + 黄金9999 无�
   assert.equal(r.json.kline.length, 0)
   assert.equal(r.json.nonStock, true)
 })
+
+
+test('/api/live：批量实时行情（腾讯/新浪兜底 loader）+ 2 秒缓存 + marketOpen 标记', async () => {
+  let liveCalls = 0
+  const { loaders } = makeLoaders({
+    liveQuotes: async (symbols) => {
+      liveCalls++
+      const out = {}
+      for (const sym of symbols) out[sym] = { symbol: sym, name: 'x', price: 10.5, change: 0.1, changePct: 0.96, high: 10.6, low: 10.3, open: 10.4, prevClose: 10.4, time: '20261231103000' }
+      return out
+    },
+  })
+  const api = mkApi({ loaders })
+  const r = await callApi(api, '/api/live?symbols=sh600519,sz000333,sh600519,bad,sgeAU9999,em1.000001')
+  assert.equal(r.status, 200)
+  assert.equal(r.json.ok, true)
+  assert.deepEqual(Object.keys(r.json.quotes).sort(), ['em1.000001', 'sgeAU9999', 'sh600519', 'sz000333'], '去重 + 过滤非法代码')
+  assert.equal(r.json.quotes.sh600519.price, 10.5)
+  assert.equal(r.json.quotes.sh600519.changePct, 0.96)
+  assert.equal(typeof r.json.marketOpen, 'boolean')
+  assert.ok(r.json.updatedAt > 0)
+  assert.equal(liveCalls, 1)
+  // 2 秒内再请求 → 走缓存不重复打上游
+  const r2 = await callApi(api, '/api/live?symbols=sh600519,sz000333,sh600519,bad,sgeAU9999,em1.000001')
+  assert.equal(r2.status, 200)
+  assert.equal(liveCalls, 1, '缓存命中')
+
+  const bad = await callApi(api, '/api/live?symbols=bad,nope')
+  assert.equal(bad.status, 400)
+
+  const empty = mkApi({ loaders: makeLoaders({ liveQuotes: async () => ({}) }).loaders })
+  const e = await callApi(empty, '/api/live?symbols=sh600519')
+  assert.equal(e.status, 502)
+  assert.match(e.json.error, /实时行情获取失败/)
+})

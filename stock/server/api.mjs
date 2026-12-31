@@ -10,6 +10,7 @@
 //   GET /api/kline?symbol=sh600519&limit=250          日 K（复盘回填用）
 //   GET /api/backtest?symbols=sh600519,...&horizon=20 历史回测（同一套买卖点规则逐日回放）
 //   GET /api/etf?limit=30                              ETF 池（按成交额取活跃 → 技术面 / 买卖点 → 推荐优先级）
+//   GET /api/live?symbols=sh600519,sz000333            实时行情（腾讯/新浪批量，缓存 2 秒；模拟账户 5 秒轮询）
 //   GET /api/search?q=茅台                            代码 / 名称搜索
 
 import fs from 'node:fs'
@@ -28,13 +29,13 @@ import {
   fetchEtfList,
 } from './eastmoney.mjs'
 import { fetchSinaKline, fetchSinaQuote, fetchSinaQuotes, fetchSinaSgeQuote } from './sina.mjs'
-import { fetchTencentKline, fetchTencentQuote } from './tencent.mjs'
+import { fetchTencentKline, fetchTencentQuote, fetchTencentQuotes } from './tencent.mjs'
 import { seedEtfList } from './fallback.mjs'
 import { mergeRows, screenRows, strategyFromQuery, scoreRow } from '../src/lib/screen.js'
 import { analyzeTechnicals } from '../src/lib/indicators.js'
 import { buildTradePlan, sortByRecommendation, recommendBucket, STANCE_PRIORITY } from '../src/lib/plan.js'
 import { runBacktest, summarizeBacktest, benchmarkReturn, backtestVerdict } from '../src/lib/backtest.js'
-import { computeBreadth } from '../src/lib/market.js'
+import { computeBreadth, isMarketOpen } from '../src/lib/market.js'
 import { isSymbol, normalizeSymbol, codeOf, isSgeSymbol, isEmSymbol, kindOfSymbol } from '../src/lib/codes.js'
 import { clamp } from '../src/lib/format.js'
 
@@ -103,6 +104,40 @@ export function createFallbackLoaders({ fetchImpl } = {}) {
         if (!k || !k.bars.length) throw e
         return k
       }
+    },
+    /** 批量实时行情（模拟账户 / 指数条轮询用）：腾讯批量（sh/sz/em 都行）→ 缺的沪深走新浪批量 → sge 走新浪 SGE */
+    async liveQuotes(symbols) {
+      const list = [...new Set((Array.isArray(symbols) ? symbols : []).map(normalizeSymbol).filter(isSymbol))]
+      const out = {}
+      const pick = (q) => ({ symbol: q.symbol, name: q.name, price: q.price, change: q.change ?? null, changePct: q.changePct ?? null, high: q.high ?? null, low: q.low ?? null, open: q.open ?? null, prevClose: q.prevClose ?? null, time: q.time || '' })
+      const nonSge = list.filter((s) => !isSgeSymbol(s))
+      if (nonSge.length) {
+        try {
+          const m = await fetchTencentQuotes(nonSge, { fetchImpl })
+          for (const [sym, q] of Object.entries(m || {})) out[sym] = pick(q)
+        } catch {
+          /* 继续走新浪 */
+        }
+      }
+      const missingHs = nonSge.filter((s) => !out[s] && /^(sh|sz)\d{6}$/.test(s))
+      if (missingHs.length) {
+        try {
+          const m = await fetchSinaQuotes(missingHs, { fetchImpl })
+          for (const [sym, q] of Object.entries(m || {})) if (!out[sym]) out[sym] = pick({ ...q, symbol: sym })
+        } catch {
+          /* 忽略 */
+        }
+      }
+      for (const s of list.filter(isSgeSymbol)) {
+        if (out[s]) continue
+        try {
+          const q = await fetchSinaSgeQuote(s, { fetchImpl })
+          if (q) out[s] = pick(q)
+        } catch {
+          /* 忽略 */
+        }
+      }
+      return out
     },
     async etfList() {
       try {
@@ -508,6 +543,23 @@ export function createStockApi({ loaders = {}, now = () => Date.now(), ttl = {},
           sort: 'recommendation-priority',
           updatedAt: now(),
         })
+      }
+
+      if (pathname === '/api/live') {
+        // 轻量实时行情：模拟账户 / 顶部指数条每 5 秒轮询；内存缓存 2 秒，去重并发
+        const symbols = [
+          ...new Set(
+            String(url.searchParams.get('symbols') || '')
+              .split(',')
+              .map((s) => normalizeSymbol(s))
+              .filter(isSymbol)
+          ),
+        ].slice(0, 80)
+        if (!symbols.length) return send(400, { ok: false, error: '股票代码格式不对' })
+        const key = `live:${[...symbols].sort().join(',')}`
+        const quotes = await cached(key, 2_000, () => L.liveQuotes(symbols))
+        if (!quotes || !Object.keys(quotes).length) return send(502, { ok: false, error: '实时行情获取失败' })
+        return send(200, { ok: true, quotes, marketOpen: isMarketOpen(now()), updatedAt: now() })
       }
 
       if (pathname === '/api/backtest') {

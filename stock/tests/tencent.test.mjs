@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { tencentCodeOf, parseTencentQuotes, fetchTencentQuote, parseTencentKline, fetchTencentKline } from '../server/tencent.mjs'
+import { tencentCodeOf, parseTencentQuotes, fetchTencentQuote, fetchTencentQuotes, parseTencentKline, fetchTencentKline } from '../server/tencent.mjs'
 import { parseSinaSgeHq, fetchSinaSgeQuote } from '../server/sina.mjs'
 import { createFallbackLoaders } from '../server/api.mjs'
 
@@ -156,4 +156,25 @@ test('兜底 loaders 扩展：sge → 新浪 SGE；em（指数/港股/美股）�
 
   // 黄金9999 没有备用日 K → 抛错（/api/stock 会降级为只展示行情）
   await assert.rejects(L.kline('sgeAU9999', 250), /fetch failed/)
+})
+
+
+test('fetchTencentQuotes：批量一次请求（sh/sz/em 混合），不支持的代码跳过', async () => {
+  const calls = []
+  const ff = async (url) => { calls.push(String(url)); return { ok: true, status: 200, text: async () => TQ } }
+  const map = await fetchTencentQuotes(['em1.000001', 'em116.00700', 'em105.AAPL', 'sgeAU9999', 'bad'], { fetchImpl: ff })
+  assert.deepEqual(Object.keys(map).sort(), ['em1.000001', 'em105.AAPL', 'em116.00700'], 'sge / 非法代码不进腾讯')
+  assert.equal(calls.length, 1, '一次请求拿全部')
+  assert.ok(calls[0].includes('q=sh000001,hk00700,usAAPL'))
+  const idx = map['em1.000001']
+  assert.equal(idx.price, 3610.97)
+  assert.equal(idx.changePct, 0.76)
+  assert.equal(idx.change, 27.4)
+  assert.equal(idx.high, 3616.71)
+  assert.equal(idx.low, 3577.32)
+  assert.equal(idx.open, 3578.37)
+  assert.equal(idx.prevClose, 3583.57)
+  assert.equal(map['em116.00700'].name, '腾讯控股')
+  assert.deepEqual(await fetchTencentQuotes([], { fetchImpl: ff }), {})
+  assert.equal(calls.length, 1, '空列表不发请求')
 })

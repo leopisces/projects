@@ -32,6 +32,7 @@ import { strategyToQuery } from './lib/screen.js'
 import { evaluatePrediction, summarizeReviews, suggestAdjustments, buildEquityCurve } from './lib/review.js'
 import { isSymbol, normalizeSymbol, codeOf } from './lib/codes.js'
 import { todayStr } from './lib/format.js'
+import { isMarketOpen } from './lib/market.js'
 import { failureDigest } from './lib/lessons.js'
 
 // ---------- 本地持久化状态 ----------
@@ -457,6 +458,61 @@ export const paperValidation = computed(() => summarizeSimByStrategy({ orders: s
 export const paperAdvice = computed(() => simStrategyAdvice(paperValidation.value))
 export const paperDayPnl = computed(() => dayPnl(state.paperSnapshots))
 
+/** 实时行情状态（模拟账户 5 秒轮询）：at = 最近一次拿到实时价的时间，marketOpen = 是否在交易时段 */
+export const paperLive = reactive({ at: 0, marketOpen: false, error: '' })
+
+/**
+ * 轮询实时行情（/api/live：腾讯/新浪批量，2 秒缓存）→ 更新 paperQuotes 的价格（响应式重算总资产/浮盈）
+ * 顺带检查挂单触发与自动止损/止盈（没触发时不写库）
+ */
+export async function pollPaperLive() {
+  const symbols = paperSymbols()
+  if (!symbols.length) return
+  try {
+    const data = await fetchJson(`/api/live?symbols=${symbols.join(',')}`)
+    const now = Date.now()
+    for (const [sym, q] of Object.entries(data.quotes || {})) {
+      const old = paperQuotes[sym] || {}
+      if (!(Number(q.price) > 0)) continue
+      paperQuotes[sym] = { ...old, price: Number(q.price), changePct: q.changePct ?? old.changePct ?? null, name: q.name || old.name || '', at: now }
+    }
+    paperLive.at = data.updatedAt || now
+    paperLive.marketOpen = !!data.marketOpen
+    paperLive.error = ''
+    await applyPaperFills()
+    applyAutoSells()
+  } catch (e) {
+    paperLive.error = e?.message || '实时行情获取失败'
+  }
+}
+
+/** 顶部指数条实时状态 + 轮询（sh000001 上证指数 / sz399001 / sz399006 / sh000688） */
+export const marketLive = reactive({ at: 0, marketOpen: false, error: '' })
+const IDX_SYMBOLS = ['sh000001', 'sz399001', 'sz399006', 'sh000688']
+
+function idxSymbolOf(code) {
+  return code === '399001' || code === '399006' ? 'sz' + code : 'sh' + code
+}
+
+export async function pollMarketLive() {
+  try {
+    const data = await fetchJson(`/api/live?symbols=${IDX_SYMBOLS.join(',')}`)
+    const indices = marketState.data?.indices || []
+    for (const idx of indices) {
+      const q = data.quotes?.[idxSymbolOf(idx.code)]
+      if (!q || !(Number(q.price) > 0)) continue
+      idx.price = Number(q.price)
+      if (q.change != null) idx.change = q.change
+      if (q.changePct != null) idx.changePct = q.changePct
+    }
+    marketLive.at = data.updatedAt || Date.now()
+    marketLive.marketOpen = !!data.marketOpen
+    marketLive.error = ''
+  } catch (e) {
+    marketLive.error = e?.message || '实时行情获取失败'
+  }
+}
+
 /** 当前模拟账户需要的行情代码（持仓 + 挂单） */
 function paperSymbols() {
   const set = new Set()
@@ -479,6 +535,9 @@ export async function loadPaperQuotes({ force = false } = {}) {
       if (row && row.symbol && !row.missing) paperQuotes[row.symbol] = { price: row.price, name: row.name, changePct: row.changePct, at: Date.now() }
     }
     paperState.updatedAt = Date.now()
+    paperLive.at = paperState.updatedAt
+    paperLive.marketOpen = isMarketOpen()
+    paperLive.error = ''
     await applyPaperFills()
     applyAutoSells()
     snapshotPaper()

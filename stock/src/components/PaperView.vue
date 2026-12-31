@@ -1,15 +1,18 @@
 <script setup>
 import { computed, onMounted, onUnmounted } from 'vue'
 import CurveChart from './CurveChart.vue'
+import LiveNum from './LiveNum.vue'
 import {
   state,
   paperState,
+  paperLive,
   paperView,
   paperSummary,
   paperLedger,
   paperDayPnl,
   paperQuotes,
   loadPaperQuotes,
+  pollPaperLive,
   generateSimPortfolio,
   cancelPaperOrder,
   sellPaperPosition,
@@ -20,7 +23,8 @@ import {
   screenState,
 } from '../store.js'
 import { orderDistance } from '../lib/sim.js'
-import { fmtNumber, fmtMoney, fmtSignedMoney, fmtPct, pnlTone, fmtTime, round2 } from '../lib/format.js'
+import { fmtNumber, fmtMoney, fmtSignedMoney, fmtPct, pnlTone, fmtTime, fmtClock, round2 } from '../lib/format.js'
+import { isMarketOpen } from '../lib/market.js'
 
 const view = computed(() => paperView.value)
 const summary = computed(() => paperSummary.value)
@@ -61,12 +65,21 @@ function onClear() {
   clearPaperAccount()
 }
 
+// 实时行情：交易时段每 5 秒轮询 /api/live；非交易时段每 30 秒（拿到的还是收盘价，标「已收盘」）
+const liveOpen = computed(() => paperLive.marketOpen || isMarketOpen())
+const liveAt = computed(() => paperLive.at || paperState.updatedAt)
+
 let timer = null
+let tick = 0
 onMounted(() => {
   loadPaperQuotes()
+  pollPaperLive()
   timer = setInterval(() => {
-    if (typeof document !== 'undefined' && document.visibilityState === 'visible') loadPaperQuotes()
-  }, 60_000)
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+    tick += 1
+    if (!isMarketOpen() && tick % 6 !== 0) return
+    pollPaperLive()
+  }, 5000)
 })
 onUnmounted(() => {
   if (timer) clearInterval(timer)
@@ -109,6 +122,10 @@ onUnmounted(() => {
         </select>
       </label>
       <button class="link-btn" v-if="hasAccount" @click="onClear">清空模拟账户</button>
+      <span class="live-tag" :class="{ on: liveOpen && hasAccount }" v-if="hasAccount">
+        <i class="live-dot" />
+        {{ liveOpen ? '实时行情 · 每 5 秒' : '已收盘 · 每 30 秒' }}<template v-if="liveAt"> · {{ fmtClock(liveAt) }}</template>
+      </span>
       <span class="muted num" v-if="paperState.updatedAt">行情 {{ fmtTime(paperState.updatedAt) }}</span>
       <span class="muted" v-if="filledCount">已成交 {{ filledCount }} 笔</span>
     </div>
@@ -119,19 +136,19 @@ onUnmounted(() => {
     <div class="asset-card" v-if="hasAccount">
       <div class="asset-main">
         <span class="k-label">总资产（元）</span>
-        <b class="asset-total num">{{ fmtNumber(summary.totalAssets) }}</b>
+        <LiveNum class="asset-total" :value="summary.totalAssets" :digits="2" />
         <span class="asset-sub">
-          <span>总盈亏 <b class="num" :class="pnlTone(summary.totalPnl)">{{ fmtSignedMoney(summary.totalPnl) }}</b></span>
-          <span>总收益率 <b class="num" :class="pnlTone(summary.returnPct)">{{ fmtPct(summary.returnPct) }}</b></span>
-          <span v-if="day">当日盈亏 <b class="num" :class="pnlTone(day.pnl)">{{ fmtSignedMoney(day.pnl) }}</b>（{{ day.date }} vs {{ day.prevDate }}）</span>
+          <span>总盈亏 <LiveNum kind="signed" :value="summary.totalPnl" :tone="pnlTone(summary.totalPnl)" /></span>
+          <span>总收益率 <LiveNum kind="pct" :value="summary.returnPct" :tone="pnlTone(summary.returnPct)" /></span>
+          <span v-if="day">当日盈亏 <LiveNum kind="signed" :value="day.pnl" :tone="pnlTone(day.pnl)" />（{{ day.date }} vs {{ day.prevDate }}）</span>
         </span>
       </div>
       <dl class="asset-facts num">
-        <div><dt>持仓市值</dt><dd>{{ fmtNumber(summary.marketValue) }}</dd></div>
-        <div><dt>可用资金</dt><dd>{{ fmtNumber(summary.cash) }}</dd></div>
-        <div><dt>持仓成本</dt><dd>{{ fmtNumber(summary.cost) }}</dd></div>
-        <div><dt>浮动盈亏</dt><dd :class="pnlTone(summary.unrealized)">{{ fmtSignedMoney(summary.unrealized) }}</dd></div>
-        <div><dt>已实现盈亏</dt><dd :class="pnlTone(summary.realized)">{{ fmtSignedMoney(summary.realized) }}</dd></div>
+        <div><dt>持仓市值</dt><dd><LiveNum :value="summary.marketValue" /></dd></div>
+        <div><dt>可用资金</dt><dd><LiveNum :value="summary.cash" /></dd></div>
+        <div><dt>持仓成本</dt><dd><LiveNum :value="summary.cost" /></dd></div>
+        <div><dt>浮动盈亏</dt><dd><LiveNum kind="signed" :value="summary.unrealized" :tone="pnlTone(summary.unrealized)" /></dd></div>
+        <div><dt>已实现盈亏</dt><dd><LiveNum kind="signed" :value="summary.realized" :tone="pnlTone(summary.realized)" /></dd></div>
         <div><dt>手续费合计</dt><dd>{{ fmtMoney(summary.fees) }}</dd></div>
         <div><dt>总资金</dt><dd>{{ fmtNumber(summary.capitalTotal) }}</dd></div>
         <div><dt>计划投入 / 现金</dt><dd>{{ fmtNumber(summary.allocated) }} / 留 {{ fmtNumber(round2(summary.capitalTotal - summary.allocated)) }}</dd></div>
@@ -184,10 +201,10 @@ onUnmounted(() => {
               </td>
               <td class="r num">{{ fmtNumber(h.shares, 0) }}</td>
               <td class="r num">{{ h.avgCost.toFixed(3) }}</td>
-              <td class="r num">{{ h.price.toFixed(2) }}</td>
-              <td class="r num">{{ fmtNumber(h.marketValue) }}</td>
-              <td class="r num" :class="pnlTone(h.unrealized)">{{ fmtSignedMoney(h.unrealized) }}</td>
-              <td class="r num" :class="pnlTone(h.unrealized)">{{ fmtPct(h.unrealizedPct) }}</td>
+              <td class="r"><LiveNum :value="h.price" :digits="2" :tone="pnlTone(h.unrealized)" /></td>
+              <td class="r"><LiveNum :value="h.marketValue" :digits="2" /></td>
+              <td class="r"><LiveNum kind="signed" :value="h.unrealized" :tone="pnlTone(h.unrealized)" /></td>
+              <td class="r"><LiveNum kind="pct" :value="h.unrealizedPct" :tone="pnlTone(h.unrealized)" /></td>
               <td class="r num">{{ h.weight.toFixed(1) }}%</td>
               <td class="r"><button class="btn btn-ghost btn-sm" @click="sellPaperPosition(h.symbol)">按现价卖出</button></td>
             </tr>
@@ -232,7 +249,7 @@ onUnmounted(() => {
               </td>
               <td>{{ typeLabel[o.orderType] || o.orderType }}<br /><small class="muted">{{ o.stanceLabel }}</small></td>
               <td class="r num">{{ Number(o.triggerPrice).toFixed(2) }}</td>
-              <td class="r num">{{ priceOf(o.symbol) == null ? '—' : priceOf(o.symbol).toFixed(2) }}</td>
+              <td class="r"><LiveNum v-if="priceOf(o.symbol) != null" :value="priceOf(o.symbol)" :digits="2" /><span v-else class="num">—</span></td>
               <td class="r num">{{ distText(o) }}</td>
               <td class="r num">{{ fmtNumber(o.qty, 0) }}</td>
               <td class="r num">{{ fmtNumber(o.budget, 0) }}</td>

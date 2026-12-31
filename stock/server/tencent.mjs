@@ -171,3 +171,37 @@ export async function fetchTencentKline(symbol, { fetchImpl, limit = 250, timeou
   if (!bars.length) throw new Error('腾讯日 K 没有数据')
   return { symbol: normalizeSymbol(symbol), name: '', bars }
 }
+
+
+/** 批量实时行情（只打一次 qt.gtimg.cn）：返回 { [我们的 symbol]: quote } */
+export async function fetchTencentQuotes(symbols, { fetchImpl, timeoutMs = 6000 } = {}) {
+  const pairs = []
+  for (const s of Array.isArray(symbols) ? symbols : []) {
+    const sym = normalizeSymbol(s)
+    const tcode = tencentCodeOf(sym)
+    if (sym && tcode) pairs.push([sym, tcode])
+  }
+  if (!pairs.length) return {}
+  const codes = [...new Set(pairs.map((p) => p[1]))]
+  const res = await fetchRaw(`https://qt.gtimg.cn/q=${codes.join(',')}`, { fetchImpl, timeoutMs })
+  const body = typeof res.arrayBuffer === 'function' ? await res.arrayBuffer() : await res.text()
+  const map = parseTencentQuotes(decodeGbk(body))
+  const out = {}
+  for (const [sym, tcode] of pairs) {
+    const q = map[tcode]
+    if (!q) continue
+    out[sym] = {
+      symbol: sym,
+      name: q.name,
+      price: q.price,
+      change: q.change,
+      changePct: q.changePct,
+      high: q.high,
+      low: q.low,
+      open: q.open,
+      prevClose: q.prevClose,
+      time: q.time,
+    }
+  }
+  return out
+}

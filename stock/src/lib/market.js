@@ -46,3 +46,16 @@ export function computeBreadth(rows = []) {
     upRatio: count ? roundTo((up / count) * 100, 1) : null,
   }
 }
+
+
+/**
+ * A 股是否在交易时段（粗略，含集合竞价与尾盘）：周一~周五 9:15–11:30、13:00–15:05
+ * 只用来决定前端轮询频率 / 显示「实时 / 已收盘」，不参与任何计算。
+ */
+export function isMarketOpen(ts = Date.now()) {
+  const d = new Date(ts)
+  const day = d.getDay()
+  if (day === 0 || day === 6) return false
+  const m = d.getHours() * 60 + d.getMinutes()
+  return (m >= 9 * 60 + 15 && m <= 11 * 60 + 30) || (m >= 13 * 60 && m <= 15 * 60 + 5)
+}

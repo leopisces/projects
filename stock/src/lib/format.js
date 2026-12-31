@@ -117,3 +117,13 @@ export function clamp(n, lo, hi) {
   if (!Number.isFinite(x)) return lo
   return Math.min(hi, Math.max(lo, x))
 }
+
+
+/** 时间戳 → 'HH:MM:SS'（实时行情状态用） */
+export function fmtClock(ts) {
+  const t = Number(ts)
+  if (!t) return '—'
+  const d = new Date(t)
+  const p = (n) => String(n).padStart(2, '0')
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+}

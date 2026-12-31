@@ -1854,6 +1854,67 @@ select {
   font-weight: 600;
 }
 
+/* ---------- 实时行情：状态点 + 数字闪动 ---------- */
+
+.live-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+.live-tag.on {
+  color: var(--down);
+}
+.live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--rule-strong);
+  display: inline-block;
+  flex: none;
+}
+.live-tag.on .live-dot {
+  background: #12a06a;
+  animation: livePulse 1.6s ease-out infinite;
+}
+@keyframes livePulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(18, 160, 106, 0.45);
+  }
+  70% {
+    box-shadow: 0 0 0 6px rgba(18, 160, 106, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(18, 160, 106, 0);
+  }
+}
+.flash-up {
+  animation: flashUp 0.7s ease-out;
+  border-radius: 4px;
+}
+.flash-down {
+  animation: flashDown 0.7s ease-out;
+  border-radius: 4px;
+}
+@keyframes flashUp {
+  0% {
+    background: rgba(194, 53, 44, 0.22);
+  }
+  100% {
+    background: transparent;
+  }
+}
+@keyframes flashDown {
+  0% {
+    background: rgba(11, 122, 85, 0.22);
+  }
+  100% {
+    background: transparent;
+  }
+}
+
 /* ---------- 工作台视图（老板键 Alt+Q 的伪装看板：刻意普通、无任何行情字样） ---------- */
 
 .cloak {
