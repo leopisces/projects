@@ -1,10 +1,11 @@
 // 模拟账户：把「今日选股 + 买卖点计划」变成一套可执行的模拟交易策略（纯函数，浏览器与 node:test 共用）
 //
 // 资金模型（同花顺式账户：总资产 = 可用资金 + 持仓市值）—— 资金自适应，不固定只数 / 不硬摊每只多少钱：
-//   ① 1 手铺底：按推荐优先级逐只买 1 手（100 股 + 费用）——够钱就买，直到钱不够下一只或到 maxPositions 上限；
+//   ① 1 手铺底：按推荐优先级扫完**整个候选池**（不只前 maxPositions 只），逐只买 1 手（100 股 + 费用）
+//      —— 买不起 1 手的直接跳过（再好也买不起，不占名额），直到钱不够或到 maxPositions 上限；
 //      小资金连 1 手都买不起时，把现金缓冲放宽到 0 再试一次；还是买不起就明确说「最便宜的一手要多少钱」
 //   ② 余钱加仓：把剩下可投资金按评分权重分给已入围的股票（单只不超过 maxWeightPct% 总资金），以 100 股为单位加仓
-//   → 1000 元可能只买 1 只、2 万买几只、100 万买 10 只再按评分加权加仓；单只 20% 上限只在大资金时起作用
+//   → 1000 元就从候选池里挑买得起的最优那 1 只，2 万买几只，100 万买 10 只再按评分加权加仓；单只 20% 上限只在大资金时起作用
 //
 // 买入（下单时机由买卖点 plan.stance 决定）：
 //   buy_now（回踩到位）        → 市价单：按当前价立即模拟买入
@@ -52,7 +53,8 @@ export function planSimOrders(rows, {
   now = Date.now(),
   strategyVersion = 1,
 } = {}) {
-  const list = (Array.isArray(rows) ? rows : []).slice(0, Math.max(1, maxPositions))
+  // 候选池：按推荐优先级吐进来的全部候选（不再截前 maxPositions 只 —— 买不起 1 手的票再好也白搭，不能占掉名额）
+  const list = (Array.isArray(rows) ? rows : []).slice(0, 500)
   const drafts = []
 
   for (const row of list) {
@@ -201,16 +203,19 @@ export function planSimOrders(rows, {
   let { picked, left: remaining } = bootstrap(investable0)
   let investable = investable0
   let smallCapital = false
-  if (!picked.length && cashReservePct > 0) {
-    // 小资金：把现金缓冲让出来再试一次（否则 1000 元买不起 980 元的一手）
+  if (cashReservePct > 0 && investable0 < capitalTotal) {
+    // 小资金让出缓冲：缓冲挡着就少买了 1 手时（1000 元买不起 980 元的一手、2000 元本可买 2 手）→ 用总资金再铺一次底
+    // 只在「确实能多买至少 1 手」时才让（该出手时就出手），让不出来（买不起就是买不起）就不动
     const relaxed = bootstrap(capitalTotal)
-    if (relaxed.picked.length) {
+    if (relaxed.picked.length > picked.length) {
       picked = relaxed.picked
       remaining = relaxed.left
       investable = round2(capitalTotal)
       smallCapital = true
     }
   }
+  // 铺底（+ 让出缓冲后的铺底）剩下的钱 = 余钱加仓的预算
+
 
   if (!picked.length) {
     // 一只都买不起：把原因说清楚（最便宜的一手要多少钱）
@@ -250,7 +255,9 @@ export function planSimOrders(rows, {
         reason: wasTradable
           ? indFullNow
             ? `同行业名额已满（${key} 最多 ${maxPerIndustry} 只），没排上`
-            : `1 手铺底没排上（剩余资金不够 1 手，或超出最多 ${maxPositions} 只）`
+            : lotCostOf(d) > capitalTotal + 1e-6
+              ? `1 手约 ${lotCostOf(d)} 元 > 可用资金 ${round2(capitalTotal)} 元，买不起（跳过，名额留给买得起的）`
+              : `1 手铺底没排上（剩余资金不够 1 手，或超出最多 ${maxPositions} 只）`
           : d.reason,
       })
       continue

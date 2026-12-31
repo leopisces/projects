@@ -4,10 +4,36 @@
 // 注意：所有统计都只是已发生样本的描述，不代表未来表现（见 docs/策略方法论.md §局限）。
 
 import { round2, roundTo } from './format.js'
+import { normalizeForecast, normalizeBuyValue } from './forecast.js'
 
 const num = (v) => {
   const x = Number(v)
   return Number.isFinite(x) ? x : null
+}
+
+/**
+ * 偏差 = 实际 − 预测：方向有没有看对、区间有没有盖住实际走势
+ * → 回归复盘校准：预测偏乐观/偏保守、方向命中率、区间覆盖率 → 改策略（权重/门槛/区间宽度/观察期）
+ */
+export function forecastDeviation(forecast, retPct, horizonDays) {
+  const fc = normalizeForecast(forecast)
+  const actual = Number(retPct)
+  if (!fc || !Number.isFinite(actual)) return null
+  const errPct = round2(actual - fc.expectedReturnPct)
+  const flatBand = Math.max(2, round2((fc.volPct || 0) * 0.5))
+  const directionHit =
+    fc.direction === 'up' ? actual > 0 : fc.direction === 'down' ? actual < 0 : Math.abs(actual) <= flatBand
+  return {
+    horizonDays: Math.max(1, Math.round(Number(horizonDays) || fc.horizonDays)),
+    direction: fc.direction,
+    expectedRetPct: fc.expectedReturnPct,
+    actualRetPct: round2(actual),
+    errPct, // 正 = 实际好于预测；负 = 预测偏乐观
+    directionHit,
+    inRange: actual >= fc.lowPct && actual <= fc.highPct,
+    lowPct: fc.lowPct,
+    highPct: fc.highPct,
+  }
 }
 
 /**
@@ -30,6 +56,8 @@ export function evaluatePrediction(pred, bars = []) {
     tags: pred?.tags || { strengths: [], risks: [] },
     note: pred?.note || '',
     reviewNote: pred?.reviewNote || '',
+    forecast: normalizeForecast(pred?.forecast), // 记录时的未来走势判断（老记录没有 → null）
+    buyValue: normalizeBuyValue(pred?.buyValue), // 记录时的购买价值判断
   }
   if (!pred || !base.symbol || !base.date) return { ...base, status: 'nodata', verdict: 'nodata', reason: '预测记录不完整' }
 
@@ -50,6 +78,7 @@ export function evaluatePrediction(pred, bars = []) {
       ...base, entry: round2(entry), status: 'open', verdict: 'tracking', days: 0,
       lastDate: lastBar.date, lastPrice: round2(lastBar.close), retPct,
       maxGainPct: retPct, maxDrawdownPct: retPct, hitTarget: false, hitStop: false,
+      deviation: forecastDeviation(base.forecast, retPct, base.horizonDays),
       series: [{ date: base.date, retPct: 0 }],
     }
   }
@@ -73,7 +102,9 @@ export function evaluatePrediction(pred, bars = []) {
   return {
     ...base, entry: round2(entry), status, verdict, days,
     lastDate: lastBar.date, lastPrice: round2(lastBar.close), retPct,
-    maxGainPct, maxDrawdownPct, hitTarget, hitStop, series,
+    maxGainPct, maxDrawdownPct, hitTarget, hitStop,
+    deviation: forecastDeviation(base.forecast, retPct, base.horizonDays),
+    series,
   }
 }
 
@@ -156,6 +187,26 @@ export function summarizeReviews(evals = []) {
     }))
     .sort((a, b) => b.closed - a.closed || (b.winRate ?? -1) - (a.winRate ?? -1))
 
+  // 预测偏差（实际 − 预测）：只统计带走势判断、且已结算的样本 → 偏差就是调整策略的依据
+  const fcs = closed.map((e) => e.deviation).filter(Boolean)
+  let forecast = { n: 0, avgExpected: null, avgActual: null, avgErr: null, avgAbsErr: null, directionHitRate: null, rangeCoverRate: null, bias: null, biasLabel: '样本不足' }
+  if (fcs.length) {
+    const avgErr = round2(avg(fcs.map((d) => d.errPct)))
+    const bias = avgErr <= -2 ? 'optimistic' : avgErr >= 2 ? 'conservative' : 'calibrated'
+    forecast = {
+      n: fcs.length,
+      avgExpected: round2(avg(fcs.map((d) => d.expectedRetPct))),
+      avgActual: round2(avg(fcs.map((d) => d.actualRetPct))),
+      avgErr,
+      avgAbsErr: round2(avg(fcs.map((d) => Math.abs(d.errPct)))),
+      directionHitRate: roundTo((fcs.filter((d) => d.directionHit).length / fcs.length) * 100, 1),
+      rangeCoverRate: roundTo((fcs.filter((d) => d.inRange).length / fcs.length) * 100, 1),
+      bias,
+      biasLabel:
+        bias === 'optimistic' ? '预测偏乐观（实际低于预测）' : bias === 'conservative' ? '预测偏保守（实际高于预测）' : '偏差收敛（基本吻合）',
+    }
+  }
+
   return {
     total: list.length,
     open: open.length,
@@ -176,6 +227,7 @@ export function summarizeReviews(evals = []) {
     openAvgRet: open.length ? round2(avg(open.map((e) => e.retPct))) : null,
     best: closed.length ? round2(Math.max(...rets)) : null,
     worst: closed.length ? round2(Math.min(...rets)) : null,
+    forecast,
     byVersion,
     byTag,
   }
@@ -205,6 +257,24 @@ export function suggestAdjustments(stats, strategy) {
   }
   if (closed >= 5 && stats.payoff != null && stats.payoff < 1) {
     out.push(`盈亏比 ${stats.payoff} 小于 1：单笔盈利盖不住单笔亏损，检查是否在 60 日涨幅过高时追高（可下调趋势权重或压紧 60 日涨幅）。`)
+  }
+  // 预测 vs 实际的偏差 → 调整预测口径 / 风控参数（用户定的闭环：偏差就是改策略的依据）
+  const fc = stats?.forecast
+  if (fc && fc.n >= 5) {
+    if (fc.avgErr != null && fc.avgErr <= -3) {
+      out.push(`预测偏差 ${fc.avgErr}%（实际 − 预测，${fc.n} 个已结算样本）：预测偏乐观 → 预期收益打折（下调趋势/动量权重），或把目标价压紧、提高入选门槛。`)
+    } else if (fc.avgErr != null && fc.avgErr >= 3) {
+      out.push(`预测偏差 +${fc.avgErr}%（实际 − 预测，${fc.n} 个样本）：预测偏保守 → 可适度上调目标价 / 放宽趋势项权重。`)
+    }
+    if (fc.directionHitRate != null && fc.directionHitRate < 55) {
+      out.push(`方向命中率 ${fc.directionHitRate}% 偏低（${fc.n} 个样本）：方向判断不可靠 → 下调趋势 / 动量权重，或拉长观察期减少噪声。`)
+    }
+    if (fc.rangeCoverRate != null && fc.rangeCoverRate < 60) {
+      out.push(`实际走势只有 ${fc.rangeCoverRate}% 落在预期区间内：区间估窄了 → 放宽预期区间（调大波动系数）或降低单笔仓位。`)
+    }
+    if (fc.avgErr != null && Math.abs(fc.avgErr) < 3 && (fc.directionHitRate ?? 0) >= 60 && (fc.rangeCoverRate ?? 0) >= 60) {
+      out.push(`偏差校准良好：方向命中率 ${fc.directionHitRate}%、区间覆盖 ${fc.rangeCoverRate}%、平均偏差 ${fc.avgErr > 0 ? '+' : ''}${fc.avgErr}%（${fc.n} 个样本）→ 当前预测口径有效，保持。`)
+    }
   }
   if (!out.length) out.push('当前样本没有明显失效信号：保持策略，继续记录并定期回看即可。')
   return out

@@ -6,6 +6,7 @@ import { FACTORS, REFERENCES, analyzeFundamentals } from '../lib/screen.js'
 import { buildTradePlan } from '../lib/plan.js'
 import { simulateTrade, maxQty, validateQty, estimateFee } from '../lib/paper.js'
 import { canAffordBuy, lotCost } from '../lib/sim.js'
+import { forecastTrend, judgeBuyValue } from '../lib/forecast.js'
 import { fmtNumber, fmtPct, fmtBigMoney, fmtSignedMoney, pnlTone, round2 } from '../lib/format.js'
 import { codeOf } from '../lib/codes.js'
 
@@ -62,6 +63,14 @@ const plan = computed(() => {
   if (!t || !t.ok) return null
   return t.plan || buildTradePlan(t)
 })
+
+// ---- 未来走势判断 + 购买价值（先判断未来走势 → 再决定值不值得买；偏差进复盘校准）----
+const forecast = computed(() =>
+  forecastTrend({ row: { ...(row.value || {}), score: score.value, price: price.value }, tech: tech.value, calibration: state.strategy?.calibration })
+)
+const buyValue = computed(() => judgeBuyValue({ forecast: forecast.value, plan: plan.value, price: price.value }))
+const signedPct = (v) => (v == null || !Number.isFinite(Number(v)) ? '—' : (Number(v) > 0 ? '+' : '') + Number(v).toFixed(2)) // 不带 %：模板里自己写
+const valueTone = (v) => (v === 'worth' ? 'bull' : v === 'avoid' ? 'bear' : 'flat')
 
 // ---- 模拟测算器（1 万元能买多少、止损/目标各亏赚多少）----
 const calc = reactive({ price: 0, qty: 0, capital: 10000 })
@@ -261,6 +270,32 @@ function onPredict() {
           <p class="muted" v-else>
             {{ tech?.reason || 'K 线不足，算不出技术指标。' }}
             <template v-if="d?.quote">（东财 K 线接口暂不可用 / 该标的没有备用日 K 源：当前只展示行情；等限流解除后自动恢复 K 线与买卖点）</template>
+          </p>
+        </section>
+
+        <!-- 未来走势判断 + 购买价值（预测 → 复盘偏差 → 调策略） -->
+        <section class="card" v-if="forecast.ok">
+          <header class="card-head">
+            <h3>
+              未来走势判断
+              <span class="chip" :class="forecast.direction === 'up' ? 'bull' : forecast.direction === 'down' ? 'bear' : 'flat'">{{ forecast.horizonDays }} 日{{ forecast.directionLabel }} · 预期 {{ signedPct(forecast.expectedReturnPct) }}%</span>
+              <span v-if="buyValue.ok" class="chip" :class="valueTone(buyValue.verdict)">购买价值：{{ buyValue.verdictLabel }}（期望值 {{ signedPct(buyValue.evPct) }}%）</span>
+            </h3>
+            <span class="muted">概率化基准情形，不是保证；实际与预测的偏差会记入预测台账复盘，用来校准策略</span>
+          </header>
+          <p class="forecast-line">{{ forecast.summary }}</p>
+          <dl class="levels-grid num">
+            <div><dt>方向（置信）</dt><dd>{{ forecast.directionLabel }}（{{ forecast.confidenceLabel }}）</dd></div>
+            <div><dt>预期收益（{{ forecast.horizonDays }} 日）</dt><dd>{{ signedPct(forecast.expectedReturnPct) }}%</dd></div>
+            <div><dt>预期区间（≈68%）</dt><dd>{{ signedPct(forecast.lowPct) }}% ~ {{ signedPct(forecast.highPct) }}%</dd></div>
+            <div><dt>上涨概率</dt><dd>{{ forecast.upProb }}%</dd></div>
+            <div><dt>基准目标价</dt><dd>{{ forecast.expectedPrice }}</dd></div>
+            <div><dt>区间价</dt><dd>{{ forecast.bandLow }} ~ {{ forecast.bandHigh }}</dd></div>
+          </dl>
+          <p class="muted" v-if="buyValue.ok">{{ buyValue.reason }}</p>
+          <p class="fineprint">
+            {{ forecast.method }}。判断依据：
+            {{ forecast.drivers.map((x) => `${x.label} ${x.value}（${signedPct(x.contribPct)}%）`).join(' · ') }}
           </p>
         </section>
 

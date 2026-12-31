@@ -5,6 +5,7 @@
 import { DEFAULT_STRATEGY, normalizeStrategy, normalizeWeights, normalizeThresholds, PRESETS } from './screen.js'
 import { isSymbol, normalizeSymbol, codeOf } from './codes.js'
 import { todayStr, round2, round3, clamp } from './format.js'
+import { normalizeForecast, normalizeBuyValue } from './forecast.js'
 
 export const STORAGE_KEY = 'stock.v1'
 
@@ -51,6 +52,9 @@ export function normalizePrediction(raw) {
     bias: raw.bias === 'bull' || raw.bias === 'bear' ? raw.bias : 'neutral',
     signals: Array.isArray(raw.signals) ? raw.signals.filter((s) => typeof s === 'string').slice(0, 8) : [],
     tags: { strengths: normalizeTagList(raw.tags?.strengths), risks: normalizeTagList(raw.tags?.risks) },
+    // 记录时的未来走势判断 + 购买价值判断（偏差复盘用；老记录没有就是 null）
+    forecast: normalizeForecast(raw.forecast),
+    buyValue: normalizeBuyValue(raw.buyValue),
     note: String(raw.note || '').slice(0, 200),
     reviewNote: String(raw.reviewNote || '').slice(0, 400),
   }
@@ -144,6 +148,39 @@ export function normalizeSnapshot(raw) {
   }
 }
 
+export function normalizeEvolveRun(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const at = num(raw.at, 0)
+  if (!(at > 0)) return null
+  const changes = (Array.isArray(raw.changes) ? raw.changes : [])
+    .map((c) => ({
+      field: String(c?.field || '').slice(0, 60),
+      label: String(c?.label || '').slice(0, 40),
+      from: String(c?.from ?? '').slice(0, 60),
+      to: String(c?.to ?? '').slice(0, 60),
+      reason: String(c?.reason || '').slice(0, 200),
+    }))
+    .slice(0, 12)
+  return {
+    version: Math.max(1, Math.round(num(raw.version, 1))),
+    at,
+    source: raw.source === 'manual' ? 'manual' : 'auto',
+    note: String(raw.note || '').slice(0, 200),
+    changes,
+  }
+}
+
+/** 系统自进化状态：开关 + 最近一次运行日期 + 进化记录（自动 / 手动） */
+export function normalizeAutoEvolve(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {}
+  const log = (Array.isArray(src.log) ? src.log : []).map(normalizeEvolveRun).filter(Boolean).slice(-30)
+  const lastRunDate = /^\d{4}-\d{2}-\d{2}$/.test(String(src.lastRunDate || '')) ? String(src.lastRunDate) : ''
+  return { enabled: src.enabled !== false, lastRunDate, log }
+}
+
+/** 策略校准字段（normalizeStrategy 里也有，这里导出供 evolve.js 用） */
+export { normalizeCalibration } from './screen.js'
+
 /** 模拟账户设置：总资金 / 参与只数 / 预留现金% / 单只上限% */
 /** 追加资金记录（入金）：amount > 0 才留 */
 export function normalizeCapitalFlow(raw) {
@@ -166,7 +203,7 @@ export function normalizePaperSim(raw) {
   const autoDate = /^\d{4}-\d{2}-\d{2}$/.test(String(src.autoDate || '')) ? String(src.autoDate) : ''
   return {
     capitalTotal: Math.round(clamp(capitalTotal, 1000, 100000000)), // 可手动输入任意整数（1,000 ~ 1 亿）
-    maxPositions: Math.round(clamp(num(src.maxPositions, 10), 1, 30)),
+    maxPositions: Math.round(clamp(num(src.maxPositions, 10), 1, 100)), // 最多只数：1 ~ 100（用户 2026-12-31：最多支数最大 100）
     cashReservePct: clamp(num(src.cashReservePct, 5), 0, 50),
     maxWeightPct: clamp(num(src.maxWeightPct, 20), 1, 100),
     autoTrade: src.autoTrade !== false, // 自动买卖（默认开）：交易日自动找买卖点买入 + 持仓到止损/目标自动卖出
@@ -230,6 +267,7 @@ export function normalizeState(raw) {
     paperSnapshots: dedupSnaps,
     paperCapitalLog: dedupCap,
     paperSim: normalizePaperSim(src.paperSim),
+    autoEvolve: normalizeAutoEvolve(src.autoEvolve),
   }
 }
 
@@ -256,6 +294,7 @@ export function saveState(state, storage = globalThis.localStorage) {
       paperSnapshots: state.paperSnapshots,
       paperCapitalLog: state.paperCapitalLog,
       paperSim: state.paperSim,
+      autoEvolve: state.autoEvolve,
     }))
     return true
   } catch {
@@ -303,6 +342,7 @@ export function exportState(state) {
       paperSnapshots: state.paperSnapshots,
       paperCapitalLog: state.paperCapitalLog,
       paperSim: state.paperSim,
+      autoEvolve: state.autoEvolve,
     },
     null,
     2
@@ -342,6 +382,7 @@ export function importState(text, current) {
   const strategy = parsed.strategy ? next.strategy : cur.strategy
   const history = normalizeHistory([...cur.strategyHistory, ...next.strategyHistory])
   if (!history.some((h) => h.version === strategy.version)) history.push({ ...strategy, at: strategy.updatedAt })
+  const evolveLog = [...cur.autoEvolve.log, ...next.autoEvolve.log].sort((a, b) => a.at - b.at).slice(-30)
   return normalizeState({
     strategy,
     strategyHistory: history,
@@ -352,5 +393,6 @@ export function importState(text, current) {
     paperSnapshots,
     paperCapitalLog,
     paperSim: parsed.paperSim ? next.paperSim : cur.paperSim,
+    autoEvolve: { ...cur.autoEvolve, ...(parsed.autoEvolve ? next.autoEvolve : {}), log: evolveLog },
   })
 }

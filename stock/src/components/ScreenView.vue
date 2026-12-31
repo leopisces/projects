@@ -1,12 +1,14 @@
 <script setup>
 import { computed, ref } from 'vue'
 import StockRow from './StockRow.vue'
-import { state, screenState, etfState, loadScreen, loadEtf, openDetail, loadPresetStrategy, saveStrategy, recordFromRow, hasPredictionToday, showToast } from '../store.js'
+import { state, screenState, etfState, loadScreen, loadEtf, openDetail, loadPresetStrategy, saveStrategy, recordFromRow, hasPredictionToday, showToast, paperSummary } from '../store.js'
 import { PRESETS, FACTORS, REFERENCES, REF_BY_ID } from '../lib/screen.js'
-import { fmtTime } from '../lib/format.js'
+import { lotCost } from '../lib/sim.js'
+import { fmtTime, fmtNumber } from '../lib/format.js'
 
 const showRefs = ref(false)
 const stanceFilter = ref('all')
+const budgetOnly = ref(false) // 只看买得起的（1 手 ≤ 模拟账户可用资金）
 const market = ref('a') // 'a' = A 股因子选股；'etf' = ETF 池（技术面买卖点）
 const strategy = computed(() => state.strategy)
 const isEtf = computed(() => market.value === 'etf')
@@ -43,9 +45,19 @@ const stanceCounts = computed(() => {
   return STANCE_ORDER.map((k) => map.get(k)).filter(Boolean)
 })
 
+// 可支配额度（模拟账户可用资金）：1 手 = 100 股 + 买入费用；买不起的票再好也买不上 → 可筛「只看买得起的」
+const cash = computed(() => Math.max(0, Number(paperSummary.value.cash) || 0))
+const lotOf = (row) => lotCost(row?.price)
+const affordableCount = computed(() => rows.value.filter((r) => { const c = lotOf(r); return c > 0 && c <= cash.value }).length)
+const cheapestLot = computed(() => {
+  const list = rows.value.map((r) => ({ row: r, cost: lotOf(r) })).filter((x) => x.cost > 0).sort((a, b) => a.cost - b.cost)
+  return list[0] || null
+})
+
 // 保留原始排名（分数序），过滤只是隐藏
 const visibleRows = computed(() => {
-  const list = rows.value.map((row, i) => ({ row, rank: i + 1 }))
+  let list = rows.value.map((row, i) => ({ row, rank: i + 1 }))
+  if (budgetOnly.value) list = list.filter((x) => { const c = lotOf(x.row); return c > 0 && c <= cash.value })
   if (stanceFilter.value === 'all') return list
   return list.filter((x) => x.row.tech?.plan?.stance === stanceFilter.value)
 })
@@ -125,6 +137,16 @@ async function onPredict(row) {
       </span>
     </div>
 
+    <div class="budget-bar" v-if="rows.length" title="可支配额度 = 模拟账户可用资金；1 手 = 100 股 + 买入费用。买不起 1 手的票再好也买不上，模拟账户买入时会跳过它、在买得起的里取推荐优先级最高的。">
+      <button class="stance-chip" :class="{ on: budgetOnly }" @click="budgetOnly = !budgetOnly" :aria-pressed="budgetOnly">
+        只看买得起的 <b class="num">{{ affordableCount }}</b> / {{ rows.length }}
+      </button>
+      <span class="muted">
+        可支配额度（模拟账户可用资金）<b class="num">{{ fmtNumber(cash, 2) }}</b> 元 ——
+        1 手（100 股 + 费用）≤ 可用资金才算买得起；买不起 1 手的不占模拟账户的买入名额
+      </span>
+    </div>
+
     <div class="screen-meta" v-if="!isEtf">
       <span>命中 <b class="num">{{ meta.matched ?? '—' }}</b> / 全市场 <span class="num">{{ meta.total ?? '—' }}</span> 只</span>
       <span v-if="meta.reportDate">财报期 <span class="num">{{ meta.reportDate }}</span></span>
@@ -198,8 +220,17 @@ async function onPredict(row) {
     </ul>
 
     <div v-else-if="rows.length" class="empty">
-      <p>这个时机下没有股票。</p>
-      <p class="muted">切回「全部」，或换一个策略模板再筛。</p>
+      <template v-if="budgetOnly && !affordableCount">
+        <p>可支配资金 {{ fmtNumber(cash, 2) }} 元对哪只都买不起 1 手 —— 不买（买不起就是买不起）。</p>
+        <p class="muted" v-if="cheapestLot">
+          最便宜的一手是 {{ cheapestLot.row.name }} 约 {{ fmtNumber(cheapestLot.cost, 2) }} 元（100 股 + 费用）→
+          把总资金 / 追加资金调到 ≥ {{ Math.ceil(cheapestLot.cost) }} 元，或等更便宜的候选。
+        </p>
+      </template>
+      <template v-else>
+        <p>这个时机下没有股票。</p>
+        <p class="muted">切回「全部」，或换一个策略模板再筛。</p>
+      </template>
     </div>
 
     <div v-else-if="loading" class="empty">

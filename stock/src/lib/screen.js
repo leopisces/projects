@@ -415,8 +415,18 @@ export const DEFAULT_STRATEGY = {
   name: '长期持有 · 质量+分红',
   weights: { quality: 30, growth: 20, value: 20, dividend: 15, trend: 15 },
   thresholds: { minRoe: 12, maxPe: 35, maxPb: 8, minDivYield: 1, minMarketCap: 100, minListYears: 5 },
+  calibration: { biasPct: 0, rangeScale: 1 }, // 预测校准（系统自进化按「实际 − 预测」的偏差改）：预期收益修正 % / 预期区间放大倍数
   note: '初始策略：长期持有 · 质量+分红',
   updatedAt: 0,
+}
+
+/** 预测校准：biasPct（预期收益修正 %，±15）/ rangeScale（预期区间放大倍数，0.6~2.5） */
+export function normalizeCalibration(input) {
+  const src = input && typeof input === 'object' ? input : {}
+  return {
+    biasPct: clamp(num(src.biasPct, 0), -15, 15),
+    rangeScale: clamp(num(src.rangeScale, 1), 0.6, 2.5),
+  }
 }
 
 export const PRESETS = [
@@ -476,6 +486,7 @@ export function normalizeStrategy(input) {
     name: String(src.name || DEFAULT_STRATEGY.name).slice(0, 40),
     weights: normalizeWeights(src.weights),
     thresholds: normalizeThresholds(src.thresholds),
+    calibration: normalizeCalibration(src.calibration),
     note: String(src.note || '').slice(0, 200),
     updatedAt: num(src.updatedAt, 0),
   }

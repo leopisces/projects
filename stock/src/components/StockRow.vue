@@ -2,6 +2,8 @@
 import { computed } from 'vue'
 import { fmtNumber, fmtPct, fmtBigMoney, pnlTone } from '../lib/format.js'
 import { analyzeFundamentals } from '../lib/screen.js'
+import { forecastTrend, judgeBuyValue } from '../lib/forecast.js'
+import { state } from '../store.js'
 
 const props = defineProps({
   row: { type: Object, required: true },
@@ -24,6 +26,11 @@ const risks = computed(() => score.value?.risks || [])
 // 逐支基本面分析：每只票逐个参数对照标准 → 评级 A/B/C/D（悬停看总结）
 const fund = computed(() => (props.mode === 'etf' ? null : analyzeFundamentals(props.row)))
 const fundLabel = { A: 'A · 全达标', B: 'B · 1 项警示', C: 'C · 2 项警示', D: 'D · 多项警示' }
+// 未来走势判断 + 购买价值（按可支配额度、按反馈进化中的策略）
+const forecast = computed(() => forecastTrend({ row: props.row, tech: props.row.tech, calibration: state.strategy?.calibration }))
+const buyValue = computed(() => judgeBuyValue({ forecast: forecast.value, plan: plan.value, price: props.row.price }))
+const signedPct = (v) => (v == null || !Number.isFinite(Number(v)) ? '—' : (Number(v) > 0 ? '+' : '') + Number(v).toFixed(2)) // 不带 %：模板里自己写
+const valueTone = (v) => (v === 'worth' ? 'bull' : v === 'avoid' ? 'bear' : 'flat')
 </script>
 
 <template>
@@ -69,6 +76,8 @@ const fundLabel = { A: 'A · 全达标', B: 'B · 1 项警示', C: 'C · 2 项�
           <span class="plan-item" v-if="buyZoneText">买入区 <b class="num">{{ buyZoneText }}</b></span>
           <span class="plan-item" v-if="plan.stopLoss != null">止损 <b class="num">{{ f2(plan.stopLoss) }}</b></span>
           <span class="plan-item" v-if="targetsText">目标 <b class="num">{{ targetsText }}</b></span>
+          <span class="plan-item" v-if="forecast.ok">走势 <b class="num">{{ forecast.horizonDays }}日{{ forecast.directionLabel }} {{ signedPct(forecast.expectedReturnPct) }}%（上涨概率 {{ forecast.upProb }}%）</b></span>
+          <span class="plan-item" v-if="buyValue.ok">购买价值 <b class="chip" :class="valueTone(buyValue.verdict)">{{ buyValue.verdictLabel }}</b><span class="num muted"> 期望 {{ signedPct(buyValue.evPct) }}%</span></span>
         </div>
       </div>
       <button v-if="showPredict" class="btn btn-ghost btn-sm" :class="{ done: predicted }" @click="emit('predict', row)">

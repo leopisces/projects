@@ -44,6 +44,9 @@ function onNote(pred, value) {
 function onHorizon(pred, value) {
   updatePredictionNote(pred.id, 'horizonDays', value)
 }
+
+const signedPct = (v) => (v == null || !Number.isFinite(Number(v)) ? '—' : (Number(v) > 0 ? '+' : '') + Number(v).toFixed(2)) // 不带 %：模板里自己写
+const valueTone = (v) => (v === 'worth' ? 'bull' : v === 'avoid' ? 'bear' : 'flat')
 </script>
 
 <template>
@@ -110,6 +113,20 @@ function onHorizon(pred, value) {
               <dd class="num"><input class="tiny-input" type="number" min="1" max="250" :value="pred.horizonDays" @change="onHorizon(pred, $event.target.value)" /> 交易日</dd>
             </div>
             <div><dt>记录时信号</dt><dd>{{ pred.signals?.length ? pred.signals.join(' · ') : '—' }}</dd></div>
+            <div v-if="pred.forecast">
+              <dt>未来走势判断</dt>
+              <dd class="num">
+                {{ pred.forecast.horizonDays }} 日{{ pred.forecast.directionLabel }} · 预期 {{ signedPct(pred.forecast.expectedReturnPct) }}%（区间
+                {{ signedPct(pred.forecast.lowPct) }}% ~ {{ signedPct(pred.forecast.highPct) }}% · 上涨概率 {{ pred.forecast.upProb }}%）
+              </dd>
+            </div>
+            <div v-if="pred.buyValue">
+              <dt>购买价值</dt>
+              <dd>
+                <span class="chip" :class="valueTone(pred.buyValue.verdict)">{{ pred.buyValue.verdictLabel }}</span>
+                <span class="num muted"> 期望值 {{ signedPct(pred.buyValue.evPct) }}%</span>
+              </dd>
+            </div>
           </dl>
 
           <div class="pred-tags" v-if="pred.tags?.strengths?.length || pred.tags?.risks?.length">
@@ -121,6 +138,11 @@ function onHorizon(pred, value) {
             记录价 {{ fmtNumber(ev.entry, 2) }} → 最新 {{ fmtNumber(ev.lastPrice, 2) }}（{{ ev.lastDate }}）· 收益
             <b :class="pnlTone(ev.retPct)">{{ fmtPct(ev.retPct) }}</b> · 期间最高 {{ fmtPct(ev.maxGainPct) }} / 最大回撤
             {{ fmtPct(ev.maxDrawdownPct) }}<template v-if="ev.hitTarget"> · 已触目标价</template><template v-if="ev.hitStop"> · 已触止损价</template>
+            <template v-if="ev.deviation">
+              <br />预测 {{ signedPct(ev.deviation.expectedRetPct) }}% vs 实际 {{ signedPct(ev.deviation.actualRetPct) }}% → 偏差
+              <b :class="pnlTone(ev.deviation.errPct)">{{ signedPct(ev.deviation.errPct) }}%</b>
+              （方向{{ ev.deviation.directionHit ? '命中' : '看错' }} · {{ ev.deviation.inRange ? '落在预期区间内' : '超出预期区间' }}）
+            </template>
           </p>
           <p class="muted" v-else-if="ev?.status === 'nodata'">{{ ev.reason || '没有取到 K 线' }}</p>
 

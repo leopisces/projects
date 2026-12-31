@@ -113,7 +113,7 @@ test('planSimOrders：不固定只数 / 不硬摊——小资金按推荐优先�
   assert.equal(on1[0].budget, 980.01)
   assert.equal(r1.smallCapital, true, '小资金让出了 5% 现金缓冲')
   assert.equal(r1.orders.find((o) => o.name === '吉比特').status, 'skipped')
-  assert.match(r1.orders.find((o) => o.name === '吉比特').reason, /1 手铺底没排上/)
+  assert.match(r1.orders.find((o) => o.name === '吉比特').reason, /买不起/)
 
   // 2 万：逐只 1 手，能买 2 只（美的 9444 + 桂冠 980），不硬摊
   const r2 = planSimOrders([
@@ -202,11 +202,12 @@ test('planSimOrders：分到 1 手钱够就买 1 手；maxPositions 是上限不
   assert.equal(orders[0].qty, 100)
   assert.equal(orders[0].budget, 90023.4)
 
-  // maxPositions = 3 是「最多」，只给 3 只建仓
+  // maxPositions = 3 是「最多」，只给 3 只建仓（整个候选池都进计划，没排上的带原因）
   const many = Array.from({ length: 5 }, (_, i) => row({ symbol: `sh60000${i}`, name: `票${i}`, industry: `行业${i}` }))
   const r2 = planSimOrders(many, { maxPositions: 3 })
-  assert.equal(r2.orders.length, 3)
-  assert.equal(r2.orders.every((o) => o.status === 'pending' && o.qty >= 100), true)
+  assert.equal(r2.orders.length, 5, '候选池整份进计划（没排上也带原因）')
+  assert.equal(r2.orders.filter((o) => o.status === 'pending').length, 3, '最多 3 只')
+  assert.equal(r2.orders.filter((o) => o.status === 'pending').every((o) => o.qty >= 100), true)
   assert.deepEqual(planSimOrders([]).orders, [])
   assert.equal(planSimOrders(null).allocated, 0)
 })
@@ -481,4 +482,62 @@ test('todaySkippedOrders：老数据里多轮/多天的 skipped 去重，只留�
   assert.equal(list.find((o) => o.symbol === 'sh603233').reason, '第1轮原因', '只在第 1 轮出现过的保留原原因')
   assert.equal(todaySkippedOrders([]).length, 0)
   assert.equal(todaySkippedOrders(null).length, 0)
+})
+
+test('最多只数最大 100：100 只候选 × 最多 100 只 → 100 只都能 1 手铺底（不再卡在 20 / 30）', () => {
+  const rows = Array.from({ length: 100 }, (_, i) =>
+    row({ symbol: `sh${600000 + i}`, name: `股${i}`, price: 10, score: 90 - i * 0.5, industry: `行业${i % 50}` })
+  )
+  const { orders } = planSimOrders(rows, { capitalTotal: 1000000, maxPositions: 100 })
+  const pending = orders.filter((o) => o.status === 'pending')
+  assert.equal(orders.length, 100, '100 只候选全部进计划')
+  assert.equal(pending.length, 100, '最多 100 只 → 100 只都买上（同行业 2 只 × 50 个行业）')
+  assert.ok(pending.every((o) => Number(o.qty) >= 100), '每只至少 1 手')
+
+  // 最多只数 100 依然是「上限不是目标」：只给 3 只候选就只买 3 只
+  const few = planSimOrders(rows.slice(0, 3), { capitalTotal: 1000000, maxPositions: 100 })
+  assert.equal(few.orders.filter((o) => o.status === 'pending').length, 3)
+})
+
+test('按可支配额度选股：前面买不起的再好也跳过（不占名额），从整个候选池里挑买得起的最优', () => {
+  // 1000 元：前 3 只价格 60 / 40 / 20 都买不起 1 手 → 跳过；第 4 只 9.75 买得起 → 选它（不是报「买不起任何 1 手」）
+  const rows = [
+    row({ symbol: 'sh600001', name: '贵1', price: 60.5, score: 90, industry: '家电' }),
+    row({ symbol: 'sh600002', name: '贵2', price: 40.2, score: 88, industry: '白酒' }),
+    row({ symbol: 'sh600003', name: '贵3', price: 20.1, score: 86, industry: '医药' }),
+    row({ symbol: 'sh600004', name: '买得起A', price: 9.75, score: 70, industry: '电力' }),
+    row({ symbol: 'sh600005', name: '买得起B', price: 9.5, score: 65, industry: '钢铁' }),
+  ]
+  const r = planSimOrders(rows, { capitalTotal: 1000, maxPositions: 10 })
+  const on = r.orders.filter((o) => o.status === 'pending')
+  assert.equal(on.length, 1, '1000 元只买得起 1 只')
+  assert.equal(on[0].name, '买得起A', '买得起的里面取推荐优先级最高的（不是最便宜的）')
+  assert.equal(on[0].qty, 100)
+  assert.equal(on[0].budget, 980.01)
+  assert.equal(r.smallCapital, true)
+  for (const nm of ['贵1', '贵2', '贵3']) {
+    const o = r.orders.find((x) => x.name === nm)
+    assert.equal(o.status, 'skipped')
+    assert.match(o.reason, /买不起（跳过，名额留给买得起的）/)
+  }
+  // 买得起B 没排上：1 手 955.01 ≤ 1000（不是买不起），原因说「没排上」
+  const b = r.orders.find((x) => x.name === '买得起B')
+  assert.equal(b.status, 'skipped')
+  assert.match(b.reason, /1 手铺底没排上/)
+
+  // 候选池 30 只、可支配只有 2000 元：前 25 只都买不起（75 元），后 5 只里挑推荐优先级最高的 2 只（各 1 手）
+  const pool = [
+    ...Array.from({ length: 25 }, (_, i) => row({ symbol: `sh${600100 + i}`, name: `贵${i}`, price: 75, score: 95 - i * 0.1, industry: `行业贵${i}` })),
+    ...Array.from({ length: 5 }, (_, i) => row({ symbol: `sh${600200 + i}`, name: `便宜${i}`, price: 9.5, score: 70 - i, industry: `行业便宜${i}` })),
+  ]
+  const r2 = planSimOrders(pool, { capitalTotal: 2000, maxPositions: 10 })
+  const on2 = r2.orders.filter((o) => o.status === 'pending').map((o) => o.name)
+  assert.deepEqual(on2, ['便宜0', '便宜1'], '2000 元 → 2 只买得起的、优先级最高的（每只 1 手 955.01）')
+
+  // 一只都买不起时才报「最便宜的一手多少钱」（按整个候选池算，不是只看前 10 只）
+  const r3 = planSimOrders(pool.slice(0, 27), { capitalTotal: 500, maxPositions: 10 })
+  assert.equal(r3.allocated, 0)
+  assert.match(r3.orders[0].reason, /买不起任何 1 手/)
+  assert.match(r3.orders[0].reason, /便宜0 约 955\.01 元/)
+  assert.match(r3.orders[0].reason, /≥ 956 元/)
 })

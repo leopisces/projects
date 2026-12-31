@@ -23,6 +23,7 @@ import {
   addPaperCapital,
   openDetail,
   screenState,
+  loadScreen,
   showToast,
 } from '../store.js'
 import { orderDistance, todaySkippedOrders } from '../lib/sim.js'
@@ -39,6 +40,10 @@ const pendingOrders = computed(() => state.paperOrders.filter((o) => o.status ==
 const pendingBudget = computed(() => round2(pendingOrders.value.reduce((a, o) => a + (Number(o.budget) || 0), 0)))
 /** 今日未参与的候选：按代码去重（同一只多轮重新生成过只留最近一轮的原因）+ 只留今天的 —— 旧 localStorage 攒下来的重复 skipped 也不再多列 */
 const skippedOrders = computed(() => todaySkippedOrders(state.paperOrders))
+/** 候选池大（最多 100 只）时未参与列表会很长：只列推荐优先级最高的前 24 只，其余给总数 */
+const SKIP_SHOW = 24
+const skippedShown = computed(() => skippedOrders.value.slice(0, SKIP_SHOW))
+const skippedRest = computed(() => Math.max(0, skippedOrders.value.length - skippedShown.value.length))
 const filledCount = computed(() => state.paperOrders.filter((o) => o.status === 'filled').length)
 const curvePoints = computed(() => state.paperSnapshots.map((s) => ({ date: s.date, retPct: s.returnPct })))
 const hasAccount = computed(() => state.paperOrders.length > 0 || state.paperTrades.length > 0)
@@ -47,7 +52,8 @@ const capitalOptions = [100000, 500000, 1000000, 2000000, 5000000, 10000000]
 const CAPITAL_MIN = 1000
 const CAPITAL_MAX = 100000000
 const capitalChip = (c) => (c >= 10000 ? `${fmtNumber(c / 10000, 0)} 万` : `${fmtNumber(c, 0)} 元`)
-const countOptions = [5, 10, 15, 20]
+const MAX_POS_MIN = 1
+const MAX_POS_MAX = 100
 const typeLabel = { market: '市价 · 立即成交', limit: '限价 · 等回踩', stop: '突破 · 等站上' }
 
 function priceOf(symbol) {
@@ -61,8 +67,25 @@ function distText(o) {
   return `${o.orderType === 'stop' ? '还差 +' : '还等 -'}${d.toFixed(2)}%`
 }
 
-function onSimChange(event, key) {
-  setPaperSim({ [key]: Number(event.target.value) })
+/** 最多只数：手输 1 ~ 100 只（默认 10）；调大超过当前候选池（默认 60 只）时重新拉选股（按新上限拉更多候选） */
+function onMaxPositionsChange(event) {
+  const raw = Number(event.target.value)
+  if (!Number.isFinite(raw) || raw < MAX_POS_MIN || raw > MAX_POS_MAX) {
+    showToast(`最多只数要在 ${MAX_POS_MIN} ~ ${MAX_POS_MAX} 只之间`, 'warn')
+    event.target.value = state.paperSim.maxPositions
+    return
+  }
+  const v = Math.round(raw)
+  const prev = state.paperSim.maxPositions
+  const res = setPaperSim({ maxPositions: v })
+  if (res && res.ok === false) {
+    event.target.value = prev
+    return
+  }
+  if (v !== prev) {
+    showToast(`最多只数已设为 ${v} 只`)
+    if (v > screenState.rows.length) loadScreen()
+  }
 }
 
 /** 总资金：手动输入（回车 / 失焦生效），或点下面常用金额（选择） */
@@ -195,11 +218,21 @@ onMounted(() => {
           @click="pickCapital(c)"
         >{{ capitalChip(c) }}</button>
       </span>
-      <label title="只是「最多买几只」的上限；实际买几只由资金和每只 1 手的价格自动决定">
+      <label title="只是「最多买几只」的上限（1~100）；实际买几只由资金和每只 1 手的价格自动决定">
         最多只数
-        <select :value="state.paperSim.maxPositions" @change="onSimChange($event, 'maxPositions')">
-          <option v-for="n in countOptions" :key="n" :value="n">{{ n }} 只</option>
-        </select>
+        <input
+          class="capital-input num"
+          type="number"
+          :value="state.paperSim.maxPositions"
+          :min="MAX_POS_MIN"
+          :max="MAX_POS_MAX"
+          step="1"
+          inputmode="numeric"
+          aria-label="最多只数（1~100）"
+          @change="onMaxPositionsChange"
+          @keyup.enter="$event.target.blur()"
+        />
+        只
       </label>
       <span class="capital-add" title="追加资金 = 入金：总资金和可用资金一起加，资金流水里记一笔「追加资金」（真实记录）；自动买卖会把新资金按今日选股买进去">
         <input
@@ -419,9 +452,10 @@ onMounted(() => {
     <details class="card" v-if="skippedOrders.length">
       <summary>今日未参与的候选（{{ skippedOrders.length }} 只）：为什么没买</summary>
       <ul class="skip-list">
-        <li v-for="o in skippedOrders" :key="o.id">
+        <li v-for="o in skippedShown" :key="o.id">
           <b>{{ o.name || o.code }}</b> <span class="muted">{{ o.reason }}</span>
         </li>
+        <li v-if="skippedRest" class="skip-more muted">…还有 {{ skippedRest }} 只未参与（原因同上：1 手买不起 / 观望 / 同行业已满 / 没排上）</li>
       </ul>
     </details>
   </section>

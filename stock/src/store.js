@@ -32,6 +32,9 @@ import {
 } from './lib/sim.js'
 import { strategyToQuery } from './lib/screen.js'
 import { evaluatePrediction, summarizeReviews, suggestAdjustments, buildEquityCurve } from './lib/review.js'
+import { forecastTrend, judgeBuyValue } from './lib/forecast.js'
+import { buildTradePlan } from './lib/plan.js'
+import { evolveStrategy } from './lib/evolve.js'
 import { isSymbol, normalizeSymbol, codeOf } from './lib/codes.js'
 import { todayStr, round2 } from './lib/format.js'
 import { isMarketOpen, isTradingDay, afterTradingOpen } from './lib/market.js'
@@ -108,15 +111,22 @@ export async function loadMarket() {
 
 // ---------- 选股 ----------
 
-export const screenState = reactive({ loading: false, error: '', data: null, rows: [] })
+export const screenState = reactive({ loading: false, error: '', data: null, rows: [], limit: 0 })
+
+/** 候选池要拉多少只：默认 60，最多只数调大（上限 100）时按最多只数拉（/api/screen limit 上限 200） */
+export function screenLimitFor(maxPositions = 60) {
+  return Math.min(200, Math.max(60, Math.round(Number(maxPositions) || 0)))
+}
 
 export async function loadScreen() {
   screenState.loading = true
   screenState.error = ''
   try {
-    const data = await fetchJson(`/api/screen?${strategyToQuery(state.strategy)}&limit=60`)
+    const limit = screenLimitFor(state.paperSim?.maxPositions)
+    const data = await fetchJson(`/api/screen?${strategyToQuery(state.strategy)}&limit=${limit}`)
     screenState.data = data
     screenState.rows = data.rows || []
+    screenState.limit = limit
   } catch (e) {
     screenState.error = e?.message || '选股数据获取失败'
   } finally {
@@ -250,6 +260,52 @@ export function saveStrategy(next, note = '') {
   return strategy
 }
 
+// ---------- 系统自进化（模拟反馈 → 自动微调策略 → 新版本）----------
+
+/**
+ * 系统自进化：把「预测台账复盘 + 模拟账户验证」的反馈转成策略微调（evolveStrategy），
+ * 真的变了就自动升一个版本（写原因 + 记进 autoEvolve.log）并重算选股；默认每天自动最多跑 1 次。
+ * 反馈来源：reviews.stats（胜率/收益/盈亏比/回撤/标签归因/预测偏差 forecast）+ paperValidation（模拟账户按买入时机归因）。
+ */
+export function maybeAutoEvolve({ now = Date.now(), manual = false } = {}) {
+  const st = state.autoEvolve || { enabled: true, lastRunDate: '', log: [] }
+  if (!manual && !st.enabled) return { ran: false, reason: 'off' }
+  const stats = reviews.stats
+  if (!stats) return { ran: false, reason: 'no-stats' }
+  const today = todayStr(now)
+  if (!manual && st.lastRunDate === today) return { ran: false, reason: 'done-today' }
+  const res = evolveStrategy(state.strategy, { reviews: stats, paper: paperValidation.value })
+  if (!res.changed) {
+    state.autoEvolve = { ...st, lastRunDate: today }
+    persist()
+    if (manual) showToast('系统自进化：本次反馈没有触发调整（样本/偏差还不够）', 'info', 3600)
+    return { ran: false, reason: 'no-change' }
+  }
+  const { strategy, entry } = newStrategyVersion(state.strategy, res.strategy, res.note, now)
+  state.strategy = strategy
+  state.strategyHistory = [...state.strategyHistory.filter((h) => h.version !== entry.version), entry].sort((a, b) => a.version - b.version)
+  const log = [...(st.log || []), { version: strategy.version, at: now, source: manual ? 'manual' : 'auto', note: res.note, changes: res.changes }].slice(-30)
+  state.autoEvolve = { ...st, lastRunDate: today, log }
+  persist()
+  showToast(`系统自进化：策略自动升级 v${strategy.version}（${res.changes.length} 项调整）`, 'info', 4600)
+  loadScreen()
+  if (state.watchlist.length) loadWatch()
+  reviews.suggestions = suggestAdjustments(stats, state.strategy)
+  return { ran: true, strategy, changes: res.changes }
+}
+
+export function setAutoEvolve(enabled) {
+  state.autoEvolve = { ...(state.autoEvolve || { enabled: true, lastRunDate: '', log: [] }), enabled: !!enabled }
+  persist()
+  showToast(enabled ? '系统自进化已开启：复盘出偏差就自动微调策略' : '系统自进化已关闭：只给校准建议，手动改', 'info', 3600)
+  if (enabled) maybeAutoEvolve()
+}
+
+/** 手动立刻用当前反馈进化一次 */
+export function runEvolutionNow() {
+  return maybeAutoEvolve({ manual: true })
+}
+
 // ---------- 预测台账 ----------
 
 export function hasPredictionToday(symbol) {
@@ -279,6 +335,9 @@ export function recordPrediction(input) {
     bias: input.bias || 'neutral',
     signals: input.signals || [],
     tags: input.tags || { strengths: [], risks: [] },
+    // 未来走势判断（预测）+ 购买价值判断：记录时定下来，到期用偏差（实际 − 预测）复盘校准
+    forecast: input.forecast || null,
+    buyValue: input.buyValue || null,
     note: input.note || '',
     reviewNote: '',
   })
@@ -297,6 +356,10 @@ export async function recordFromRow(row) {
     /* 详情拿不到就只记基础信息 */
   }
   const tech = detail?.tech
+  const mergedRow = detail?.row || row
+  const plan = tech?.ok ? tech.plan || buildTradePlan(tech) : null
+  const forecast = forecastTrend({ row: mergedRow, tech, calibration: state.strategy.calibration })
+  const buyValue = judgeBuyValue({ forecast, plan, price: row.price ?? mergedRow?.price })
   const pred = recordPrediction({
     symbol: row.symbol,
     name: row.name || detail?.name || '',
@@ -310,22 +373,28 @@ export async function recordFromRow(row) {
     stopPrice: tech?.ok ? tech.levels?.stopLoss ?? null : null,
     horizonDays: 20,
     action: 'buy',
+    forecast: forecast.ok ? forecast : null,
+    buyValue: buyValue.ok ? buyValue : null,
   })
   showToast(`已记入预测台账：${pred.name || pred.code} · ${pred.entryPrice}`)
   loadReviews()
   return pred
 }
 
-/** 从个股详情页记录预测（带技术面参考位） */
+/** 从个股详情页记录预测（带技术面参考位 + 未来走势判断 / 购买价值） */
 export function recordFromDetail(detail, { horizonDays = 20 } = {}) {
   const tech = detail?.tech
   const row = detail?.row || {}
   const quote = detail?.quote || {}
+  const price = quote.price ?? row.price
+  const plan = tech?.ok ? tech.plan || buildTradePlan(tech) : null
+  const forecast = forecastTrend({ row: detail?.row || detail, tech, horizonDays, calibration: state.strategy.calibration })
+  const buyValue = judgeBuyValue({ forecast, plan, price })
   const pred = recordPrediction({
     symbol: detail.symbol,
     name: detail.name || quote.name || row.name || '',
     industry: row.industry || '',
-    price: quote.price ?? row.price,
+    price,
     score: detail.score?.total ?? null,
     tags: { strengths: detail.score?.strengths || [], risks: detail.score?.risks || [] },
     bias: tech?.ok ? tech.bias : 'neutral',
@@ -334,6 +403,8 @@ export function recordFromDetail(detail, { horizonDays = 20 } = {}) {
     stopPrice: tech?.ok ? tech.levels?.stopLoss ?? null : null,
     horizonDays,
     action: 'buy',
+    forecast: forecast.ok ? forecast : null,
+    buyValue: buyValue.ok ? buyValue : null,
   })
   showToast(`已记入预测台账：${pred.name || pred.code} · ${pred.entryPrice}`)
   loadReviews()
@@ -399,6 +470,7 @@ export async function loadReviews({ force = false } = {}) {
     reviews.curve = buildEquityCurve(items)
     reviews.suggestions = suggestAdjustments(reviews.stats, state.strategy)
     reviews.updatedAt = Date.now()
+    maybeAutoEvolve()
   } catch (e) {
     reviews.error = e?.message || '复盘数据获取失败'
   } finally {
@@ -663,7 +735,9 @@ export function snapshotPaper() {
  * @returns { orders, capitalTotal, allocated }
  */
 export async function generateSimPortfolio({ capitalTotal = state.paperSim.capitalTotal, maxPositions = state.paperSim.maxPositions, auto = false, excludeSymbols = [] } = {}) {
-  if (!screenState.rows.length) {
+  // 候选池够不够：最多只数调到 > 60 时需要更大的候选池（拉过 60 只就不再重复拉；测试里直接塞 rows 不受影响）
+  const wantRows = screenLimitFor(maxPositions)
+  if (!screenState.rows.length || (screenState.limit > 0 && screenState.limit < wantRows)) {
     await loadScreen()
   }
   const sim = { ...state.paperSim, capitalTotal, maxPositions }

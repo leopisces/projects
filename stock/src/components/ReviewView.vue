@@ -4,10 +4,21 @@ import CurveChart from './CurveChart.vue'
 import StrategyPanel from './StrategyPanel.vue'
 import BacktestPanel from './BacktestPanel.vue'
 import FailuresPanel from './FailuresPanel.vue'
-import { state, reviews, loadReviews, downloadBackup, importBackup, showToast, paperSummary as paperAcct, paperValidation, paperAdvice } from '../store.js'
+import { state, reviews, loadReviews, downloadBackup, importBackup, showToast, paperSummary as paperAcct, paperValidation, paperAdvice, setAutoEvolve, runEvolutionNow } from '../store.js'
 import { fmtPct, fmtTime, pnlTone, fmtSignedMoney, fmtNumber } from '../lib/format.js'
 
 const stats = computed(() => reviews.stats || {})
+const fc = computed(() => reviews.stats?.forecast || { n: 0 })
+const evo = computed(() => state.autoEvolve || { enabled: true, lastRunDate: '', log: [] })
+const evoLog = computed(() => evo.value.log || [])
+const evoLast = computed(() => evoLog.value[evoLog.value.length - 1] || null)
+const signedPct = (v) => (v == null || !Number.isFinite(Number(v)) ? '—' : (Number(v) > 0 ? '+' : '') + Number(v).toFixed(2)) // 不带 %：模板里自己写
+function onEvolveToggle(e) {
+  setAutoEvolve(!!e.target.checked)
+}
+function onEvolveNow() {
+  runEvolutionNow()
+}
 const tags = computed(() => (reviews.stats?.byTag || []).filter((t) => t.closed > 0 || t.total > 0))
 const versions = computed(() => [...(reviews.stats?.byVersion || [])].sort((a, b) => b.version - a.version))
 const historyNote = (v) => state.strategyHistory.find((h) => h.version === v)?.note || ''
@@ -87,11 +98,65 @@ async function onImport(e) {
     <section class="card">
       <header class="card-head">
         <h3>策略校准建议</h3>
-        <span class="muted">由归因统计自动生成，只作为改策略的参考，不自动改参数</span>
+        <span class="muted">由归因统计自动生成；开者「系统自进化」会据此自动微调策略（可关）</span>
       </header>
       <ul class="suggest-list">
         <li v-for="(s, i) in reviews.suggestions" :key="i">{{ s }}</li>
       </ul>
+    </section>
+
+    <!-- 预测偏差（实际 − 预测）→ 喂给系统自进化 -->
+    <section class="card">
+      <header class="card-head">
+        <h3>预测偏差校准 <span class="muted">（实际 − 预测；偏差就是调策略的依据）</span></h3>
+        <span class="muted">{{ fc.n || 0 }} 个带走势判断的已结算样本</span>
+      </header>
+      <dl class="levels-grid num" v-if="fc.n">
+        <div><dt>平均预测收益</dt><dd>{{ signedPct(fc.avgExpected) }}%</dd></div>
+        <div><dt>平均实际收益</dt><dd>{{ signedPct(fc.avgActual) }}%</dd></div>
+        <div><dt>平均偏差（实际−预测）</dt><dd :class="pnlTone(fc.avgErr)">{{ signedPct(fc.avgErr) }}%</dd></div>
+        <div><dt>平均绝对偏差</dt><dd>{{ fmtNumber(fc.avgAbsErr, 2) }}%</dd></div>
+        <div><dt>方向命中率</dt><dd>{{ fc.directionHitRate }}%</dd></div>
+        <div><dt>区间覆盖率（≈68% 区间）</dt><dd>{{ fc.rangeCoverRate }}%</dd></div>
+      </dl>
+      <p v-if="fc.n">
+        结论：<b>{{ fc.biasLabel }}</b> —— 偏差会喂给下面的系统自进化：偏乐观就把下次预测的预期收益打折（calibration.biasPct），
+        实际总超出区间就把区间放宽（calibration.rangeScale），方向命中率低 / 盈亏比差就调权重与门槛。
+      </p>
+      <p class="muted" v-else>还没有带走势判断的已结算样本：先在「选股」或个股页点「记入预测」，等观察期走完自动结算就有偏差了。</p>
+    </section>
+
+    <!-- 系统自进化：反馈 → 自动微调策略 → 新版本 -->
+    <section class="card">
+      <header class="card-head">
+        <h3>系统自进化 <span class="chip" :class="evo.enabled ? 'bull' : 'flat'">{{ evo.enabled ? '开 · 自动升级' : '关 · 只给建议' }}</span></h3>
+        <label class="auto-trade-field" title="开：复盘出反馈就自动微调策略（预测校准 / 权重 / 门槛）并升版本；关：只给校准建议，手动改">
+          <input type="checkbox" :checked="evo.enabled" @change="onEvolveToggle" aria-label="系统自进化" />
+          <span>自动进化</span>
+        </label>
+      </header>
+      <p class="view-sub">
+        反馈源：预测台账（胜率 / 收益 / 盈亏比 / 回撤 / 因子标签归因 / 预测偏差）+ 模拟账户（按买入时机的已成交与盈亏）。
+        触发后自动微调 <b>预测校准</b>（biasPct / rangeScale）、<b>因子权重</b>（±2）与 <b>准入门槛</b>（一次一格），存为新版本并重算选股 —— 可随时回退到历史版本。
+      </p>
+      <div class="view-actions">
+        <button class="btn btn-ghost btn-sm" :disabled="reviews.loading" @click="onEvolveNow">立即按反馈进化一次</button>
+      </div>
+      <div v-if="evoLast">
+        <h4>最近一次调整：v{{ evoLast.version }} <small class="muted">{{ fmtTime(evoLast.at) }} · {{ evoLast.source === 'manual' ? '手动触发' : '自动触发' }}</small></h4>
+        <ul class="suggest-list">
+          <li v-for="(c, i) in evoLast.changes" :key="i"><b>{{ c.label }}</b>：{{ c.from }} → {{ c.to }} —— {{ c.reason }}</li>
+        </ul>
+      </div>
+      <p class="muted" v-else>还没有自动进化记录：预测样本到 5 个已结算，或模拟账户有 3 笔以上成交后，复盘时会自动触发。</p>
+      <details v-if="evoLog.length > 1">
+        <summary>进化历史（{{ evoLog.length }} 次）</summary>
+        <ul class="suggest-list">
+          <li v-for="r in [...evoLog].reverse()" :key="r.version + '-' + r.at">
+            v{{ r.version }} · {{ fmtTime(r.at) }} · {{ r.source === 'manual' ? '手动' : '自动' }} · {{ r.changes.map((c) => c.label).join(' / ') }}
+          </li>
+        </ul>
+      </details>
     </section>
 
     <section class="card">

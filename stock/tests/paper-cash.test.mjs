@@ -12,6 +12,7 @@ const {
   paperSummary,
   paperQuotes,
   screenState,
+  screenLimitFor,
   addPaperTrade,
   applyPaperFills,
   generateSimPortfolio,
@@ -156,6 +157,16 @@ test('generateSimPortfolio：只用可用资金；买满后再点生成不再买
   assert.equal(paperSummary.value.cash, 0)
 })
 
+test('最多只数最大 100：候选池 limit 随最多只数放大（默认 60，上限 200）', () => {
+  assert.equal(screenLimitFor(), 60, '默认最多只数 10 → 候选池 60 只')
+  assert.equal(screenLimitFor(20), 60)
+  assert.equal(screenLimitFor(60), 60)
+  assert.equal(screenLimitFor(80), 80, '最多只数 > 60 时按最多只数拉候选')
+  assert.equal(screenLimitFor(100), 100, '最多 100 只 → 候选池 100 只')
+  assert.equal(screenLimitFor(300), 200, '不超过 /api/screen 的 limit 上限 200')
+  assert.equal(screenLimitFor('abc'), 60, '非法值回退默认 60')
+})
+
 test('「今日未参与的候选」不重复累积：多轮重新生成只留最近一轮、同一只不重复列', async () => {
   reset(1000)
   // 1000 元买不起这两只的一手（美的 60.5 → 6055；伟星 13.4 → 1345.01）
@@ -174,6 +185,35 @@ test('「今日未参与的候选」不重复累积：多轮重新生成只留�
   await generateSimPortfolio({ capitalTotal: 1000, maxPositions: 10 })
   const after = state.paperOrders.filter((o) => o.status === 'skipped')
   assert.deepEqual(after.map((o) => o.symbol), ['sh600519'], '只保留最近一轮的未参与候选')
+})
+
+test('按可支配额度择优买入：前面买不起的跳过，买得起里取最优；一只都买不起就不买', async () => {
+  reset(1000)
+  // 推荐优先级排前面的 2 只买不起 1 手（13.4 元 → 1345.01；60.5 元 → 6055.06），第 3 只 9.75 元买得起 → 买它
+  screenState.rows = [
+    screenRow('sz002003', '伟星股份', 13.4, 77.4, '纺织制造'),
+    screenRow('sz000333', '美的集团', 60.5, 80.1, '家电'),
+    screenRow('sh600236', '桂冠电力', 9.75, 74.2, '电力'),
+  ]
+  const r = await generateSimPortfolio({ capitalTotal: 1000, maxPositions: 10 })
+  assert.ok(r)
+  assert.equal(state.paperTrades.length, 1, '买 1 只')
+  assert.equal(state.paperTrades[0].symbol, 'sh600236', '买得起里推荐优先级最高的（桂冠电力）')
+  assert.equal(state.paperTrades[0].qty, 100)
+  assert.equal(paperSummary.value.cash, 19.99)
+  const skipped = state.paperOrders.filter((o) => o.status === 'skipped')
+  const wx = skipped.find((o) => o.symbol === 'sz002003')
+  assert.ok(wx && /买不起（跳过，名额留给买得起的）/.test(wx.reason), '买不起的写清原因（1 手约 1345.01 元 > 可用 1000 元）')
+
+  // 实在没有买得起的（全是 60 元以上的票）→ 不买，现金留着，说清最便宜的一手多少钱
+  reset(1000)
+  screenState.rows = [screenRow('sz000333', '美的集团', 60.5, 80.1, '家电'), screenRow('sh600600', '青岛啤酒', 72.3, 78.2, '饮料')]
+  await generateSimPortfolio({ capitalTotal: 1000, maxPositions: 10 })
+  assert.equal(state.paperTrades.length, 0, '一只都买不起 → 不买')
+  assert.equal(paperSummary.value.cash, 1000, '钱留着')
+  const sk2 = state.paperOrders.filter((o) => o.status === 'skipped')
+  assert.ok(sk2.length > 0 && sk2.every((o) => /买不起任何 1 手/.test(o.reason)))
+  assert.ok(sk2.some((o) => /美的集团 约 6055\.06 元/.test(o.reason)), '说清最便宜的一手多少钱')
 })
 
 test('setPaperSim：总资金不能调到低于已投入（否则可用资金为负）', () => {
