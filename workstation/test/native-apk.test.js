@@ -73,8 +73,8 @@ test('原生 APK：全原生 UI（无 WebView）+ Canvas 终端 + 原生安卓�
   assert.match(buildGradle, /com\.google\.android\.material:material:1\.12\.0/, 'Gradle 依赖 Material Components 1.12.0');
   assert.match(buildGradle, /androidx\.appcompat:appcompat/, 'Gradle 依赖 AppCompat');
   assert.match(buildGradle, /com\.squareup\.okhttp3:okhttp:3\.14\.9/, 'Gradle 依赖 OkHttp');
-  assert.match(read('scripts/build-native-apk.mjs'), /VERSION_NAME = '2\.2\.0'/, '构建脚本版本 2.2.0');
-  assert.match(main, /APP_VERSION = "2\.2\.0"/, 'APP_VERSION 2.2.0');
+  assert.match(read('scripts/build-native-apk.mjs'), /VERSION_NAME = '2\.2\.1'/, '构建脚本版本 2.2.1');
+  assert.match(main, /APP_VERSION = "2\.2\.1"/, 'APP_VERSION 2.2.1');
   assert.match(sessions, /showSessionMenu/, '会话列表每条有「⋯」操作菜单（长按也可打开）');
   assert.match(sessions, /Fork 会话（带原会话历史）/, '会话菜单 Fork 会话');
   assert.match(sessions, /session_close/, '会话菜单关闭会话（终端结束、会话保留变灰）');
@@ -112,7 +112,12 @@ test('原生 APK：全原生 UI（无 WebView）+ Canvas 终端 + 原生安卓�
   assert.match(main, /PICK_IMAGES/, 'Android 13+ 用系统照片选择器选图');
   assert.match(main, /MainActivity\.this\.pickImages\(\)/, '相册按钮调用外层 Activity 方法（避免递归 StackOverflow）');
   assert.doesNotMatch(main, /pasteClipboardImage/, '移除剪贴板粘贴图片逻辑');
-  assert.match(terminal, /measureText\("0000000000"\) \/ 10f/, '格宽用数字平均 advance 测量（避免 M 过宽导致排版空隙）');
+  assert.match(terminal, /0123456789abcdefghijklmnopqrstuvwxyz"\s*\)\s*\/\s*36f/, '格宽用数字+小写字母平均 advance（适配非真等宽 ROM 字体）');
+  assert.match(terminal, /initGlyphAdvances/, '缓存 ASCII 字宽');
+  assert.match(terminal, /glyphAdvance\(ch, bold, ascii\)/, '逐字符按格宽归一化绘制');
+  assert.match(terminal, /DroidSansMono\.ttf/, '英文/数字用系统 DroidSansMono 等宽字体（PC Consolas 风格）');
+  assert.match(terminal, /cjkRegular = Typeface\.create\("sans-serif"/, '中文用系统 sans-serif 自然字形居中放进 2 格，不横向拉伸');
+  assert.match(terminal, /canvas\.drawText\(run, j, j \+ 1/, '每个字符独立落位到 col*cellW');
   assert.match(tasks, /确认并提交推送/, '验收确认按钮');
   assert.match(tasks, /Ui\.str\(t, "summary"\)/, '运行摘要/结果块读取 summary 时把 JSON null 转空串（不再显示 null）');
   assert.match(tasks, /Ui\.str\(t, "reason"\)/, 'reason 同样处理 JSON null');

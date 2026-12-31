@@ -90,12 +90,18 @@ class NativeTerminalView extends View {
     private Listener listener;
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint rectPaint = new Paint();
-    private final Typeface mono = Typeface.MONOSPACE;
-    private final Typeface monoBold = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD);
+    private final Typeface mono;
+    private final Typeface monoBold;
+    private final Typeface cjkRegular;
+    private final Typeface cjkBold;
     private final float textSizePx;
     private float cellW = 8f;
     private float cellH = 18f;
     private float baseline = 14f;
+    // ASCII 字宽缓存（部分 ROM 的 MONOSPACE 并非真等宽；逐字符按格宽归一化绘制，光标才对得上文字）
+    private final float[] advRegular = new float[128];
+    private final float[] advBold = new float[128];
+    private final char[] oneChar = new char[1];
 
     private int cols = 80;
     private int rows = 24;
@@ -163,12 +169,25 @@ class NativeTerminalView extends View {
         setBackgroundColor(Color.rgb(30, 30, 30));
         setFocusable(true);
         setFocusableInTouchMode(true);
+        // PC 端 xterm 用 Consolas/Cascadia Mono；手机端显式加载系统 DroidSansMono 保证英文/数字严格等宽
+        // （ColorOS 的 Typeface.MONOSPACE 实测数字 18px、字母 13.7px，会把字画得歪歪扭扭）；
+        // 中文用系统 sans-serif（对应 PC 端雅黑回退），自然字形居中放进 2 格，不做横向拉伸。
+        Typeface loaded = Typeface.MONOSPACE;
+        try {
+            java.io.File monoFile = new java.io.File("/system/fonts/DroidSansMono.ttf");
+            if (monoFile.canRead()) loaded = Typeface.createFromFile(monoFile);
+        } catch (Exception ignored) {}
+        mono = loaded;
+        monoBold = Typeface.create(mono, Typeface.BOLD);
+        cjkRegular = Typeface.create("sans-serif", Typeface.NORMAL);
+        cjkBold = Typeface.create("sans-serif", Typeface.BOLD);
         textSizePx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 8f, context.getResources().getDisplayMetrics());
         textPaint.setTextSize(textSizePx);
         textPaint.setTypeface(mono);
         textPaint.setColor(DEF_FG);
         rectPaint.setStyle(Paint.Style.FILL);
         measureCells();
+        initGlyphAdvances();
     }
 
     void setListener(Listener l) {
@@ -192,14 +211,36 @@ class NativeTerminalView extends View {
     }
 
     private void measureCells() {
-        // 注意：不能用 measureText("M") 当格宽——本机系统的 MONOSPACE 字体里大写 M 比小写/数字宽很多
-        // （实测 M=25px 而 abc/12345 只有 15.4px），拿 M 当格宽会导致词与词之间出现一大块空隙、对不齐。
-        // 用 10 个数字的平均 advance 作为等宽格宽，和实际绘制 advance 一致。
-        cellW = textPaint.measureText("0000000000") / 10f;
+        // 注意：部分 Android ROM 的 Typeface.MONOSPACE 实际不是严格等宽（实测本机：数字 18px、
+        // 小写字母约 13.7px）。只拿数字宽度当格宽，字母会被按自然宽度画窄，光标按格宽走就会越跑越远
+        // （现象：输入英文光标不跟文字，中文因为按 2 格强制缩放所以看着正常）。
+        // 这里用「数字 + 小写字母」平均 advance 做格宽，并在 drawRun 里逐字符按格宽归一化绘制。
+        cellW = textPaint.measureText("0123456789abcdefghijklmnopqrstuvwxyz") / 36f;
         if (!(cellW > 1f)) cellW = textSizePx * 0.55f;
+        cellW = Math.max(textSizePx * 0.45f, Math.min(textSizePx * 0.78f, cellW));
         Paint.FontMetrics fm = textPaint.getFontMetrics();
         cellH = Math.max(5f, (fm.descent - fm.ascent));
         baseline = -fm.ascent;
+    }
+
+    private void initGlyphAdvances() {
+        textPaint.setTextScaleX(1f);
+        for (int b = 0; b < 2; b++) {
+            textPaint.setTypeface(b == 1 ? monoBold : mono);
+            float[] arr = b == 1 ? advBold : advRegular;
+            for (int ch = 32; ch < 127; ch++) {
+                oneChar[0] = (char) ch;
+                arr[ch] = textPaint.measureText(oneChar, 0, 1);
+            }
+        }
+        textPaint.setTypeface(mono);
+    }
+
+    private float glyphAdvance(char ch, boolean bold, boolean ascii) {
+        if (ascii) return (bold ? advBold : advRegular)[ch];
+        oneChar[0] = ch;
+        textPaint.setTextScaleX(1f);
+        return textPaint.measureText(oneChar, 0, 1);
     }
 
     void reset() {
@@ -895,20 +936,18 @@ class NativeTerminalView extends View {
                             run.setLength(0);
                         }
                         textPaint.setColor(fg);
-                        textPaint.setTypeface(bold ? monoBold : mono);
-                        // 中文宽字符：按 0.86 倍字号居中画在 2 格内，并横向缩放到正好占满 2 格（和 xterm/VSCode 的
-                        // 全角效果一致：连续中文之间没有大空隙，也不会比英文大一块）。
+                        textPaint.setTypeface(bold ? cjkBold : cjkRegular);
+                        textPaint.setTextScaleX(1f);
+                        // 中文宽字符：用系统 sans-serif 自然字形居中放进 2 格（与 PC 端 xterm 的中文回退一致），
+                        // 只在字形本身超过 2 格时压缩，不再把中文横拉/缩小到变形。
                         String gs = String.valueOf(ch);
-                        float oldSize = textPaint.getTextSize();
-                        textPaint.setTextSize(oldSize * 0.86f);
                         float gw = textPaint.measureText(gs);
                         float box = 2f * cellW;
-                        float sx = gw > 1f && box > 1f ? Math.min(1.6f, Math.max(0.75f, box / gw)) : 1f;
-                        textPaint.setTextScaleX(sx);
+                        float sx = gw > box && gw > 1f ? box / gw : 1f;
+                        if (sx < 1f) textPaint.setTextScaleX(sx);
                         float drawX = i * cellW + Math.max(0f, (box - gw * sx) / 2f);
                         canvas.drawText(gs, drawX, y + baseline, textPaint);
                         textPaint.setTextScaleX(1f);
-                        textPaint.setTextSize(oldSize);
                         if (under) {
                             rectPaint.setColor(fg);
                             canvas.drawRect(i * cellW, y + cellH - 2, (i + 2) * cellW, y + cellH - 1, rectPaint);
@@ -943,7 +982,7 @@ class NativeTerminalView extends View {
             if (cursorVisible && off == 0 && cy >= 0 && cy < rows && cx >= 0 && cx <= cols) {
                 float x = Math.min(cols - 1, cx) * cellW;
                 float y = cy * cellH;
-                rectPaint.setColor(0xFFD4D4D4);
+                rectPaint.setColor(0xFFFFFFFF);
                 canvas.drawRect(x + 1, y + 2, x + Math.max(2f, cellW - 1), y + cellH - 2, rectPaint);
             }
         }
@@ -952,9 +991,27 @@ class NativeTerminalView extends View {
     private void drawRun(Canvas canvas, StringBuilder run, int startCol, int fg, boolean bold, boolean under, float y) {
         if (run.length() == 0) return;
         textPaint.setColor(fg);
-        textPaint.setTextScaleX(1f);
         textPaint.setTypeface(bold ? monoBold : mono);
-        canvas.drawText(run.toString(), startCol * cellW, y + baseline, textPaint);
+        textPaint.setTextScaleX(1f);
+        // 逐字符按格宽落位：ASCII 用等宽 DroidSansMono（自然宽度≈cellW，按格对齐），
+        // 非 ASCII 单格符号用 sans-serif 回退；光标 col * cellW 才能紧贴最后一个字符。
+        for (int j = 0; j < run.length(); j++) {
+            char ch = run.charAt(j);
+            boolean ascii = ch < 127;
+            textPaint.setTypeface(ascii ? (bold ? monoBold : mono) : (bold ? cjkBold : cjkRegular));
+            textPaint.setTextScaleX(1f);
+            float adv = glyphAdvance(ch, bold, ascii);
+            if (!(adv > 0.1f)) adv = cellW;
+            float cellX = (startCol + j) * cellW;
+            if (adv > cellW + 0.01f) {
+                textPaint.setTextScaleX(cellW / adv);
+                canvas.drawText(run, j, j + 1, cellX, y + baseline, textPaint);
+                textPaint.setTextScaleX(1f);
+            } else {
+                float dx = Math.max(0f, (cellW - adv) / 2f);
+                canvas.drawText(run, j, j + 1, cellX + dx, y + baseline, textPaint);
+            }
+        }
         if (under) {
             rectPaint.setColor(fg);
             canvas.drawRect(startCol * cellW, y + cellH - 2, (startCol + run.length()) * cellW, y + cellH - 1, rectPaint);

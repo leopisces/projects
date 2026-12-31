@@ -49,7 +49,7 @@ public class MainActivity extends AppCompatActivity {
     private static final String KEY_TOKEN = "token";
     private static final int REQ_FILE = 2001;
     private static final int REQ_IMAGE = 2002;
-    public static final String APP_VERSION = "2.2.0";
+    public static final String APP_VERSION = "2.2.1";
 
     private final AppState state = new AppState();
     private final WsClient ws = new WsClient();
