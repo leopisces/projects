@@ -84,12 +84,12 @@ test('canAffordBuy：成交额 + 买入费用 一起算，可用资金不够就�
 
 test('addPaperTrade（个股页模拟买入）：超过可用资金直接拒绝，不产生成交', () => {
   reset(1000)
-  const r1 = addPaperTrade({ symbol: 'sh600236', name: '桂冠电力', side: 'buy', price: 9.75, qty: 100 })
+  const r1 = addPaperTrade({ symbol: 'sh600236', name: '桂冠电力', side: 'buy', price: 9.75, qty: 100, now: THU })
   assert.equal(r1.ok, true)
   assert.equal(paperSummary.value.cash, 19.99, '1000 − 980.01')
 
   // 总资金 1000 已经花掉 980.01 → 再买 1 手必须被拒
-  const r2 = addPaperTrade({ symbol: 'sz000333', name: '美的集团', side: 'buy', price: 94.39, qty: 100 })
+  const r2 = addPaperTrade({ symbol: 'sz000333', name: '美的集团', side: 'buy', price: 94.39, qty: 100, now: THU })
   assert.equal(r2.ok, false)
   assert.match(r2.errors[0], /可用资金不足/)
   assert.match(r2.errors[0], /当前可用 19\.99 元/)
@@ -98,7 +98,7 @@ test('addPaperTrade（个股页模拟买入）：超过可用资金直接拒绝�
 
   // 一开始就超额（200 股 × 9.75 = 1950 + 费用 > 1000）→ 拒绝
   reset(1000)
-  const r3 = addPaperTrade({ symbol: 'sh600236', name: '桂冠电力', side: 'buy', price: 9.75, qty: 200 })
+  const r3 = addPaperTrade({ symbol: 'sh600236', name: '桂冠电力', side: 'buy', price: 9.75, qty: 200, now: THU })
   assert.equal(r3.ok, false)
   assert.match(r3.errors[0], /可用资金不足/)
   assert.equal(state.paperTrades.length, 0)
@@ -106,7 +106,7 @@ test('addPaperTrade（个股页模拟买入）：超过可用资金直接拒绝�
 
   // 够钱才放行：100 股 × 5 元 = 500 + 5.01 → 可用 494.99
   reset(1000)
-  const r4 = addPaperTrade({ symbol: 'sh600000', name: '甲', side: 'buy', price: 5, qty: 100 })
+  const r4 = addPaperTrade({ symbol: 'sh600000', name: '甲', side: 'buy', price: 5, qty: 100, now: THU })
   assert.equal(r4.ok, true)
   assert.equal(paperSummary.value.cash, 494.99)
 })
@@ -222,7 +222,7 @@ test('按可支配额度择优买入：前面买不起的跳过，买得起里�
 
 test('setPaperSim：总资金不能调到低于已投入（否则可用资金为负）', () => {
   reset(1000)
-  addPaperTrade({ symbol: 'sh600236', name: '桂冠电力', side: 'buy', price: 9.75, qty: 100 })
+  addPaperTrade({ symbol: 'sh600236', name: '桂冠电力', side: 'buy', price: 9.75, qty: 100, now: THU })
   const bad = setPaperSim({ capitalTotal: 500 })
   assert.equal(bad.ok, false)
   assert.match(bad.errors[0], /总资金不能低于已投入 980\.01 元/)
@@ -235,7 +235,7 @@ test('setPaperSim：总资金不能调到低于已投入（否则可用资金为
   assert.equal(paperSummary.value.cash, 1019.99, '2000 − 980.01')
 
   // 卖出回款后「已投入」下降，总资金可以调得更低
-  const s = addPaperTrade({ symbol: 'sh600236', name: '桂冠电力', side: 'sell', price: 10, qty: 100 })
+  const s = addPaperTrade({ symbol: 'sh600236', name: '桂冠电力', side: 'sell', price: 10, qty: 100, now: THU })
   assert.equal(s.ok, true)
   // spent 980.01, received = 1000 − 费用(5+0.5+0.1=5.6? 见 paper.js 费用口径) → tied 变小
   const tied = Math.round((paperSummary.value.spent - paperSummary.value.received) * 100) / 100

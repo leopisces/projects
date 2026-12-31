@@ -93,7 +93,8 @@ export function marketSession(ts = Date.now()) {
   const hm = (h, mi) => h * 60 + mi
   const mk = (o) => ({ canOrder: false, canCancel: false, canFill: false, ...o })
   if (day === 0 || day === 6) {
-    return mk({ key: 'weekend', label: '周末休市', short: '休市', tone: 'off', open: false, next: { at: '周一 09:15', label: '开盘集合竞价' } })
+    const nt = nextTradingDate(ts)
+    return mk({ key: 'weekend', label: '周末休市', short: '休市', tone: 'off', open: false, next: { at: `下个交易日 ${fmtTradingDay(nt)} 09:15`, label: '开盘集合竞价', date: `${nt.getFullYear()}-${p2(nt.getMonth() + 1)}-${p2(nt.getDate())}` } })
   }
   if (m < hm(9, 15)) return mk({ key: 'pre', label: '盘前', short: '盘前', tone: 'off', open: false, next: { at: '09:15', label: '开盘集合竞价' } })
   if (m < hm(9, 20)) {
@@ -115,10 +116,31 @@ export function marketSession(ts = Date.now()) {
   if (m < hm(15, 0)) {
     return mk({ key: 'auction_close', label: '收盘集合竞价', short: '尾盘竞价', tone: 'warn', open: true, canOrder: true, canFill: true, next: { at: '15:00', label: '收盘' } })
   }
+  // 收盘后：下一节点直接写「下个交易日 MM-DD（周X）09:15」（未接节假日日历，只跳周末）
+  const nt = nextTradingDate(ts)
+  const nextOpen = { at: `下个交易日 ${fmtTradingDay(nt)} 09:15`, label: '开盘集合竞价', date: `${nt.getFullYear()}-${p2(nt.getMonth() + 1)}-${p2(nt.getDate())}` }
   if (m >= hm(15, 5) && m < hm(15, 30)) {
-    return mk({ key: 'after_hours', label: '已收盘 · 盘后固定价格交易（科创板）', short: '已收盘', tone: 'off', open: false, next: { at: '下个交易日 09:15', label: '开盘集合竞价' } })
+    return mk({ key: 'after_hours', label: '已收盘 · 盘后固定价格交易（科创板）', short: '已收盘', tone: 'off', open: false, next: nextOpen })
   }
-  return mk({ key: 'closed', label: '已收盘', short: '已收盘', tone: 'off', open: false, next: { at: '下个交易日 09:15', label: '开盘集合竞价' } })
+  return mk({ key: 'closed', label: '已收盘', short: '已收盘', tone: 'off', open: false, next: nextOpen })
+}
+
+const WEEKDAY_CN = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
+const p2 = (n) => String(n).padStart(2, '0')
+
+/** 下一个交易日日期（严格晚于 ts 当天；只跳周末 —— 未接法定节假日日历） */
+export function nextTradingDate(ts = Date.now()) {
+  const d = new Date(ts)
+  const n = new Date(d.getFullYear(), d.getMonth(), d.getDate())
+  do {
+    n.setDate(n.getDate() + 1)
+  } while (n.getDay() === 0 || n.getDay() === 6)
+  return n
+}
+
+/** 日期直观点：MM-DD（周X） */
+export function fmtTradingDay(d) {
+  return `${p2(d.getMonth() + 1)}-${p2(d.getDate())}（${WEEKDAY_CN[d.getDay()]}）`
 }
 
 /** 当前不能撤单的原因（能撤返回空串）；用于拒绝撤单时的提示 */
@@ -139,6 +161,22 @@ export function cancelBlockReason(session) {
       return '周末休市，不可撤单'
     default:
       return '非交易时段不可撤单'
+  }
+}
+
+/** 当前不能下单的原因（能报单返回空串）：真实券商口径 —— 闭市 / 午休 / 盘前 / 周末都不能申报（可申报：交易日 9:15–11:30、13:00–15:00） */
+export function orderBlockReason(session) {
+  if (!session) return '市况未知，无法下单'
+  if (session.canOrder) return ''
+  switch (session.key) {
+    case 'pre':
+      return '还没开盘（交易日 9:15 开始接受申报），无法下单'
+    case 'lunch':
+      return '午间休市（11:30–13:00），无法下单'
+    case 'weekend':
+      return '周末休市，无法下单'
+    default:
+      return '已闭市，无法下单（可申报时段：交易日 9:15–11:30、13:00–15:00）'
   }
 }
 

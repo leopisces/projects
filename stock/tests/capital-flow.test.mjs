@@ -111,12 +111,12 @@ test('追加资金：总资金 & 可用资金一起加，流水记真实一笔�
 
 test('追加资金 + 手工买入/卖出：流水逐笔真实、余额始终 = 可用资金', async () => {
   reset(1000)
-  addPaperTrade({ symbol: 'sh600236', name: '桂冠电力', side: 'buy', price: 9.75, qty: 100 })
+  addPaperTrade({ symbol: 'sh600236', name: '桂冠电力', side: 'buy', price: 9.75, qty: 100, now: THU })
   const tBuy = state.paperTrades[0].createdAt
   await flush()
   addPaperCapital(1000, { now: tBuy + 10, skipAuto: true })
   await flush()
-  addPaperTrade({ symbol: 'sh600236', name: '桂冠电力', side: 'sell', price: 10, qty: 100 })
+  addPaperTrade({ symbol: 'sh600236', name: '桂冠电力', side: 'sell', price: 10, qty: 100, now: THU })
   await flush()
 
   // 1000 期初 − 980.01 买入 + 1000 追加 + (1000 − 卖费) 卖出
@@ -207,7 +207,7 @@ test('追加资金记录会持久化 / 导出导入（不丢、不重复）', as
 test('清空资金流水：成交 / 追加资金 / 挂单 / 资产快照全清，总资金等设置保留 → 流水回到「期初资金注入 = 总资金」', async () => {
   reset(1000)
   addPaperCapital(500, { now: THU, skipAuto: true }) // 总资金 1500
-  addPaperTrade({ symbol: 'sh600236', name: '桂冠电力', side: 'buy', price: 9.75, qty: 100 })
+  addPaperTrade({ symbol: 'sh600236', name: '桂冠电力', side: 'buy', price: 9.75, qty: 100, now: THU })
   await flush()
   assert.equal(paperLedger.value.length, 3, '期初 + 追加 + 买入')
   assert.ok(paperSummary.value.cash < 1500)

@@ -39,7 +39,7 @@ const breadth = computed(() => data.value?.breadth || null)
       <span
         class="live-tag session-tag"
         :class="[session.tone, indices.length ? '' : 'muted']"
-        :title="`当前市况：${session.label}${session.next ? ` · 下一节点 ${session.next.at} ${session.next.label}` : ''}（A 股交易时间表；未接节假日日历）`"
+        :title="`当前市况：${session.label}${session.next ? ` · 下一节点 ${session.next.at} ${session.next.label}` : ''}（A 股交易时间表；下个交易日按跳周末推算，未接节假日日历）`"
       >
         <i class="live-dot" />{{ session.label }}<template v-if="session.next"> · 下一节点 {{ session.next.at }} {{ session.next.label }}</template><template v-if="liveAt"> · {{ fmtClock(liveAt) }}</template>
       </span>

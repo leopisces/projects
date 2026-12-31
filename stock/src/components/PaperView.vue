@@ -294,7 +294,7 @@ onMounted(() => {
       <span class="live-tag warn" v-if="hasAccount && paperLive.error" :title="paperLive.error">
         <i class="live-dot" />实时行情不可用：{{ paperLive.error }}（已降级到缓存行情）
       </span>
-      <span class="live-tag" :class="session.tone" v-else-if="hasAccount" :title="`当前市况：${session.label}${session.next ? ` · 下一节点 ${session.next.at} ${session.next.label}` : ''}（A 股交易时间表；未接节假日日历）`">
+      <span class="live-tag" :class="session.tone" v-else-if="hasAccount" :title="`当前市况：${session.label}${session.next ? ` · 下一节点 ${session.next.at} ${session.next.label}` : ''}（A 股交易时间表；下个交易日按跳周末推算，未接节假日日历）`">
         <i class="live-dot" />
         {{ session.label }} · {{ liveOpen ? '实时行情每 5 秒' : '收盘价（每 30 秒检查一次）' }}<template v-if="liveAt"> · {{ fmtClock(liveAt) }}</template>
       </span>

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { computeBreadth, median, isMarketOpen, marketSession, cancelBlockReason, priceLimitOf, priceLimitPct } from '../src/lib/market.js'
+import { computeBreadth, median, isMarketOpen, marketSession, cancelBlockReason, orderBlockReason, priceLimitOf, priceLimitPct } from '../src/lib/market.js'
 
 test('市场宽度：涨跌家数 / 大涨大跌 / 成交额 / 中位与平均涨幅', () => {
   const rows = [
@@ -104,7 +104,8 @@ test('marketSession：市况状态标注（盘前 / 集合竞价 / 上午 / 午�
   assert.equal(sat.key, 'weekend')
   assert.equal(sat.label, '周末休市')
   assert.equal(sat.open, false)
-  assert.equal(sat.next.at, '周一 09:15')
+  assert.equal(sat.next.at, '下个交易日 12-28（周一） 09:15', '下一节点带日期（直观）')
+  assert.equal(sat.next.date, '2026-12-28')
   // 每个状态都有展示用字段
   for (const ts of [8, 9.3, 10, 12, 14, 14.96, 15.2, 20]) {
     const st = mk(ts)
@@ -162,4 +163,36 @@ test('涨跌停价：主板 ±10%、创业板/科创板 ±20%、北交所 ±30%�
   assert.equal(priceLimitOf({ code: '300750', name: '宁德时代', prevClose: 100 }).down, 80)
   assert.equal(priceLimitOf({ code: '600519', name: 'ST测试', prevClose: 10 }).up, 10.5)
   assert.equal(priceLimitOf({ code: '600519', prevClose: null }), null, '没昨收 → null')
+})
+
+test('orderBlockReason：闭市 / 午休 / 盘前 / 周末 不能下单（可申报时段 9:15–11:30、13:00–15:00 才返回空）', () => {
+  const at = (h, mi) => new Date(2026, 11, 31, h, mi).getTime()
+  const R = (h, mi) => orderBlockReason(marketSession(at(h, mi)))
+  assert.equal(R(10, 0), '', '上午交易时段可下单')
+  assert.equal(R(9, 16), '', '9:15 起集合竞价可申报')
+  assert.equal(R(13, 30), '', '下午交易时段可下单')
+  assert.equal(R(14, 58), '', '收盘集合竞价可申报（不可撤）')
+  assert.match(R(15, 1), /已闭市，无法下单/)
+  assert.match(R(19, 0), /已闭市，无法下单/)
+  assert.match(R(12, 0), /午间休市（11:30–13:00），无法下单/)
+  assert.match(R(8, 0), /还没开盘.*无法下单/)
+  assert.match(orderBlockReason(marketSession(new Date(2026, 11, 26, 10, 0).getTime())), /周末休市，无法下单/)
+})
+
+test('下一节点带日期：收盘后 → 下个交易日 MM-DD（周X）09:15；周五盘后跳到下周一', () => {
+  // 周四 15:01 → 下个交易日是 2027-01-01（周五）
+  const thu = marketSession(new Date(2026, 11, 31, 15, 1).getTime())
+  assert.equal(thu.key, 'closed')
+  assert.equal(thu.next.at, '下个交易日 01-01（周五） 09:15')
+  assert.equal(thu.next.date, '2027-01-01')
+  // 周五 16:00 → 下个交易日是下周一 2027-01-04
+  const fri = marketSession(new Date(2027, 0, 1, 16, 0).getTime())
+  assert.equal(fri.next.at, '下个交易日 01-04（周一） 09:15')
+  assert.equal(fri.next.date, '2027-01-04')
+  // 盘后固定价格交易时段（15:05–15:30）也一样带头日期
+  const ah = marketSession(new Date(2026, 11, 31, 15, 20).getTime())
+  assert.equal(ah.key, 'after_hours')
+  assert.equal(ah.next.at, '下个交易日 01-01（周五） 09:15')
+  // 盘中下一节点仍是当天时间（不带日期）
+  assert.equal(marketSession(new Date(2026, 11, 31, 10, 0).getTime()).next.at, '11:30')
 })

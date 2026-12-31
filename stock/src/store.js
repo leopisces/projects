@@ -37,7 +37,7 @@ import { buildTradePlan } from './lib/plan.js'
 import { evolveStrategy } from './lib/evolve.js'
 import { isSymbol, normalizeSymbol, codeOf } from './lib/codes.js'
 import { todayStr, round2 } from './lib/format.js'
-import { isMarketOpen, isTradingDay, afterTradingOpen, marketSession, cancelBlockReason, priceLimitOf } from './lib/market.js'
+import { isMarketOpen, isTradingDay, afterTradingOpen, marketSession, cancelBlockReason, priceLimitOf, orderBlockReason } from './lib/market.js'
 import { failureDigest } from './lib/lessons.js'
 
 // ---------- 本地持久化状态 ----------
@@ -816,6 +816,14 @@ export function snapshotPaper() {
  * @returns { orders, capitalTotal, allocated }
  */
 export async function generateSimPortfolio({ capitalTotal = state.paperSim.capitalTotal, maxPositions = state.paperSim.maxPositions, auto = false, excludeSymbols = [], now = Date.now() } = {}) {
+  // 真实规则：闭市 / 午休 / 盘前 / 周末不能下单（券商提示「已闭市，无法下单」；可申报时段：交易日 9:15–11:30、13:00–15:00）
+  const session = marketSession(now)
+  if (!session.canOrder) {
+    const reason = orderBlockReason(session)
+    if (auto) return { noOrder: true, reason, orders: [], allocated: 0, closed: true, cashAvailable: Math.max(0, round2(Number(paperSummary.value.cash) || 0)), capitalTotal: round2(capitalTotal) }
+    showToast(reason, 'warn', 4800)
+    return null
+  }
   // 候选池够不够：最多只数调到 > 60 时需要更大的候选池（拉过 60 只就不再重复拉；测试里直接塞 rows 不受影响）
   const wantRows = screenLimitFor(maxPositions)
   if (!screenState.rows.length || (screenState.limit > 0 && screenState.limit < wantRows)) {
@@ -968,6 +976,8 @@ export async function autoPaperTick({ now = Date.now() } = {}) {
   const today = todayStr(now)
   if (!isTradingDay(now)) return { ran: false, reason: 'weekend' }
   if (!afterTradingOpen(now)) return { ran: false, reason: 'before-open' }
+  // 真实规则：闭市后（15:00 之后）/ 午休 不再自动下单，等下一个可申报时段
+  if (!marketSession(now).canOrder) return { ran: false, reason: 'closed' }
   if (paperState.loading || screenState.loading) return { ran: false, reason: 'loading' }
 
   const sameDay = state.paperSim.autoDate === today
@@ -1078,9 +1088,16 @@ export function cancelPaperOrder(id, { now = Date.now() } = {}) {
 }
 
 /** 手动模拟买入（个股页的测算器用）：返回 { ok, trade | errors } */
-export function addPaperTrade({ symbol, name, side = 'buy', price, qty, date, note = '' }) {
+export function addPaperTrade({ symbol, name, side = 'buy', price, qty, date, note = '', now = Date.now() }) {
   const sym = normalizeSymbol(symbol)
   if (!isSymbol(sym)) return { ok: false, errors: ['股票代码无效'] }
+  // 真实规则：闭市 / 午休 / 盘前 / 周末不能下单（买入卖出都不行）
+  const session = marketSession(now)
+  if (!session.canOrder) {
+    const msg = orderBlockReason(session)
+    showToast(msg, 'warn', 4200)
+    return { ok: false, errors: [msg] }
+  }
   const p = Number(price)
   const q = Number(qty)
   const held = paperBook.value.positions.find((x) => x.symbol === sym)?.shares || 0

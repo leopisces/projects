@@ -205,7 +205,7 @@ test('自动买卖守卫：周末 / 开盘前 / 关闭开关 / 已满仓 / 今�
   // 已满仓（可用资金 0）→ 不买，等卖出回款
   reset(1000)
   screenState.rows = [screenRow('sh603444', '吉比特', 338.42, 81.2), screenRow('sh600236', '桂冠电力', 9.75, 74.2), screenRow('sz000001', '便宜二', 5.0, 70)]
-  addPaperTrade({ symbol: 'sh600236', name: '桂冠电力', side: 'buy', price: 9.75, qty: 100 })
+  addPaperTrade({ symbol: 'sh600236', name: '桂冠电力', side: 'buy', price: 9.75, qty: 100, now: THU })
   await flush()
   setPaperSim({ capitalTotal: 980.01 }) // 可用资金变成 0
   assert.equal(paperSummary.value.cash, 0)
@@ -217,7 +217,7 @@ test('自动买卖守卫：周末 / 开盘前 / 关闭开关 / 已满仓 / 今�
   assert.equal(state.paperSim.autoRounds, 1)
 
   // 卖出回款 → 下一个 tick 自动再买（排除今天卖掉的桂冠电力 → 买便宜二）
-  addPaperTrade({ symbol: 'sh600236', name: '桂冠电力', side: 'sell', price: 10, qty: 100 })
+  addPaperTrade({ symbol: 'sh600236', name: '桂冠电力', side: 'sell', price: 10, qty: 100, now: THU })
   await flush()
   assert.ok(paperSummary.value.cash > 900, '卖回款到账')
   const reBuy = await autoPaperTick({ now: THU + 60_000 })
@@ -405,7 +405,7 @@ test('真实规则（资金冻结）：跳空成交价高于冻结的触发价 �
 
 test('备选挂单：已达最多只数上限 → 触发时自动撤单（不成交、不扣钱）', async () => {
   reset(1000)
-  addPaperTrade({ symbol: 'sh600000', name: '甲', side: 'buy', price: 5, qty: 100 }) // 已持仓 1 只，可用 494.99
+  addPaperTrade({ symbol: 'sh600000', name: '甲', side: 'buy', price: 5, qty: 100, now: THU }) // 已持仓 1 只，可用 494.99
   setPaperSim({ maxPositions: 1 })
   state.paperOrders = [
     { id: 'bk-1', symbol: 'sh600236', code: '600236', name: '桂冠电力', orderType: 'stop', status: 'pending', qty: 100, triggerPrice: 4.5, budget: 455.01, stopLoss: 4.1, targets: [4.8, 5], backup: true, createdAt: THU },
@@ -417,4 +417,38 @@ test('备选挂单：已达最多只数上限 → 触发时自动撤单（不成
   assert.equal(o.status, 'cancelled')
   assert.match(o.reason, /已达最多只数 1 只上限/)
   assert.equal(paperSummary.value.cash, 494.99, '没扣钱')
+})
+
+test('真实规则（闭市不能下单）：收盘后 / 午休 / 周末 点「立即生成」被拒并提示「已闭市，无法下单」，自动买卖盘后也不再找买点', async () => {
+  const at = (h, mi) => new Date(2026, 11, 31, h, mi).getTime() // 2026-12-31 周四
+  reset(1000)
+  screenState.rows = [screenRow('sh600236', '桂冠电力', 9.75, 74.2, '电力')]
+
+  // 手动点生成：15:30 收盘后 → 拒绝（返回 null），不产生任何委托 / 成交
+  const r1 = await generateSimPortfolio({ capitalTotal: 1000, maxPositions: 10, now: at(15, 30) })
+  assert.equal(r1, null, '闭市不能下单')
+  assert.equal(state.paperOrders.length, 0)
+  assert.equal(state.paperTrades.length, 0)
+
+  // 午休 12:00 → 也拒绝
+  assert.equal(await generateSimPortfolio({ capitalTotal: 1000, maxPositions: 10, now: at(12, 0) }), null)
+  assert.equal(state.paperOrders.length, 0)
+
+  // 周末 → 拒绝
+  assert.equal(await generateSimPortfolio({ capitalTotal: 1000, maxPositions: 10, now: SAT }), null)
+
+  // 自动买卖：15:30 盘后不再找买点（closed），也不产生委托
+  assert.equal((await autoPaperTick({ now: at(15, 30) })).reason, 'closed')
+  assert.equal((await autoPaperTick({ now: at(12, 0) })).reason, 'closed')
+  assert.equal(state.paperOrders.length, 0)
+
+  // 手动模拟买入 / 卖出（个股页）闭市也拒绝
+  const buy = addPaperTrade({ symbol: 'sh600236', name: '桂冠电力', side: 'buy', price: 9.75, qty: 100, now: at(17, 30) })
+  assert.equal(buy.ok, false)
+  assert.match(buy.errors[0], /已闭市，无法下单/)
+  assert.equal(state.paperTrades.length, 0)
+
+  // 交易时段（10:00）才能下单
+  const ok = await generateSimPortfolio({ capitalTotal: 1000, maxPositions: 10, now: at(10, 0) })
+  assert.ok(ok && state.paperTrades.length === 1, '交易日 10:00 正常下单成交')
 })
