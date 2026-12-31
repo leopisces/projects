@@ -52,7 +52,7 @@ test('README / AGENTS / 部署笔记：均写清服务、frp 子域名 blog 与�
   assert.match(agents, /blog\.yaowoo\.top/)
 
   const note = read('notes/Server/部署/blog 本地部署与 frp 内网穿透.md')
-  assert.match(note, /^---\n[\s\S]*title: blog 本地部署与 frp 内网穿透/)
+  assert.match(note, /^---\r?\n[\s\S]*title: blog 本地部署与 frp 内网穿透/)
   for (const key of ['npm run build', 'install-service.ps1', 'nssm', 'SERVICE_AUTO_START', 'subdomain = "blog"', 'blog.yaowoo.top', 'frpc.exe reload', '5180', '排障']) {
     assert.ok(note.includes(key), `部署笔记缺少关键步骤：${key}`)
   }
