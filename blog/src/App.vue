@@ -14,8 +14,33 @@ import CountUp from './components/CountUp.vue'
 import FxLayer from './components/FxLayer.vue'
 import PetDino from './components/PetDino.vue'
 import PetDnd from './components/PetDnd.vue'
+import { isMobileDevice, petCountFor, readDeviceEnv } from './lib/pet-device.js'
+import { browserStorage, petDnd, readPetDnd } from './lib/pet-zone.js'
 import ThemePicker from './components/ThemePicker.vue'
 import AiAssistant from './components/AiAssistant.vue'
+
+/* ---------- 宠物小恐龙名册：桌面 3 只，手机访问只放 1 只（lib/pet-device.js 的 isMobileDevice / petCountFor） ---------- */
+/** 3 只的走位参数：起点 / 配色 / 错峰延迟 / 快慢倍率 / 减弱动效往左让位 */
+const PET_DINOS = [
+  { key: 'ink', start: 0.62, tone: '', delay: 0, pace: 1, rest: 0 },
+  { key: 'blue', start: 0.24, tone: 'blue', delay: 1.2, pace: 0.9, rest: 34 },
+  { key: 'ochre', start: 0.86, tone: 'ochre', delay: 2.4, pace: 1.15, rest: 68 },
+]
+/** 这次访问算不算手机（UA / 触点 / 视口宽；窗口宽窄变了会重判） */
+const mobileDevice = ref(isMobileDevice(readDeviceEnv()))
+/** 「勿扰」开着没有：开着就一只小恐龙都不渲染（localStorage 先读回，刷新不闪） */
+const dndOn = ref(readPetDnd(browserStorage()))
+/** 实际放出来的小恐龙：勿扰 0 只、手机 1 只（淡墨灰那只）、桌面 3 只 */
+const visiblePets = computed(() => PET_DINOS.slice(0, petCountFor(mobileDevice.value, dndOn.value)))
+
+function onDeviceChange() {
+  mobileDevice.value = isMobileDevice(readDeviceEnv())
+}
+
+/** 勿扰开关切换（window 上的 `pet:dnd`）：开着 → 小恐龙组件全下掉（一只不显示）；关 → 放回来 */
+function onPetDndChange(event) {
+  dndOn.value = Boolean(event && event.detail && event.detail.on)
+}
 
 const route = ref(parseHash(typeof location === 'undefined' ? '' : location.hash))
 const query = ref('')
@@ -155,7 +180,11 @@ onMounted(async () => {
   window.addEventListener('hashchange', onHashChange)
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('scroll', onWindowScroll, { passive: true })
+  window.addEventListener('resize', onDeviceChange)
+  window.addEventListener('pet:dnd', onPetDndChange)
   document.addEventListener('visibilitychange', onVisible)
+  onDeviceChange()
+  dndOn.value = petDnd.on
   if (typeof window.matchMedia === 'function' && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
     typeTimer = setTimeout(typeTick, 2600)
   }
@@ -167,6 +196,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('hashchange', onHashChange)
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('scroll', onWindowScroll)
+  window.removeEventListener('resize', onDeviceChange)
+  window.removeEventListener('pet:dnd', onPetDndChange)
   document.removeEventListener('visibilitychange', onVisible)
   if (unsubscribe) unsubscribe()
   if (syncTimer) clearTimeout(syncTimer)
@@ -305,12 +336,18 @@ watch(
 
     <!-- 炫酷层：粒子墨场（点击炸粒子） -->
     <FxLayer />
-    <!-- 宠物勿扰：右下角一枚图标按钮，点一下小恐龙就只在右下角那块地方活动（再点放它们回满屏） -->
+    <!-- 宠物勿扰：右下角一枚图标按钮，点一下小恐龙就不显示了（再点放回来） -->
     <PetDnd />
-    <!-- 宠物：3 只 Google 风像素小恐龙（淡墨灰 / 蓝 / 赭），满窗溜达，点它跳 -->
-    <PetDino :start="0.62" :rest="0" />
-    <PetDino :start="0.24" tone="blue" :delay="1.2" :pace="0.9" :rest="34" />
-    <PetDino :start="0.86" tone="ochre" :delay="2.4" :pace="1.15" :rest="68" />
+    <!-- 宠物：Google 风像素小恐龙（淡墨灰 / 蓝 / 赭），满窗溜达，点它跳；手机访问只放 1 只（lib/pet-device.js） -->
+    <PetDino
+      v-for="pet in visiblePets"
+      :key="pet.key"
+      :start="pet.start"
+      :tone="pet.tone"
+      :delay="pet.delay"
+      :pace="pet.pace"
+      :rest="pet.rest"
+    />
     <!-- AI 助手：右下角浮动按钮 + 右侧抽屉（总结 / 解释 / 答疑，上下文取当前笔记与 notes/ 检索） -->
     <AiAssistant :doc="currentDoc" />
 

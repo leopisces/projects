@@ -119,6 +119,8 @@ test('PetDino 接线：碰面打招呼 / 三只密谋 / 凑同伴 / 集合令 / 
   assert.match(dino, /joinPack\(me\)/)
   assert.match(dino, /leavePack\(me\)/)
   assert.match(dino, /const me = \{ id: nextPetId\(\), x: 0, y: 0, hidden: false, conspireUntil: 0 \}/)
-  // 三只都在 App 里挂着（每只一个独立实例，各自入群）
-  assert.equal((app.match(/<PetDino /g) || []).length, 3)
+  // 三只都在 App 的名册里挂着（v-for 每只一个独立实例，各自入群；手机访问只放 1 只）
+  assert.match(app, /const PET_DINOS = \[[\s\S]*?\{ key: 'ink'[\s\S]*?\{ key: 'blue'[\s\S]*?\{ key: 'ochre'[\s\S]*?\]/)
+  assert.match(app, /<PetDino\s+v-for="pet in visiblePets"/)
+  assert.equal((app.match(/<PetDino\b/g) || []).length, 1)
 })

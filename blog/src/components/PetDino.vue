@@ -3,7 +3,6 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { DINO_COLS, DINO_PATHS, DINO_ROWS } from '../lib/dino.js'
 import { centroid, isHuddled, joinPack, leavePack, nearestMate, nextPetId, pack, packState } from '../lib/pet-group.js'
 import { clampToBounds, pickWanderTarget, stepToward, viewportBounds } from '../lib/pet.js'
-import { dndBounds, petDnd } from '../lib/pet-zone.js'
 
 /**
  * 宠物小恐龙：Google Chrome 离线那只像素 T-Rex 的像素风复刻（22×24 点阵，照参考图逐格扒的，见 lib/dino.js）。
@@ -11,8 +10,8 @@ import { dndBounds, petDnd } from '../lib/pet-zone.js'
  *   `pace` 快慢倍率 / `rest` 减弱动效时往左让开的像素；每只各自走路、受惊、钻洞、说话。
  * - 尺寸 22×24（1px/格点阵，正好 1:1）；fixed 层 z-index 18：正文之上、顶栏之下。
  * - 可以在**整个可视窗口**里溜达（viewportBounds：顶边让开吸顶栏 84px，左右下留余量）。
- * - 开了「勿扰」（右下角那枚图标，`pet:dnd` 事件）→ 活动区换成右下角那一小块（lib/pet-zone.js 的 dndBounds），
- *   手头的事（钻洞 / 密谋）都放下，往角落里跑；关掉就放回整个窗口。
+ * - 开了「勿扰」（右下角那枚带斜杠的铃铛）→ App 把本组件直接卸掉（卸载停 rAF、离群），页面上不显示；
+ *   再点一下放回来时重新挂载，从起点重新开始溜达。
  * - 动作：平时慢慢溜达（speed 10~20，腿也慢慢迈）；一被鼠标盯上 / 点到才加速窜（speed 120，步频跟着变快）；
  *   小短手一直上下挥（跑起来更快），下颚每 2.4s 啃一下（张嘴 1px）；
  *   两条腿两帧交替（`frame-a` / `frame-b`）、转身镜像、偶尔自己蹦一下。
@@ -141,7 +140,7 @@ function dashTarget(dir) {
   if (Math.abs(tx - state.x) < 36) {
     tx = Math.min(b.right, Math.max(b.left, state.x - dir * span))
   }
-  // y 也夹一下：勿扰时人可能还在区外，别停在区外不动
+  // y 也夹一下：别停在边界外不动
   return clampToBounds(tx, state.y, b)
 }
 
@@ -204,32 +203,6 @@ function onRally() {
   state.fleeCooldown = 0
 }
 
-/** 勿扰开关切换（window 上的 `pet:dnd`）：开 → 手头的事都放下，跑进右下角那块地方；关 → 放回整个窗口 */
-function onZoneChange(event) {
-  const on = Boolean(event && event.detail && event.detail.on)
-  me.conspireUntil = 0
-  state.conspireSaid = false
-  if (state.burrow) {
-    // 钻到一半切换：先把洞收了、站回原地，再按新的活动区走
-    state.burrow = null
-    state.hidden = false
-    state.sink = 0
-    hideHole()
-  }
-  const b = bounds()
-  if (on) {
-    state.target = pickWanderTarget(Math.random, b, { x: state.x, y: state.y }, 60)
-    state.speed = 260 * props.pace
-    state.walking = true
-    state.idle = 0
-    state.fleeCooldown = 0.8
-  } else {
-    state.target = pickWanderTarget(Math.random, b, { x: state.x, y: state.y }, 200)
-    state.speed = (10 + Math.random() * 10) * props.pace
-    state.idle = 0.6 + Math.random() * 1.2
-  }
-}
-
 function onPointerMove(event) {
   if (pointer.seen) {
     pointer.vx = event.clientX - pointer.x
@@ -248,9 +221,8 @@ function reduced() {
   )
 }
 
-/** 活动区：平时整个可视窗口（lib/pet.js 的 viewportBounds）；勿扰时只剩右下角一小块（lib/pet-zone.js 的 dndBounds） */
+/** 活动区：整个可视窗口（lib/pet.js 的 viewportBounds；顶边让开吸顶栏，左右下留余量） */
 function bounds() {
-  if (petDnd.on) return dndBounds(window.innerWidth, window.innerHeight, DINO_W, DINO_H)
   return viewportBounds(window.innerWidth, window.innerHeight, DINO_W, DINO_H)
 }
 
@@ -509,7 +481,6 @@ onMounted(() => {
   window.addEventListener('pointermove', onPointerMove, { passive: true })
   window.addEventListener('pet:burrow', startBurrow)
   window.addEventListener('pet:rally', onRally)
-  window.addEventListener('pet:dnd', onZoneChange)
   me.x = state.x + DINO_W / 2
   me.y = state.y + DINO_H / 2
   joinPack(me)
@@ -524,7 +495,6 @@ onBeforeUnmount(() => {
   window.removeEventListener('pointermove', onPointerMove)
   window.removeEventListener('pet:burrow', startBurrow)
   window.removeEventListener('pet:rally', onRally)
-  window.removeEventListener('pet:dnd', onZoneChange)
   leavePack(me)
   if (bubbleTimer) clearTimeout(bubbleTimer)
 })

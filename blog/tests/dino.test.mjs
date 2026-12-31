@@ -225,10 +225,12 @@ test('PetDino 接线：只在下方横带乱跑 + 两帧交替腿 + 转身镜像
   assert.match(dino, /if \(bubbleTimer\) clearTimeout\(bubbleTimer\)/)
   // App 挂上了，旧的那只羊清掉了
   assert.match(app, /import PetDino from '\.\/components\/PetDino\.vue'/)
-  // 养 3 只：不同起点 / 配色 / 节奏 / 减弱动效让位
-  assert.equal((app.match(/<PetDino /g) || []).length, 3, 'App 里挂 3 只小恐龙')
-  assert.match(app, /<PetDino :start="0\.24" tone="blue" :delay="1\.2" :pace="0\.9" :rest="34" \/>/)
-  assert.match(app, /<PetDino :start="0\.86" tone="ochre" :delay="2\.4" :pace="1\.15" :rest="68" \/>/)
+  // 名册里 3 只：不同起点 / 配色 / 节奏 / 减弱动效让位（模板只有一份 <PetDino>，v-for 铺开；
+  // 手机访问只放 1 只 → 见 tests/pet-mobile.test.mjs）
+  assert.match(app, /\{ key: 'ink', start: 0\.62, tone: '', delay: 0, pace: 1, rest: 0 \}/)
+  assert.match(app, /\{ key: 'blue', start: 0\.24, tone: 'blue', delay: 1\.2, pace: 0\.9, rest: 34 \}/)
+  assert.match(app, /\{ key: 'ochre', start: 0\.86, tone: 'ochre', delay: 2\.4, pace: 1\.15, rest: 68 \}/)
+  assert.equal((app.match(/<PetDino\b/g) || []).length, 1, 'PetDino 模板只写一份（v-for 铺开名册里的 3 只）')
   assert.doesNotMatch(app, /PetSheep/)
 })
 
