@@ -244,7 +244,14 @@ export function normalizeState(raw) {
   const dedupPaper = paperTrades.filter((t) => (seenPaper.has(t.id) ? false : (seenPaper.add(t.id), true)))
   const paperOrders = (Array.isArray(src.paperOrders) ? src.paperOrders : []).map(normalizePaperOrder).filter(Boolean)
   const seenOrder = new Set()
-  const dedupOrders = paperOrders.filter((o) => (seenOrder.has(o.id) ? false : (seenOrder.add(o.id), true)))
+  const dedupOrders = paperOrders
+    .filter((o) => (seenOrder.has(o.id) ? false : (seenOrder.add(o.id), true)))
+    // 2026-12-31 真实规则修正：旧版「备选挂单（共享资金）」取消 —— 买入挂单要冻结资金，同一笔钱不能同时挂多单
+    .map((o) =>
+      o.backup && o.status === 'pending'
+        ? { ...o, backup: false, status: 'cancelled', reason: '旧版共享资金的备选挂单已取消：A 股买入挂单需冻结资金，同一笔钱不能同时挂多单' }
+        : o
+    )
   const paperSnapshots = (Array.isArray(src.paperSnapshots) ? src.paperSnapshots : []).map(normalizeSnapshot).filter(Boolean)
   const seenSnap = new Set()
   const dedupSnaps = paperSnapshots

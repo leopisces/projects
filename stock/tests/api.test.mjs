@@ -662,11 +662,13 @@ test('快照陈旧（上游失败退回旧缓存）→ 响应标 stale + 展示�
   assert.equal(row.changePct, 0.6)
   assert.ok(liveCalls.length >= 1)
 
-  // /api/quotes 同样刷新（模拟账户 / 自选拿到的就是最新价）
+  // /api/quotes 同样刷新（模拟账户 / 自选拿到的就是最新价），并带行情数据时间 dataTime
   const r3 = await callApi(api, `/api/quotes?symbols=sh600519&tech=0`)
   assert.equal(r3.json.stale, true)
   assert.equal(r3.json.priceRefreshed, true)
   assert.equal(r3.json.rows[0].price, 1501.5)
+  assert.ok(r3.json.dataTime > 0, '带行情数据时间（刷新后 = 当前时间）')
+  assert.equal(r3.json.dataTime, t, '陈旧已刷新 → dataTime 为最新行情时间')
 
   // /api/market 标 stale（市场宽度仍基于旧快照）
   const r4 = await callApi(api, '/api/market')

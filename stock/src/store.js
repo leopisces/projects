@@ -519,7 +519,7 @@ export function importBackup(text) {
 // 全在本地 localStorage；纯模拟，不接券商。
 
 export const paperQuotes = reactive({}) // symbol → { price, name, changePct }
-export const paperState = reactive({ loading: false, error: '', updatedAt: 0, autoAt: 0 })
+export const paperState = reactive({ loading: false, error: '', updatedAt: 0, dataTime: 0, autoAt: 0 })
 
 export const paperBook = computed(() => buildPaperBook(state.paperTrades))
 export const paperView = computed(() => summarizePaper(paperBook.value, paperQuotes))
@@ -563,6 +563,8 @@ export async function pollPaperLive() {
     try {
       const data = await fetchJson(`/api/quotes?symbols=${symbols.join(',')}&tech=0`)
       const now = Date.now()
+      paperState.updatedAt = now
+      paperState.dataTime = Number(data.dataTime) > 0 ? Number(data.dataTime) : Number(data.snapshotAt) > 0 ? Number(data.snapshotAt) : now
       for (const row of data.rows || []) {
         if (!row || !row.symbol || row.missing || !(Number(row.price) > 0)) continue
         const old = paperQuotes[row.symbol] || {}
@@ -624,6 +626,8 @@ export async function loadPaperQuotes({ force = false } = {}) {
       if (row && row.symbol && !row.missing) paperQuotes[row.symbol] = { price: row.price, name: row.name, changePct: row.changePct, at: Date.now() }
     }
     paperState.updatedAt = Date.now()
+    // 行情数据时间：服务端给的快照时间（snapshotAt，陈旧时展示价已用实时行情刷新）/ 没给就按抓取时间
+    paperState.dataTime = Number(data.dataTime) > 0 ? Number(data.dataTime) : Number(data.snapshotAt) > 0 ? Number(data.snapshotAt) : paperState.updatedAt
     paperLive.at = paperState.updatedAt
     paperLive.marketOpen = isMarketOpen()
     // 不清 paperLive.error：错误只由 /api/live 轮询成功时清除（否则一次慢请求会把「实时不可用」的提示抹掉）
@@ -686,9 +690,10 @@ export async function applyPaperFills({ now = Date.now(), ignoreSession = false 
   const rejected = []
   const nextOrders = [...state.paperOrders]
   const nextTrades = [...state.paperTrades]
-  // 可用资金 = 总资金 − 已买入（含费用）+ 已卖出回款；按触发顺序逐笔扣减，钱不够就撤单、不再透支买入
-  let cash = round2(Number(paperSummary.value.cash) || 0)
-  // 最多只数：已持仓的 + 本批成交的 一起算（备选挂单成交时超过上限 → 自动撤单）
+  // 真实规则（资金冻结）：可用 = 总资金 − 已买入 + 已回款 − 冻结；成交时先释放本单冻结再扣成交额（委托金额 + 费用）
+  // freeCash = 没花掉也没冻结的钱 = 可用 + 冻结（含本批每笔自己的冻结）
+  let freeCash = round2(round2(Number(paperSummary.value.cash) || 0) + round2(Number(paperSummary.value.frozen) || 0))
+  // 最多只数：已持仓的 + 本批成交的 一起算（超上限的成交 → 自动撤单）
   const maxPos = Math.max(0, Math.round(Number(state.paperSim?.maxPositions) || 0))
   const heldSyms = new Set(paperBook.value.positions.filter((p) => Number(p.shares) > 0).map((p) => p.symbol))
   for (const { order, fillPrice } of triggered) {
@@ -696,13 +701,13 @@ export async function applyPaperFills({ now = Date.now(), ignoreSession = false 
     if (!trade) continue
     const idx = nextOrders.findIndex((o) => o.id === order.id)
     if (order.backup && maxPos > 0 && !heldSyms.has(order.symbol) && heldSyms.size >= maxPos) {
-      rejected.push({ order, cost: round2(Number(order.budget) || 0), cash, reason: `已达最多只数 ${maxPos} 只上限` })
+      rejected.push({ order, cost: round2(Number(order.budget) || 0), cash: freeCash, reason: `已达最多只数 ${maxPos} 只上限` })
       if (idx >= 0) {
         nextOrders[idx] = normalizePaperOrder({ ...order, status: 'cancelled', reason: `已达最多只数 ${maxPos} 只上限，备选挂单已自动撤单` })
       }
       continue
     }
-    const afford = canAffordBuy({ cash, price: trade.price, qty: trade.qty })
+    const afford = canAffordBuy({ cash: freeCash, price: trade.price, qty: trade.qty })
     if (!afford.ok) {
       rejected.push({ order, cost: afford.cost, cash: afford.cash })
       if (idx >= 0) {
@@ -714,7 +719,7 @@ export async function applyPaperFills({ now = Date.now(), ignoreSession = false 
       }
       continue
     }
-    cash = round2(cash - afford.cost)
+    freeCash = round2(freeCash - afford.cost)
     heldSyms.add(order.symbol)
     fills.push({ order, trade })
     if (idx >= 0) {
@@ -722,20 +727,25 @@ export async function applyPaperFills({ now = Date.now(), ignoreSession = false 
     }
     nextTrades.push(normalizePaperTrade(trade))
   }
-  // 成交后可用资金变少：剩下的未成交挂单（含备选）里钱不够的直接撤单
-  // —— 实际券商口径：资金不够的委托不该继续挂着（用户 2026-12-31：「多挂委托单，钱不够委托应该会被撤单吧」）
+  // 成交后没花掉的钱变少（如突破单跳空高开，成交价高于冻结的触发价）→ 剩余挂单冻结不够的，从后往前自动撤单
+  // 真实规则：冻结资金必须 ≤ 没花掉的钱（同一笔钱不能同时被多张挂单占用）
   let autoCancelled = 0
   if (fills.length) {
-    for (let i = 0; i < nextOrders.length; i++) {
-      const o = nextOrders[i]
-      if (!o || o.status !== 'pending') continue
-      const need = round2(Number(o.budget) || 0)
-      if (need > cash + 0.005) {
+    const pendingNeed = round2(
+      nextOrders.filter((o) => o && o.status === 'pending').reduce((a, o) => a + (Number(o.budget) || 0), 0)
+    )
+    if (pendingNeed > freeCash + 0.005) {
+      let over = round2(pendingNeed - freeCash)
+      for (let i = nextOrders.length - 1; i >= 0 && over > 0.005; i--) {
+        const o = nextOrders[i]
+        if (!o || o.status !== 'pending') continue
+        const need = round2(Number(o.budget) || 0)
         nextOrders[i] = normalizePaperOrder({
           ...o,
           status: 'cancelled',
-          reason: `资金不足，挂单已自动撤单（本单需 ${need} 元，成交后可用 ${cash} 元）`,
+          reason: `资金不足，挂单已自动撤单（冻结需 ${pendingNeed} 元，可用 ${freeCash} 元）`,
         })
+        over = round2(over - need)
         autoCancelled += 1
       }
     }
@@ -812,7 +822,11 @@ export async function generateSimPortfolio({ capitalTotal = state.paperSim.capit
     await loadScreen()
   }
   const sim = { ...state.paperSim, capitalTotal, maxPositions }
-  const cashAvailable = Math.max(0, round2(Number(paperSummary.value.cash) || 0))
+  // 生成的这一轮会清掉旧的未成交挂单 → 它们的冻结资金先释放，再算本轮可用
+  const releasedFrozen = round2(
+    state.paperOrders.filter((o) => o.status === 'pending').reduce((a, o) => a + (Number(o.budget) || 0), 0)
+  )
+  const cashAvailable = Math.max(0, round2(Number(paperSummary.value.cash || 0) + releasedFrozen))
   // 已持仓的股票不再重复买（追加资金 / 卖出回款后的新一轮买的是「还没持有」的候选，不往同一只堆）
   const held = paperBook.value.positions.filter((p) => Number(p.shares) > 0)
   const heldCount = held.length
@@ -851,7 +865,7 @@ export async function generateSimPortfolio({ capitalTotal = state.paperSim.capit
     const cost = round2(Number(h?.cost ?? p.cost ?? 0) || 0)
     heldIndustryWeight[ind] = round2((heldIndustryWeight[ind] || 0) + cost)
   }
-  // 清掉旧的未成交挂单（已成交的留作历史）；旧的 skipped 也一起清 —— 那只是上一轮的「为什么没买」诊断，留着会在多轮生成后重复列同一只股票
+  // 清掉旧的未成交挂单（已成交的留作历史；冻结资金已在上面的 releasedFrozen 里释放）；旧的 skipped 也一起清
   const kept = state.paperOrders.filter((o) => o.status !== 'pending' && o.status !== 'skipped')
   const plan = planSimOrders(rows, {
     capitalTotal: cashAvailable,
@@ -1133,8 +1147,22 @@ export function clearPaperAccount() {
   state.paperTrades = []
   state.paperOrders = []
   state.paperSnapshots = []
+  state.paperCapitalLog = []
   persist()
   showToast('模拟账户已清空')
+}
+
+/**
+ * 清空资金流水：成交记录 + 追加资金记录 + 挂单 + 资产快照全清（总资金 / 最多只数 / 自动买卖开关等设置保留）
+ * → 流水回到「期初资金注入 = 总资金」一条；持仓也是成交算出来的，所以一并清零
+ */
+export function clearPaperLedger() {
+  state.paperTrades = []
+  state.paperOrders = []
+  state.paperSnapshots = []
+  state.paperCapitalLog = []
+  persist()
+  showToast('资金流水已清空（成交 / 追加资金 / 挂单 / 资产快照已清除；总资金等设置保留）', 'info', 4200)
 }
 
 /** 导出模拟账户（给脚本 / 备份用） */

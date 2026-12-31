@@ -250,7 +250,7 @@ async function onPredict(row) {
     </div>
 
     <p class="fineprint" v-if="meta.updatedAt">
-      数据更新于 {{ fmtTime(meta.updatedAt) }} · 来源：东方财富公开行情{{ isEtf ? '（ETF 板块）' : ' / 业绩报表 / 分红送配' }}
+      数据时间 <b class="num">{{ fmtTime(meta.snapshotAt || meta.dataTime || meta.updatedAt) }}</b>（最近抓取 {{ fmtTime(meta.updatedAt) }}<template v-if="meta.priceRefreshed">；现价 / 涨跌幅已用实时行情刷新</template>）· 来源：东方财富公开行情{{ isEtf ? '（ETF 板块）' : ' / 业绩报表 / 分红送配' }}
     </p>
   </section>
 </template>

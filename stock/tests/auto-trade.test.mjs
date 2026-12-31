@@ -17,6 +17,7 @@ const {
   addPaperTrade,
   applyAutoSells,
   applyPaperFills,
+  cancelPaperOrder,
   autoPaperTick,
   generateSimPortfolio,
   setPaperSim,
@@ -293,7 +294,8 @@ test('挂单触发（等突破 stop）：没持仓也能触发 —— 现价站�
   assert.equal(ord.budget, 579.01, '5.74 × 100 + 买入费 5.01')
   assert.equal(state.paperTrades.length, 0, '挂单阶段还没买入（持仓 0 只）')
   assert.equal(paperSummary.value.positionCount, 0)
-  assert.equal(paperSummary.value.cash, 1000, '挂单不先冻结可用资金（成交时才扣）')
+  assert.equal(paperSummary.value.frozen, 579.01, '真实规则：买入挂单冻结资金（委托金额 + 费用）')
+  assert.equal(paperSummary.value.cash, 420.99, '可用资金 = 1000 − 冻结 579.01')
 
   // 1) 现价 5.70 < 5.74：不触发
   paperQuotes.sz002027 = { price: 5.7, name: '分众传媒' }
@@ -349,7 +351,7 @@ const breakoutRow = (symbol, name, price, triggerPrice, stopLoss, targets, indus
   tech: { ok: true, plan: { stance: 'breakout_watch', label: '等突破', stopLoss, targets, buyZone: null, triggerPrice }, levels: { resistance: [triggerPrice] } },
 })
 
-test('备选挂单：钱只够买 1 手时，其它买得起 1 手的候选也挂上（共享可用资金，先触发先成交；主单成交后钱不够的备选立即撤单）', async () => {
+test('真实规则（资金冻结）：1000 元只挂得起 1 笔单 —— 579.01 冻结、可用 420.99，其余买得起 1 手的候选挂不出来', async () => {
   reset(1000)
   screenState.rows = [
     breakoutRow('sz002027', '分众传媒', 5.53, 5.74, 5.1, [5.78, 6.6], '广告营销'),
@@ -357,48 +359,48 @@ test('备选挂单：钱只够买 1 手时，其它买得起 1 手的候选也�
     breakoutRow('sh601600', '中国铝业', 7.76, 7.9, 7.2, [8.0, 9.15], '有色金属'),
   ]
   const plan = await generateSimPortfolio({ capitalTotal: 1000, maxPositions: 10, now: THU })
-  assert.equal(plan.allocated, 579.01, '本轮计划投入只算主挂单（备选不占预算）')
+  assert.equal(plan.allocated, 579.01, '只挂得起优先级最高的分众传媒 1 手')
   const pend = state.paperOrders.filter((o) => o.status === 'pending')
-  assert.equal(pend.length, 3, '主挂单 1 笔 + 备选 2 笔')
-  const main = pend.find((o) => !o.backup)
-  assert.equal(main.symbol, 'sz002027', '主挂单 = 买得起里推荐优先级最高的分众传媒')
-  const backups = pend.filter((o) => o.backup)
-  assert.deepEqual(backups.map((o) => o.name), ['桂冠电力', '中国铝业'])
-  assert.ok(backups.every((o) => o.qty === 100 && o.orderType === 'stop' && /备选：/.test(o.reason) && /共享可用资金/.test(o.reason)))
-  assert.equal(state.paperTrades.length, 0, '都是挂单，还没成交')
-  assert.equal(paperSummary.value.cash, 1000)
+  assert.equal(pend.length, 1, '只有 1 笔挂单（同一笔钱不能同时冻结多单）')
+  assert.equal(pend[0].symbol, 'sz002027')
+  assert.equal(pend[0].backup, false, '不再有共享资金的备选挂单')
+  assert.equal(paperSummary.value.frozen, 579.01, '冻结 = 委托价 × 数量 + 费用')
+  assert.equal(paperSummary.value.cash, 420.99, '可用 = 1000 − 579.01')
+  assert.equal(paperSummary.value.totalAssets, 1000, '总资产不变（冻结的钱还是你的）')
+  const skipped = state.paperOrders.filter((o) => o.status === 'skipped')
+  assert.ok(skipped.some((o) => o.symbol === 'sh600236' && /没排上/.test(o.reason)), '其它候选：1 手铺底没排上（钱被冻结）')
+  assert.equal(state.paperTrades.length, 0)
 
-  // 主挂单先到价 → 成交 579.01，可用 420.99 → 两笔备选都买不起了 → 立刻自动撤单
-  paperQuotes.sz002027 = { price: 5.74, name: '分众传媒' }
-  const fills = await applyPaperFills({ now: THU })
-  assert.equal(fills.length, 1)
-  assert.equal(state.paperTrades[0].symbol, 'sz002027')
-  assert.equal(paperSummary.value.cash, 420.99)
-  const pendingAfter = state.paperOrders.filter((o) => o.status === 'pending')
-  assert.equal(pendingAfter.length, 0, '钱不够的备选挂单已自动撤单')
-  const cancelled = state.paperOrders.filter((o) => o.status === 'cancelled')
-  assert.equal(cancelled.length, 2)
-  assert.ok(cancelled.every((o) => /资金不足，挂单已自动撤单/.test(o.reason)), JSON.stringify(cancelled.map((o) => o.reason)))
+  // 撤单 → 冻结释放，可用回到 1000
+  const c = cancelPaperOrder(pend[0].id, { now: new Date(2026, 11, 31, 10, 5).getTime() })
+  assert.equal(c.ok, true)
+  assert.equal(paperSummary.value.frozen, 0, '撤单释放冻结')
+  assert.equal(paperSummary.value.cash, 1000)
 })
 
-test('备选挂单：主挂单没到价、备选先站上触发价 → 备选先成交（谁先到买谁），其余钱不够的挂单自动撤单', async () => {
-  reset(1000)
+test('真实规则（资金冻结）：跳空成交价高于冻结的触发价 → 没花掉的钱变少，剩余挂单冻结不够从后往前自动撤单', async () => {
+  reset(1500)
   screenState.rows = [
     breakoutRow('sz002027', '分众传媒', 5.53, 5.74, 5.1, [5.78, 6.6], '广告营销'),
-    breakoutRow('sh600236', '桂冠电力', 9.75, 9.88, 9.19, [10.19, 10.34], '电力'),
     breakoutRow('sh601600', '中国铝业', 7.76, 7.9, 7.2, [8.0, 9.15], '有色金属'),
   ]
-  await generateSimPortfolio({ capitalTotal: 1000, maxPositions: 10, now: THU })
-  // 只有备选「桂冠电力」站上 9.88；分众传媒 / 中国铝业都没到价
-  paperQuotes.sh600236 = { price: 9.88, name: '桂冠电力' }
+  await generateSimPortfolio({ capitalTotal: 1500, maxPositions: 10, now: THU })
+  const pend = state.paperOrders.filter((o) => o.status === 'pending')
+  assert.equal(pend.length, 2, '1500 元够冻结 2 手：分众 579.01 + 中国铝业 795.01 = 1374.02')
+  assert.equal(paperSummary.value.frozen, 1374.02)
+  assert.equal(paperSummary.value.cash, 125.98)
+
+  // 分众传媒跳空到 7.06 成交（比冻结的触发价 5.74 贵）→ 成本 711.01 > 冻结的 579.01
+  paperQuotes.sz002027 = { price: 7.06, name: '分众传媒' }
   const fills = await applyPaperFills({ now: THU })
-  assert.equal(fills.length, 1, '备选先触发也能成交')
-  assert.equal(state.paperTrades[0].symbol, 'sh600236')
-  assert.equal(state.paperTrades[0].price, 9.88)
-  assert.equal(state.paperTrades[0].qty, 100)
-  assert.equal(paperSummary.value.cash, 6.99, '1000 − 993.01（988 + 5.01 费）')
-  assert.equal(state.paperOrders.filter((o) => o.status === 'pending').length, 0, '剩下的主挂单 / 备选钱不够 → 自动撤单')
-  assert.ok(state.paperOrders.filter((o) => o.status === 'cancelled').every((o) => /资金不足，挂单已自动撤单/.test(o.reason)))
+  assert.equal(fills.length, 1)
+  assert.equal(state.paperTrades[0].price, 7.06)
+  // 没花掉的钱 = 1500 − 711.01 = 788.99 < 中国铝业需冻结 795.01 → 自动撤单
+  const glu = state.paperOrders.find((o) => o.symbol === 'sh601600')
+  assert.equal(glu.status, 'cancelled')
+  assert.match(glu.reason, /资金不足，挂单已自动撤单/)
+  assert.equal(paperSummary.value.frozen, 0)
+  assert.equal(paperSummary.value.cash, 788.99, '可用 = 1500 − 711.01')
 })
 
 test('备选挂单：已达最多只数上限 → 触发时自动撤单（不成交、不扣钱）', async () => {

@@ -16,6 +16,7 @@ const {
   paperQuotes,
   screenState,
   addPaperCapital,
+  clearPaperLedger,
   autoPaperTick,
   clearPaperAccount,
   addPaperTrade,
@@ -201,4 +202,33 @@ test('追加资金记录会持久化 / 导出导入（不丢、不重复）', as
   assert.equal(bad.paperCapitalLog[0].date, '')
   assert.equal(normalizePaperSim({}).autoTrade, true)
   clearPaperAccount()
+})
+
+test('清空资金流水：成交 / 追加资金 / 挂单 / 资产快照全清，总资金等设置保留 → 流水回到「期初资金注入 = 总资金」', async () => {
+  reset(1000)
+  addPaperCapital(500, { now: THU, skipAuto: true }) // 总资金 1500
+  addPaperTrade({ symbol: 'sh600236', name: '桂冠电力', side: 'buy', price: 9.75, qty: 100 })
+  await flush()
+  assert.equal(paperLedger.value.length, 3, '期初 + 追加 + 买入')
+  assert.ok(paperSummary.value.cash < 1500)
+
+  clearPaperLedger()
+  assert.equal(state.paperTrades.length, 0, '成交记录清空')
+  assert.equal(state.paperCapitalLog.length, 0, '追加资金记录清空')
+  assert.equal(state.paperOrders.length, 0, '挂单清空')
+  assert.equal(state.paperSnapshots.length, 0, '资产快照清空')
+  assert.equal(state.paperSim.capitalTotal, 1500, '总资金保留')
+  assert.equal(paperSummary.value.cash, 1500, '可用资金回到总资金')
+  assert.equal(paperSummary.value.frozen, 0)
+  assert.deepEqual(
+    paperLedger.value.map((e) => [e.label, e.amount]),
+    [['模拟资金注入', 1500]],
+    '流水只剩一条期初资金注入'
+  )
+  // 清空模拟账户也会清掉追加资金记录（否则 期初 = 总资金 − 追加合计 会变负数/错乱）
+  addPaperCapital(200, { now: THU + 1000, skipAuto: true })
+  clearPaperAccount()
+  assert.equal(state.paperCapitalLog.length, 0)
+  assert.equal(paperLedger.value.length, 1)
+  assert.equal(paperLedger.value[0].label, '模拟资金注入')
 })

@@ -525,7 +525,9 @@ export function createStockApi({ loaders = {}, now = () => Date.now(), ttl = {},
         // 快照陈旧 → 展示价格用实时批量行情刷新（模拟账户 / 自选拿到的就是最新价 / 收盘价）
         const stale = snapshotIsStale(merged)
         const priceRefreshed = stale ? await refreshPricesWithLive(rows) : false
-        return send(200, { ok: true, rows, reportDate: merged.reportDate, stale, snapshotAt: merged.snapshotAt || 0, priceRefreshed, updatedAt: now() })
+        // dataTime = 行情数据时间：陈旧时展示价已用实时行情刷新 → 用当前时间；否则用快照时间
+        const dataTime = priceRefreshed ? now() : merged.snapshotAt || now()
+        return send(200, { ok: true, rows, reportDate: merged.reportDate, stale, snapshotAt: merged.snapshotAt || 0, priceRefreshed, dataTime, updatedAt: now() })
       }
 
       if (pathname === '/api/stock') {

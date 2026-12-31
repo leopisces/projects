@@ -19,6 +19,8 @@ import {
   sellPaperPosition,
   removePaperTrade,
   clearPaperAccount,
+  clearPaperLedger,
+  orderTradingDay,
   setPaperSim,
   addPaperCapital,
   openDetail,
@@ -36,11 +38,18 @@ const summary = computed(() => paperSummary.value)
 const ledger = computed(() => paperLedger.value)
 const day = computed(() => paperDayPnl.value)
 const pendingOrders = computed(() => state.paperOrders.filter((o) => o.status === 'pending'))
-/** 备选挂单（共享可用资金，先触发先成交）：不占预算，单独计数 */
-const backupOrders = computed(() => pendingOrders.value.filter((o) => o.backup))
-const backupBudget = computed(() => round2(backupOrders.value.reduce((a, o) => a + (Number(o.budget) || 0), 0)))
-/** 主挂单（1 手铺底 / 加仓）的待成交预算合计 —— 不含备选挂单（备选共享可用资金，成交时才扣） */
-const pendingBudget = computed(() => round2(pendingOrders.value.filter((o) => !o.backup).reduce((a, o) => a + (Number(o.budget) || 0), 0)))
+/** 行情数据时间：/api/quotes 返回的快照/行情时间（localStorage 里没存的旧数据退回抓取时间） */
+const quoteDataTime = computed(() => paperState.dataTime || paperState.updatedAt || 0)
+/** 资金流水里除了期初注入还有没有别的记录（有才显示「清空流水」） */
+const hasLedgerRecords = computed(() => (state.paperTrades?.length || 0) > 0 || (state.paperCapitalLog?.length || 0) > 0)
+/** 收盘后 / 周末下的单算下一交易日生效（预埋单）—— 提示用 */
+function preOrderTag(o) {
+  const at = Number(o.createdAt) || 0
+  if (!(at > 0)) return ''
+  const d = new Date(at)
+  const dayStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+  return orderTradingDay(at) > dayStart ? ' · 预埋（下一交易日生效）' : ''
+}
 /** 今日未参与的候选：按代码去重（同一只多轮重新生成过只留最近一轮的原因）+ 只留今天的 —— 旧 localStorage 攒下来的重复 skipped 也不再多列 */
 const skippedOrders = computed(() => todaySkippedOrders(state.paperOrders))
 /** 候选池大（最多 100 只）时未参与列表会很长：只列推荐优先级最高的前 24 只，其余给总数 */
@@ -152,8 +161,14 @@ async function onGenerate() {
 }
 
 function onClear() {
-  if (!window.confirm('清空模拟账户（所有成交、挂单、快照）？')) return
+  if (!window.confirm('清空模拟账户（所有成交、挂单、快照、追加资金记录）？')) return
   clearPaperAccount()
+}
+
+/** 清空资金流水：成交记录 + 追加资金记录 + 挂单 + 资产快照全清（总资金 / 最多只数 / 自动买卖开关等设置保留）→ 流水回到「期初资金注入 = 总资金」 */
+function onClearLedger() {
+  if (!window.confirm('清空资金流水（成交记录 + 追加资金记录 + 挂单 + 资产快照）？将与总资金一起重置为「期初资金注入 = 总资金」；总资金、最多只数、自动买卖开关等设置保留。')) return
+  clearPaperLedger()
 }
 
 // 实时行情：交易时段每 5 秒轮询 /api/live；非交易时段每 30 秒（拿到的还是收盘价，标「已收盘」）
@@ -283,7 +298,7 @@ onMounted(() => {
         <i class="live-dot" />
         {{ session.label }} · {{ liveOpen ? '实时行情每 5 秒' : '收盘价（每 30 秒检查一次）' }}<template v-if="liveAt"> · {{ fmtClock(liveAt) }}</template>
       </span>
-      <span class="muted num" v-if="paperState.updatedAt">行情 {{ fmtTime(paperState.updatedAt) }}</span>
+      <span class="muted num" v-if="paperState.updatedAt" :title="`行情数据时间 ${fmtTime(quoteDataTime)}；本页最近一次抓取 ${fmtTime(paperState.updatedAt)}`">行情数据时间 {{ fmtTime(quoteDataTime) }}<template v-if="paperState.updatedAt && quoteDataTime && quoteDataTime !== paperState.updatedAt"> · 刷新 {{ fmtTime(paperState.updatedAt) }}</template></span>
       <span class="muted" v-if="filledCount">已成交 {{ filledCount }} 笔</span>
     </div>
 
@@ -308,7 +323,7 @@ onMounted(() => {
         <div><dt>已实现盈亏</dt><dd><LiveNum kind="signed" :value="summary.realized" :tone="pnlTone(summary.realized)" /></dd></div>
         <div><dt>手续费合计</dt><dd>{{ fmtMoney(summary.fees) }}</dd></div>
         <div><dt>总资金</dt><dd>{{ fmtNumber(summary.capitalTotal) }}</dd></div>
-        <div><dt>挂单预算 / 可用</dt><dd>{{ fmtNumber(pendingBudget) }} / {{ fmtNumber(summary.cash) }}</dd></div>
+        <div><dt>冻结资金 / 可用</dt><dd>{{ fmtNumber(summary.frozen) }} / {{ fmtNumber(summary.cash) }}</dd></div>
         <div><dt>持仓 / 挂单</dt><dd>{{ summary.positionCount }} 只 / {{ summary.pendingCount }} 笔</dd></div>
       </dl>
     </div>
@@ -381,8 +396,8 @@ onMounted(() => {
     <!-- 委托挂单 -->
     <section class="card" v-if="pendingOrders.length">
       <header class="card-head">
-        <h3>委托挂单 <span class="chip">{{ pendingOrders.length }} 笔</span><span v-if="backupOrders.length" class="chip" :title="`备选挂单预算合计 ${fmtNumber(backupBudget)} 元（共享可用资金，不冻结）`">其中备选 {{ backupOrders.length }} 笔</span></h3>
-        <span class="muted">真实规则：委托当日有效（15:00 收盘未成交自动失效），仅 9:30–11:30 / 13:00–15:00 撮合成交；可撤单 9:15–9:20、9:30–11:30、13:00–14:57（9:20–9:30 锁单 / 静默期、午休、14:57–15:00 收盘竞价、非交易时段不可撤）；备选挂单共享可用资金，钱不够 / 超最多只数自动撤单</span>
+        <h3>委托挂单 <span class="chip">{{ pendingOrders.length }} 笔</span><span class="chip" v-if="summary.frozen > 0" :title="`冻结资金 = 挂单预算合计（委托金额 + 手续费）；撤单 / 失效 / 成交后释放`">冻结 {{ fmtNumber(summary.frozen) }} 元</span></h3>
+        <span class="muted">真实规则：买入挂单<b>冻结资金</b>（委托金额 + 手续费，同一笔钱不能同时挂多单）；委托当日有效（15:00 收盘未成交自动失效）；仅 9:30–11:30 / 13:00–15:00 撮合成交；可撤单 9:15–9:20、9:30–11:30、13:00–14:57（9:20–9:30 锁单 / 静默期、午休、14:57–15:00 收盘竞价、非交易时段不可撤）；收盘后下的单为预埋，下一交易日生效</span>
       </header>
       <div class="table-wrap">
         <table class="data-table">
@@ -403,9 +418,9 @@ onMounted(() => {
             <tr v-for="o in pendingOrders" :key="o.id">
               <td>
                 <button class="link-btn" @click="openDetail(o.symbol)">{{ o.name || o.code }}</button>
-                <br /><small class="num muted">{{ o.code }} · 委托 {{ fmtClock(o.createdAt) }}</small>
+                <br /><small class="num muted">{{ o.code }} · 委托 {{ fmtClock(o.createdAt) }}{{ preOrderTag(o) }}</small>
               </td>
-              <td>{{ typeLabel[o.orderType] || o.orderType }}<br /><small class="muted">{{ o.stanceLabel }}<span v-if="o.backup" class="tag warn">备选</span></small></td>
+              <td>{{ typeLabel[o.orderType] || o.orderType }}<br /><small class="muted">{{ o.stanceLabel }}</small></td>
               <td class="r num">{{ Number(o.triggerPrice).toFixed(2) }}</td>
               <td class="r"><LiveNum v-if="priceOf(o.symbol) != null" :value="priceOf(o.symbol)" :digits="2" /><span v-else class="num">—</span></td>
               <td class="r num">{{ distText(o) }}</td>
@@ -435,7 +450,7 @@ onMounted(() => {
     <!-- 资金流水（含成交流水） -->
     <section class="card" v-if="ledger.length">
       <header class="card-head">
-        <h3>资金流水</h3>
+        <h3>资金流水 <button class="link-btn" v-if="hasLedgerRecords" @click="onClearLedger" title="清空资金流水：成交记录 + 追加资金记录 + 挂单 + 资产快照；总资金等设置保留">清空流水</button></h3>
         <span class="muted">期初资金 → 追加资金 → 每笔买入/卖出的资金变动与余额（同花顺「资金流水」口径；逐笔真实记录，最后一行余额 = 可用资金）</span>
       </header>
       <div class="table-wrap">

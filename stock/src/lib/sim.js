@@ -5,9 +5,9 @@
 //      —— 买不起 1 手的直接跳过（再好也买不起，不占名额），直到钱不够或到 maxPositions 上限；
 //      小资金连 1 手都买不起时，把现金缓冲放宽到 0 再试一次；还是买不起就明确说「最便宜的一手要多少钱」
 //   ② 余钱加仓：把剩下可投资金按评分权重分给已入围的股票（单只不超过 maxWeightPct% 总资金），以 100 股为单位加仓
-//   ③ 备选挂单（共享可用资金，先触发先成交）：钱只够铺底一部分时，其余「买得起 1 手」的候选也挂上（只挂限价 / 突破单，
-//      不当场成交、不占预留预算；触发时资金不够 / 已达最多只数 → 自动撤单）。小资金多挂几个候选，谁先到位买谁
-//   → 1000 元就从候选池里挑买得起的最优那 1 只（另外把其它买得起的也挂上备选），2 万买几只，100 万买 10 只再按评分加权加仓；单只 20% 上限只在大资金时起作用
+//   ③ 资金冻结（真实规则）：所有挂单预算 ≤ 本轮可用资金 —— 买入挂单冻结资金（委托金额 + 手续费），
+//      同一笔钱不能同时挂多单 → 1000 元只挂得起 1 手（579.01 冻结，可用 420.99），不再做共享资金的「备选挂单」
+//   → 1000 元只买 1 只、2 万买几只、100 万买 10 只再按评分加权加仓；单只 20% 上限只在大资金时起作用
 //
 // 买入（下单时机由买卖点 plan.stance 决定）：
 //   buy_now（回踩到位）        → 市价单：按当前价立即模拟买入
@@ -320,36 +320,6 @@ export function planSimOrders(rows, {
     }
   }
 
-  // ③ 备选挂单（共享可用资金，先触发先成交）：其余「买得起 1 手」的候选也挂上（只挂限价 / 突破单，不当场成交）
-  //    —— 用户 2026-12-31：「委托单等于还没买，为什么不多算几个委托单呢」
-  //    不占本轮预算（成交时才扣钱）；触发时资金不够 / 已达最多只数 → applyPaperFills 自动撤单
-  const freeSlots = Math.max(0, maxPositions - picked.length)
-  const backupCap = Math.min(freeSlots, 5)
-  if (backupCap > 0 && capitalTotal > 0) {
-    const cntBackup = new Map(finalCnt)
-    let added = 0
-    for (const d of tradable) {
-      if (added >= backupCap) break
-      if (d.status === 'pending') continue
-      if (d.orderType === 'none' || d.orderType === 'market' || !(Number(d.triggerPrice) > 0)) continue
-      const cost = lotCostOf(d)
-      if (!(cost > 0) || cost > capitalTotal + 1e-6) continue // 这一笔自己都买不起 → 挂也没用
-      const key = indKey(d)
-      if (maxPerIndustry > 0 && key && (cntBackup.get(key) || 0) >= maxPerIndustry) continue
-      const how = d.orderType === 'stop' ? `挂 ${Number(d.triggerPrice).toFixed(2)}，站上后模拟买入` : `挂限价 ${Number(d.triggerPrice).toFixed(2)}，最新价 ≤ 挂单价时模拟买入`
-      Object.assign(d, {
-        status: 'pending',
-        qty: 100,
-        budget: cost,
-        backup: true,
-        weightPct: null,
-        reason: `备选：${how}（共享可用资金，先触发先成交；钱不够/超最多 ${maxPositions} 只会自动撤单）`,
-      })
-      if (key) cntBackup.set(key, (cntBackup.get(key) || 0) + 1)
-      added += 1
-    }
-  }
-
   const orders = drafts.map((d) => ({ ...d }))
   let allocated = 0
   for (const d of orders) {
@@ -499,12 +469,19 @@ export function summarizeSim({ capitalTotal = 0, orders = [], trades = [], view 
   const sells = (trades || []).filter((t) => t.side === 'sell')
   const spent = round2(buys.reduce((a, t) => a + Number(t.price) * Number(t.qty) + (Number(t.fee) || 0), 0))
   const received = round2(sells.reduce((a, t) => a + Number(t.price) * Number(t.qty) - (Number(t.fee) || 0), 0))
-  const cash = round2(capital - spent + received)
+  // 真实规则：买入挂单冻结资金（委托金额 + 手续费，= 挂单预算 budget）；撤单 / 失效 / 成交后释放
+  const frozen = round2(
+    (Array.isArray(orders) ? orders : [])
+      .filter((o) => o && o.status === 'pending')
+      .reduce((a, o) => a + (Number(o.budget) || 0), 0)
+  )
+  const cash = round2(capital - spent + received - frozen) // 可用资金 = 总资金 − 已买入 + 已回款 − 冻结
   const marketValue = round2(view?.totals?.marketValue ?? 0)
-  const totalAssets = round2(cash + marketValue)
+  const totalAssets = round2(cash + frozen + marketValue) // 总资产含冻结（冻结的钱还是你的）
   return {
     capitalTotal: capital,
     allocated: simAllocated(orders),
+    frozen,
     cash,
     spent,
     received,

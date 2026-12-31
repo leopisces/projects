@@ -198,3 +198,19 @@ test('模拟账户设置：总资金可手动输入任意整数（1,000 ~ 1 亿�
   assert.equal(normalizePaperSim({ cashReservePct: 99 }).cashReservePct, 50)
   assert.equal(normalizePaperSim({ maxWeightPct: 0 }).maxWeightPct, 1)
 })
+
+test('真实规则迁移：旧版「备选挂单（共享资金）」pending → 自动取消（买入挂单要冻结资金，同一笔钱不能同时挂多单）', () => {
+  const pendingBackup = {
+    id: 'bk1', symbol: 'sh601600', name: '中国铝业', orderType: 'stop', status: 'pending', qty: 100, triggerPrice: 7.95, budget: 800.01,
+    reason: '备选：挂 7.95，站上后模拟买入（共享可用资金，先触发先成交）', createdAt: 1, backup: true,
+  }
+  const mainOrder = { ...pendingBackup, id: 'main1', symbol: 'sz002027', name: '分众传媒', triggerPrice: 5.74, budget: 579.01, backup: false, reason: '等突破：挂 5.74' }
+  const st = normalizeState({ paperOrders: [pendingBackup, mainOrder], paperSim: { capitalTotal: 1000 } })
+  const bk = st.paperOrders.find((o) => o.id === 'bk1')
+  assert.equal(bk.status, 'cancelled', '旧备选挂单被取消')
+  assert.match(bk.reason, /买入挂单需冻结资金/)
+  assert.equal(bk.backup, false)
+  const main = st.paperOrders.find((o) => o.id === 'main1')
+  assert.equal(main.status, 'pending', '主挂单保留')
+  // 冻结口径：只剩主挂单 579.01 冻结 → 可用 420.99
+})

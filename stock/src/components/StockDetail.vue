@@ -195,6 +195,7 @@ function onPredict() {
             <div><dt>PE(TTM)</dt><dd>{{ pe == null ? '—' : fmtNumber(pe, 1) }}</dd></div>
             <div><dt>PB</dt><dd>{{ row?.pb == null ? '—' : fmtNumber(row.pb, 2) }}</dd></div>
             <div><dt>60日涨幅</dt><dd :class="pnlTone(row?.chg60)">{{ row?.chg60 == null ? '—' : fmtPct(row.chg60) }}</dd></div>
+            <div><dt>行情时间</dt><dd class="num">{{ quote?.date || '' }} {{ quote?.time || '—' }}</dd></div>
           </dl>
         </section>
 
