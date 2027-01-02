@@ -328,7 +328,7 @@ test('涨跌停规则：买入委托价超出当日涨跌停 → 交易所拒单
     {
       symbol: 'sz002027', code: '002027', name: '分众传媒', industry: '广告营销', price: 5.53, changePct: -0.36,
       score: { total: 75 },
-      tech: { ok: true, plan: { stance: 'breakout_watch', label: '等突破', stopLoss: 5.1, targets: [6.5, 6.8], buyZone: null, triggerPrice: 6.5 } },
+      tech: { ok: true, plan: { stance: 'breakout_watch', label: '等突破', stopLoss: 5.1, targets: [6.9, 7.2], buyZone: null, triggerPrice: 6.5 } },
     },
   ]
   await generateSimPortfolio({ capitalTotal: 1000, maxPositions: 10, now: THU })

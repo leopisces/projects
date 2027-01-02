@@ -40,22 +40,21 @@ async function connect() {
   }
 }
 
-async function cleanup(store) {
-  for (const t of [...TABLES, 'stock_state', 'stock_state_history']) {
+async function cleanup(store, { close = true } = {}) {
+  // 所有读写都按 state_id 隔离（每张表都有 state_id / 或以 id = state_id 为键）—— 绝不能整表 DELETE：
+  // 2027-01-03 踩过：旧版清理时整表 DELETE，把已迁进库的真账（state_id = 'default'）清空了。
+  for (const t of TABLES) {
     try {
-      const col = t === 'stock_ledger_history' || t === 'stock_state_history' ? 'state_id' : null
-      if (t === 'stock_ledger_meta' || t === 'stock_state' || t === 'stock_paper_sim' || t === 'stock_auto_evolve' || t === 'stock_strategy_current') {
+      if (['stock_ledger_meta', 'stock_strategy_current', 'stock_paper_sim', 'stock_auto_evolve'].includes(t)) {
         await store.pool.query(`DELETE FROM ${t} WHERE id = $1`, [stateId])
-      } else if (col) {
-        await store.pool.query(`DELETE FROM ${t} WHERE ${col} = $1`, [stateId])
-      } else if (t === 'stock_strategy' || /^stock_(predictions|watchlist|paper_trades|paper_orders|paper_snapshots|paper_capital_log|evolve_runs)$/.test(t)) {
-        await store.pool.query(`DELETE FROM ${t}`) // 这几个表没有 state_id 列（一次只跑一个测试 state_id）
+      } else {
+        await store.pool.query(`DELETE FROM ${t} WHERE state_id = $1`, [stateId])
       }
     } catch {
       /* 表可能不存在 / 清理失败不影响结论 */
     }
   }
-  await store.close()
+  if (close) await store.close()
 }
 
 function callApi(api, url, method = 'GET', body = undefined) {
@@ -231,10 +230,11 @@ test('PostgreSQL 账本：整本账拆进各表 → 拼回来和原账本完全�
     })
 
     // 每张表都真的有行（按业务实体分散存好了）
-    const q = (sql) => store.pool.query(sql).then((r) => r.rows)
+    const q = (sql, params) => store.pool.query(sql, params).then((r) => r.rows)
     const counts = {}
     for (const t of ['stock_strategy', 'stock_strategy_current', 'stock_predictions', 'stock_watchlist', 'stock_paper_sim', 'stock_paper_trades', 'stock_paper_orders', 'stock_paper_snapshots', 'stock_paper_capital_log', 'stock_auto_evolve', 'stock_evolve_runs']) {
-      counts[t] = Number((await q(`SELECT count(*)::int AS n FROM ${t}`))[0].n)
+      const keyed = ['stock_strategy_current', 'stock_paper_sim', 'stock_auto_evolve'].includes(t) ? 'id' : 'state_id'
+      counts[t] = Number((await q(`SELECT count(*)::int AS n FROM ${t} WHERE ${keyed} = $1`, [stateId]))[0].n)
     }
     assert.deepEqual(counts, {
       stock_strategy: 2,
@@ -250,7 +250,7 @@ test('PostgreSQL 账本：整本账拆进各表 → 拼回来和原账本完全�
       stock_evolve_runs: 1,
     })
     // 关键列可以直接 SELECT 出来查（不是只能看 jsonb）
-    const pred = (await q("SELECT symbol, date, action, entry_price, horizon_days, target_price, score, strategy_version, buy_value->>'verdict' AS verdict FROM stock_predictions WHERE id = 'p1'"))[0]
+    const pred = (await q("SELECT symbol, date, action, entry_price, horizon_days, target_price, score, strategy_version, buy_value->>'verdict' AS verdict FROM stock_predictions WHERE state_id = $1 AND id = 'p1'", [stateId]))[0]
     assert.equal(pred.symbol, 'sh600519')
     assert.equal(pred.date, '2026-12-30')
     assert.equal(pred.action, 'buy')
@@ -260,13 +260,13 @@ test('PostgreSQL 账本：整本账拆进各表 → 拼回来和原账本完全�
     assert.equal(Number(pred.score), 81.2)
     assert.equal(Number(pred.strategy_version), 2)
     assert.equal(pred.verdict, 'worth')
-    const cur = (await q("SELECT version, name, weights->>'quality' AS q FROM stock_strategy_current"))[0]
+    const cur = (await q("SELECT version, name, weights->>'quality' AS q FROM stock_strategy_current WHERE id = $1", [stateId]))[0]
     assert.equal(Number(cur.version), doc.strategy.version) // 当前策略自己一行（丰例里它和 version=2 的历史行内容不一样，分开存才无损）
     assert.equal(cur.name, '验证策略')
     assert.equal(Number(cur.q), 35)
     // 当前策略与版本历史分开存：历史 2 个版本、当前 1 行
-    assert.equal(Number((await q('SELECT count(*)::int AS n FROM stock_strategy'))[0].n), 2)
-    const left = (await q('SELECT capital_total, max_positions, auto_trade, auto_cash FROM stock_paper_sim'))[0]
+    assert.equal(Number((await q('SELECT count(*)::int AS n FROM stock_strategy WHERE state_id = $1', [stateId]))[0].n), 2)
+    const left = (await q('SELECT capital_total, max_positions, auto_trade, auto_cash FROM stock_paper_sim WHERE id = $1', [stateId]))[0]
     assert.equal(Number(left.capital_total), 1050000)
     assert.equal(Number(left.max_positions), 8)
     assert.equal(left.auto_trade, false)
@@ -303,7 +303,7 @@ test('PostgreSQL 账本：连存两次 → rev 递增，上一版整本账进 st
     assert.equal(Number(hist[0].rev), 1)
     assert.equal(hist[0].doc.predictions.length, 2) // 上一版留档（2 条预测）
     // 表里的数据已经换成新账本（不是追加，是整本替换）
-    const preds = (await store.pool.query('SELECT id FROM stock_predictions ORDER BY ord')).rows
+    const preds = (await store.pool.query('SELECT id FROM stock_predictions WHERE state_id = $1 ORDER BY ord', [stateId])).rows
     assert.deepEqual(preds.map((r) => r.id), ['p9'])
     const meta = (await store.pool.query('SELECT rev FROM stock_ledger_meta WHERE id = $1', [stateId])).rows[0]
     assert.equal(Number(meta.rev), 2)
@@ -330,5 +330,40 @@ test('库里就是这 13 张业务表（旧的 stock_state / stock_state_history
     }
   } finally {
     await cleanup(store)
+  }
+})
+
+test('测试隔离：selftest state 的读写 + 清理都不碰 default 真账（每张表按 state_id 过滤）', async (t) => {
+  const store = await connect()
+  if (store.error) {
+    t.skip(`本机 PostgreSQL 连不上，跳过：${store.error.message}`)
+    return
+  }
+  const counts = async () => {
+    const out = {}
+    for (const tn of ['stock_strategy', 'stock_predictions', 'stock_watchlist', 'stock_paper_trades', 'stock_paper_orders', 'stock_paper_snapshots', 'stock_paper_capital_log', 'stock_evolve_runs']) {
+      out[tn] = Number((await store.pool.query(`SELECT count(*)::int AS n FROM ${tn} WHERE state_id = 'default'`)).rows[0].n)
+    }
+    for (const tn of ['stock_ledger_meta', 'stock_strategy_current', 'stock_paper_sim', 'stock_auto_evolve']) {
+      out[tn] = Number((await store.pool.query(`SELECT count(*)::int AS n FROM ${tn} WHERE id = 'default'`)).rows[0].n)
+    }
+    return out
+  }
+  try {
+    const before = await counts()
+    // selftest state 存一份「id 和真账可能重名」的账本（p1 等），再清理
+    const api = createStockApi({ stateStore: store, diskCache: false })
+    const saved = await callApi(api, '/api/state', 'PUT', { state: richLedger() })
+    assert.equal(saved.status, 200)
+    assert.equal(saved.json.rev, 1, 'selftest state 自己的 rev 从 1 开始，不受 default 的 rev 影响')
+    await cleanup(store, { close: false })
+    const after = await counts()
+    assert.deepEqual(after, before, 'default 真账的行数一行都不能变')
+  } finally {
+    try {
+      await cleanup(store)
+    } catch {
+      /* ignore */
+    }
   }
 })

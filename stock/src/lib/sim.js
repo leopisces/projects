@@ -19,10 +19,17 @@
 //   现价 ≤ 止损 → 清仓；现价 ≥ 目标 2 → 清仓；现价 ≥ 目标 1 且未减半过 → 卖出 50%（不足 200 股就全卖）
 //   （plan.sellRules 里的 MA20/MA60 破位规则作为人工提示留在个股页，不自动执行）
 //
+// 费用门槛（2027-01-03 用户反馈「5.74 入 5.78 出 100 股才赚 4 块，手续费都 10 块」后加）：
+//   买卖都要钱：佣金万 2.5（**最低 5 元/笔**，小资金最痛）+ 印花税 0.05%（卖）+ 过户费 0.001%。
+//   所以：① 入场前先算「到目标 1 卖」的经济性（tradeEconomics）—— 扣掉往返费用后净赚不到本金 MIN_NET_PROFIT_PCT%
+//   （默认 1%，且必须 > 0）→ 直接 skipped，原因写明「目标1 毛收益 X 元 − 往返费用 Y 元 = 净 Z 元」；
+//   ② 已持仓的到目标 1 也要过同一道门槛：价格不够高（扣费后不赚 / 赚不够一笔手续费）就不卖，
+//   等价格站上「含费用的止盈价」（minTargetPrice）再止盈；止损照常（风控优先）。
+//
 // 纯模拟，不接券商；成交价按挂单价近似（限价单取更优价，突破单按触发的现价），不计滑点/涨跌停买不到。
 
 import { round2, round3, roundTo, todayStr } from './format.js'
-import { estimateFee, FEE_RULES } from './paper.js'
+import { estimateFee, FEE_RULES, tradeEconomics, roundTripFee, MIN_NET_PROFIT_PCT } from './paper.js'
 import { stanceLabel } from './plan.js'
 import { codeOf } from './codes.js'
 
@@ -144,9 +151,32 @@ export function planSimOrders(rows, {
     return false
   }
 
+  // 费用门槛评估用的「目标 1」：有目标位就用目标 1；没有（近期没压力位）按体系 +8% 估一个
+  const targetForFee = (d) => {
+    const t1 = Number(d.targets?.[0])
+    if (t1 > Number(d.triggerPrice)) return t1
+    const t2 = Number(d.targets?.[1])
+    if (t2 > Number(d.triggerPrice)) return t2
+    return round2(Number(d.triggerPrice) * 1.08)
+  }
+
   let tradable = []
   for (const d of drafts) {
     if (d.orderType === 'none' || !(Number(d.triggerPrice) > 0)) continue
+    // 费用门槛：1 手铺底（100 股）到目标 1 卖出，扣掉往返费用后净赚不到本金 MIN_NET_PROFIT_PCT% → 不买（做了白忙/倒亏）
+    const econ = tradeEconomics({ entryPrice: d.triggerPrice, qty: 100, targetPrice: targetForFee(d) })
+    if (econ && !econ.ok) {
+      Object.assign(d, {
+        orderType: 'none',
+        triggerPrice: null,
+        status: 'skipped',
+        qty: 0,
+        budget: 0,
+        weightPct: null,
+        reason: `费用门槛没过：目标1 ${round2(targetForFee(d))} 只涨 ${roundTo(((targetForFee(d) - d.triggerPrice) / d.triggerPrice) * 100, 2)}%（100 股毛收益 ${econ.gross} 元）− 往返费用 ${econ.fee} 元（佣金最低 5 元/笔 × 2 + 印花税 + 过户费，占本金 ${econ.feePct}%）= 净 ${econ.net} 元（${econ.netPct}%），不到门槛 ${MIN_NET_PROFIT_PCT}%（要净赚 ${econ.minNet} 元 → 目标价 ≥ ${econ.minTargetPrice}）→ 不做`,
+      })
+      continue
+    }
     if (indBlocked(d)) {
       // 蛋不能放一个篮子：同行业只数 / 权重已满 → 不买这只（写清原因）
       Object.assign(d, {
@@ -227,11 +257,14 @@ export function planSimOrders(rows, {
       .sort((a, b) => a.cost - b.cost)[0]
     const tip = cheapest
       ? `资金 ${round2(capitalTotal)} 元买不起任何 1 手：最便宜的一手是 ${cheapest.d.name || cheapest.d.code} 约 ${cheapest.cost} 元（100 股 + 费用）→ 把总资金调到 ≥ ${Math.ceil(cheapest.cost)} 元`
-      : tradable.length === 0 && drafts.some((d) => /同行业篮子已满/.test(d.reason))
-        ? '候选都属于已满的篮子（同行业只数 / 权重到上限）—— 没有新行业可买'
-        : '没有可买的候选（都是观望 / 数据不足）'
+      : tradable.length === 0 && drafts.some((d) => /费用门槛没过/.test(d.reason))
+        ? `没有可买的候选（都过不了费用门槛：目标1 扣掉往返费用后净赚不到本金 ${MIN_NET_PROFIT_PCT}%，小资金佣金最低 5 元/笔最伤）`
+        : tradable.length === 0 && drafts.some((d) => /同行业篮子已满/.test(d.reason))
+          ? '候选都属于已满的篮子（同行业只数 / 权重到上限）—— 没有新行业可买'
+          : '没有可买的候选（都是观望 / 数据不足）'
     for (const d of drafts) {
       if (/同行业篮子已满/.test(d.reason) && d.status === 'skipped') continue // 保留更具体的原因
+      if (/费用门槛没过/.test(d.reason) && d.status === 'skipped') continue // 保留「毛收益 − 费用 = 净收益」这笔账
       Object.assign(d, { orderType: 'none', status: 'skipped', qty: 0, budget: 0, triggerPrice: null, weightPct: null, reason: tip })
     }
     return { orders: drafts.map((d) => ({ ...d })), capitalTotal: round2(capitalTotal), accountTotal: account, investable: round2(capitalTotal), allocated: 0, smallCapital: false, createdAt: now }
@@ -398,11 +431,20 @@ export function checkAutoSell({ holdings = [], quotes = {}, orders = [] } = {}) 
       sells.push({ symbol: h.symbol, name: h.name || order.name || '', shares: h.shares, price, reason: '触发止损：清仓', kind: 'stop', orderId: order.id })
       continue
     }
+    // 止盈也要过费用门槛（2027-01-03）：按持仓成本算「卖在现价」扣往返费用后是不是真赚（至少赚一笔手续费）
+    const entryPx = Number(order.filledPrice) > 0 ? Number(order.filledPrice) : Number(order.triggerPrice)
+    const econ = tradeEconomics({ entryPrice: entryPx, qty: h.shares, targetPrice: price })
+    const profitOk = !econ || econ.ok
     if (t2 > 0 && price >= t2) {
-      sells.push({ symbol: h.symbol, name: h.name || order.name || '', shares: h.shares, price, reason: '到第二目标：清仓', kind: 'target2', orderId: order.id })
+      if (profitOk) {
+        sells.push({ symbol: h.symbol, name: h.name || order.name || '', shares: h.shares, price, reason: '到第二目标：清仓', kind: 'target2', orderId: order.id })
+        continue
+      }
+      // 价格到了目标但扣费后没赚够 → 不卖，等更高（下面继续看目标 1 也一样不满足）
       continue
     }
     if (t1 > 0 && price >= t1 && !order.target1Done) {
+      if (!profitOk) continue // 目标 1 太近，扣掉往返费用不赚钱 → 先不卖，等价格站上含费用的止盈价
       const half = Math.floor(h.shares / 2 / 100) * 100
       const shares = half >= 100 ? half : h.shares
       sells.push({

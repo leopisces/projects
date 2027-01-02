@@ -29,6 +29,7 @@ import {
   showToast,
 } from '../store.js'
 import { orderDistance, todaySkippedOrders } from '../lib/sim.js'
+import { FEE_RULES, feeBurden } from '../lib/paper.js'
 import { fmtNumber, fmtMoney, fmtSignedMoney, fmtPct, pnlTone, fmtTime, fmtClock, round2 } from '../lib/format.js'
 import { isMarketOpen, marketSession } from '../lib/market.js'
 import { todayStr } from '../lib/format.js'
@@ -56,6 +57,12 @@ const skippedOrders = computed(() => todaySkippedOrders(state.paperOrders))
 const SKIP_SHOW = 24
 const skippedShown = computed(() => skippedOrders.value.slice(0, SKIP_SHOW))
 const skippedRest = computed(() => Math.max(0, skippedOrders.value.length - skippedShown.value.length))
+/** 小资金提示：佣金最低 5 元/笔 × 2 = 10 元，占本金 ≥ 1% 时点出来（1000 元 → 1%：费用门槛会把大部分机会拦掉） */
+const feeBurdenNote = computed(() => {
+  const b = feeBurden({ capitalTotal: state.paperSim.capitalTotal })
+  if (!b || !b.warn) return ''
+  return `本金 ${fmtNumber(state.paperSim.capitalTotal, 0)} 元偏小：佣金最低 ${FEE_RULES.minCommission} 元/笔，一买一卖光最低佣金就要 ${b.minRoundTrip} 元 = 本金的 ${b.pct}%（还没算印花税 0.05%、过户费 0.001%）→ 费用门槛会拦掉大部分机会；想认真验证策略，总资金建议 ≥ ${fmtNumber(b.suggestCapital, 0)} 元（最低佣金占本金 ≤ 0.5%）`
+})
 const filledCount = computed(() => state.paperOrders.filter((o) => o.status === 'filled').length)
 const curvePoints = computed(() => state.paperSnapshots.map((s) => ({ date: s.date, retPct: s.returnPct })))
 const hasAccount = computed(() => state.paperOrders.length > 0 || state.paperTrades.length > 0)
@@ -217,8 +224,10 @@ onMounted(() => {
           剩余资金再按评分加权加仓（单只上限 {{ state.paperSim.maxWeightPct }}%、尽量留 {{ state.paperSim.cashReservePct }}% 现金；小资金自动让出缓冲）；
           <b>全自动</b>：默认打开<b>自动买卖</b>，交易日 9:15 后自动按今日选股找买卖点下单（回踩到位→市价买；等回踩→挂限价；等突破→挂突破单；观望→不参与），
           挂单由行情自动触发成交，持仓按规则<b>自动卖出</b>（现价≤止损→清仓，≥目标1→减半止盈，≥目标2→清仓），卖出回款当天自动再找买点（最多 3 轮）。
+          <b>费用门槛</b>：到目标 1 扣掉往返手续费（佣金最低 5 元/笔 × 2 + 印花税 + 过户费）后净赚不到本金 1% 的，<b>不买也不卖</b>（5.74 入 5.78 出只赚 4 元、手续费 10.3 元那种不做）。
           保持页面开着即可，不用点任何按钮；纯模拟，不接券商、不下单；交易时段每 5 秒自动刷新行情。
         </p>
+        <p class="degrade-note" v-if="feeBurdenNote">{{ feeBurdenNote }}</p>
       </div>
       <div class="view-actions">
         <button class="btn btn-ghost" :disabled="paperState.loading || screenState.loading" @click="onGenerate" title="自动买卖是默认开着的；这个按钮只是立即手动跑一次（等价于自动那一轮）">
@@ -501,7 +510,7 @@ onMounted(() => {
         <li v-for="o in skippedShown" :key="o.id">
           <b>{{ o.name || o.code }}</b> <span class="muted">{{ o.reason }}</span>
         </li>
-        <li v-if="skippedRest" class="skip-more muted">…还有 {{ skippedRest }} 只未参与（原因同上：1 手买不起 / 观望 / 同行业已满 / 没排上）</li>
+        <li v-if="skippedRest" class="skip-more muted">…还有 {{ skippedRest }} 只未参与（原因同类：1 手买不起 / 观望 / 同行业已满 / 没排上 / 费用门槛没过）</li>
       </ul>
     </details>
   </section>

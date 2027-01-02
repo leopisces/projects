@@ -14,6 +14,13 @@ export const FEE_RULES = {
   transferFeeRate: 0.00001,
 }
 
+// 费用门槛（2027-01-03 用户反馈：「5.74 入 5.78 出 100 股才 4 块，手续费都 10 块」）：
+// 一笔交易「到目标 1 卖」扣掉往返费用后，净收益必须 ≥ 本金的 MIN_NET_PROFIT_PCT%（默认 1%），
+// 否则做了也是白忙（甚至倒亏）—— 不买（planSimOrders 直接 skipped，写明毛收益 / 费用 / 净收益）；
+// 已经持仓的，到目标 1 也要过同一道门槛：价格不够高就不卖，等站上「含费用的止盈价」再止盈（checkAutoSell）。
+// 注：小资金最痛 —— 佣金最低 5 元/笔，买 574 元来回就要 10.3 元（占本金 1.8%）。
+export const MIN_NET_PROFIT_PCT = 1
+
 /** 单笔交易费用 */
 export function estimateFee({ side, price, qty, rules = FEE_RULES }) {
   const amount = round2(Number(price) * Number(qty))
@@ -22,6 +29,70 @@ export function estimateFee({ side, price, qty, rules = FEE_RULES }) {
   const stampTax = side === 'sell' ? round2(amount * rules.stampTaxRate) : 0
   const transferFee = round2(amount * rules.transferFeeRate)
   return { commission, stampTax, transferFee, total: round2(commission + stampTax + transferFee) }
+}
+
+/** 往返费用（买入费 + 卖出费，含最低佣金 5 元/笔；exitPrice 缺省按 entryPrice 估） */
+export function roundTripFee({ price, qty, exitPrice = null, rules = FEE_RULES }) {
+  const exit = Number(exitPrice) > 0 ? Number(exitPrice) : Number(price)
+  const buy = estimateFee({ side: 'buy', price, qty, rules }).total
+  const sell = estimateFee({ side: 'sell', price: exit, qty, rules }).total
+  return round2(buy + sell)
+}
+
+/** 保本卖出价（含往返费用）：卖到这个价才不亏（迭代两次就收敛） */
+export function breakevenPrice({ price, qty, rules = FEE_RULES }) {
+  const p = Number(price)
+  const q = Number(qty)
+  if (!(p > 0) || !(q > 0)) return 0
+  const cost = p * q + estimateFee({ side: 'buy', price: p, qty: q, rules }).total
+  let exit = cost / q
+  for (let i = 0; i < 3; i++) {
+    const sellFee = estimateFee({ side: 'sell', price: exit, qty: q, rules }).total
+    exit = (cost + sellFee) / q
+  }
+  return round3(exit)
+}
+
+/**
+ * 账户的「最低费用负担」：佣金最低 5 元/笔 → 一买一卖光最低佣金就要 10 元，
+ * 占本金的比例 = 10 / 本金（本金越小越痛：1000 元 → 1%，2 万 → 0.05%）。
+ * warn = 光最低佣金就占本金 ≥ 1%（费用门槛会拦掉大部分机会，小资金很难验证策略）。
+ */
+export function feeBurden({ capitalTotal, rules = FEE_RULES } = {}) {
+  const cap = Number(capitalTotal)
+  if (!(cap > 0)) return null
+  const minRoundTrip = round2(rules.minCommission * 2)
+  const pct = roundTo((minRoundTrip / cap) * 100, 2)
+  return {
+    minRoundTrip,
+    pct,
+    warn: pct >= 1,
+    suggestCapital: Math.ceil(minRoundTrip / 0.005), // 想让最低佣金占本金 ≤ 0.5%，本金至少要这么多（10 元 → 2000 元）
+  }
+}
+
+/**
+ * 一笔交易的经济性（按 entryPrice 买 qty 股、到 targetPrice 卖）：
+ *   gross 毛收益 · fee 往返费用 · net 净收益（元）· netPct 净收益率% · feePct 费用占本金%
+ *   minNet 要达到门槛至少要净赚多少元
+ *   ok = 净收益 ≥ 本金 × minNetPct%（默认 1%）
+ *   minTargetPrice = 要达到门槛，卖出价至少要多少（含费用的止盈价，向上取到分）
+ */
+export function tradeEconomics({ entryPrice, qty, targetPrice, rules = FEE_RULES, minNetPct = MIN_NET_PROFIT_PCT }) {
+  const p = Number(entryPrice)
+  const q = Number(qty)
+  const t = Number(targetPrice)
+  if (!(p > 0) || !(q > 0) || !(t > 0)) return null
+  const amount = round2(p * q)
+  const gross = round2(t * q - amount)
+  const fee = roundTripFee({ price: p, qty: q, exitPrice: t, rules })
+  const net = round2(gross - fee)
+  const netPct = amount > 0 ? roundTo((net / amount) * 100, 2) : 0
+  const feePct = amount > 0 ? roundTo((fee / amount) * 100, 2) : 0
+  const minNet = round2((amount * minNetPct) / 100)
+  const ok = net > 0 && net + 1e-9 >= minNet
+  const minTargetPrice = Math.ceil(((amount + minNet + fee) / q) * 100) / 100
+  return { amount, gross, fee, net, netPct, feePct, minNet, minNetPct, ok, minTargetPrice }
 }
 
 /** 给定本金能买多少股（100 股整数倍，含费用） */

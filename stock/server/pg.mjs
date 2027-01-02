@@ -9,8 +9,9 @@
 //   STOCK_PGHOST / STOCK_PGPORT / STOCK_PGUSER / STOCK_PGPASSWORD / STOCK_PGDATABASE
 //   （也认 PG* 同名变量；默认 127.0.0.1:5434 / fortoo-ee / stock）
 //
-// 表（13 张，全部单用户、id = 'default' 那一套账；测试用独立 state_id 隔离）：
-//   stock_ledger_meta      账本版本号（rev）+ 最后保存时间
+// 表（13 张；**每张实体表都带 `state_id`（默认 'default'）并进主键** —— 这样测试用独立 state_id 隔离时
+// 绝不会碰到真账（2027-01-03 踩过：测试清理全表 DELETE 把已迁进库的真账清掉了，所以做成按 state_id 隔离））：
+//   stock_ledger_meta      账本版本号（rev）+ 最后保存时间（id = state_id）
 //   stock_ledger_history   每次保存把上一版整本账留档（jsonb，保留最近 HISTORY_KEEP 条，可回滚）
 //   stock_strategy         策略版本历史（每个版本一行）
 //   stock_strategy_current 当前在用的策略（和版本历史里的那行可能不完全一样，分开存才无损）
@@ -56,7 +57,8 @@ CREATE TABLE IF NOT EXISTS stock_ledger_history (
 CREATE INDEX IF NOT EXISTS stock_ledger_history_state_idx ON stock_ledger_history (state_id, rev DESC, seq DESC);
 
 CREATE TABLE IF NOT EXISTS stock_strategy (
-  version int PRIMARY KEY,
+  state_id text NOT NULL DEFAULT 'default',
+  version int NOT NULL,
   name text NOT NULL DEFAULT '',
   note text NOT NULL DEFAULT '',
   weights jsonb NOT NULL DEFAULT '{}'::jsonb,
@@ -64,7 +66,8 @@ CREATE TABLE IF NOT EXISTS stock_strategy (
   calibration jsonb NOT NULL DEFAULT '{}'::jsonb,
   updated_at bigint NOT NULL DEFAULT 0,
   at bigint NOT NULL DEFAULT 0,
-  ord int NOT NULL DEFAULT 0
+  ord int NOT NULL DEFAULT 0,
+  PRIMARY KEY (state_id, version)
 );
 
 CREATE TABLE IF NOT EXISTS stock_strategy_current (
@@ -79,7 +82,8 @@ CREATE TABLE IF NOT EXISTS stock_strategy_current (
 );
 
 CREATE TABLE IF NOT EXISTS stock_predictions (
-  id text PRIMARY KEY,
+  state_id text NOT NULL DEFAULT 'default',
+  id text NOT NULL,
   ord int NOT NULL DEFAULT 0,
   symbol text NOT NULL,
   code text NOT NULL DEFAULT '',
@@ -100,12 +104,15 @@ CREATE TABLE IF NOT EXISTS stock_predictions (
   forecast jsonb,
   buy_value jsonb,
   note text NOT NULL DEFAULT '',
-  review_note text NOT NULL DEFAULT ''
+  review_note text NOT NULL DEFAULT '',
+  PRIMARY KEY (state_id, id)
 );
 
 CREATE TABLE IF NOT EXISTS stock_watchlist (
-  symbol text PRIMARY KEY,
-  ord int NOT NULL DEFAULT 0
+  state_id text NOT NULL DEFAULT 'default',
+  symbol text NOT NULL,
+  ord int NOT NULL DEFAULT 0,
+  PRIMARY KEY (state_id, symbol)
 );
 
 CREATE TABLE IF NOT EXISTS stock_paper_sim (
@@ -121,7 +128,8 @@ CREATE TABLE IF NOT EXISTS stock_paper_sim (
 );
 
 CREATE TABLE IF NOT EXISTS stock_paper_trades (
-  id text PRIMARY KEY,
+  state_id text NOT NULL DEFAULT 'default',
+  id text NOT NULL,
   ord int NOT NULL DEFAULT 0,
   symbol text NOT NULL,
   code text NOT NULL DEFAULT '',
@@ -133,11 +141,13 @@ CREATE TABLE IF NOT EXISTS stock_paper_trades (
   date text NOT NULL DEFAULT '',
   seq int NOT NULL DEFAULT 0,
   created_at bigint NOT NULL DEFAULT 0,
-  note text NOT NULL DEFAULT ''
+  note text NOT NULL DEFAULT '',
+  PRIMARY KEY (state_id, id)
 );
 
 CREATE TABLE IF NOT EXISTS stock_paper_orders (
-  id text PRIMARY KEY,
+  state_id text NOT NULL DEFAULT 'default',
+  id text NOT NULL,
   ord int NOT NULL DEFAULT 0,
   symbol text NOT NULL,
   code text NOT NULL DEFAULT '',
@@ -162,11 +172,13 @@ CREATE TABLE IF NOT EXISTS stock_paper_orders (
   filled_price double precision,
   trade_id text NOT NULL DEFAULT '',
   target1_done boolean NOT NULL DEFAULT false,
-  backup boolean NOT NULL DEFAULT false
+  backup boolean NOT NULL DEFAULT false,
+  PRIMARY KEY (state_id, id)
 );
 
 CREATE TABLE IF NOT EXISTS stock_paper_snapshots (
-  date text PRIMARY KEY,
+  state_id text NOT NULL DEFAULT 'default',
+  date text NOT NULL,
   ord int NOT NULL DEFAULT 0,
   at bigint NOT NULL DEFAULT 0,
   budget_total double precision NOT NULL DEFAULT 0,
@@ -174,16 +186,19 @@ CREATE TABLE IF NOT EXISTS stock_paper_snapshots (
   cash double precision NOT NULL DEFAULT 0,
   market_value double precision NOT NULL DEFAULT 0,
   total_pnl double precision NOT NULL DEFAULT 0,
-  return_pct double precision NOT NULL DEFAULT 0
+  return_pct double precision NOT NULL DEFAULT 0,
+  PRIMARY KEY (state_id, date)
 );
 
 CREATE TABLE IF NOT EXISTS stock_paper_capital_log (
-  id text PRIMARY KEY,
+  state_id text NOT NULL DEFAULT 'default',
+  id text NOT NULL,
   ord int NOT NULL DEFAULT 0,
   date text NOT NULL DEFAULT '',
   amount double precision NOT NULL DEFAULT 0,
   note text NOT NULL DEFAULT '',
-  at bigint NOT NULL DEFAULT 0
+  at bigint NOT NULL DEFAULT 0,
+  PRIMARY KEY (state_id, id)
 );
 
 CREATE TABLE IF NOT EXISTS stock_auto_evolve (
@@ -193,12 +208,14 @@ CREATE TABLE IF NOT EXISTS stock_auto_evolve (
 );
 
 CREATE TABLE IF NOT EXISTS stock_evolve_runs (
-  ord int PRIMARY KEY,
+  state_id text NOT NULL DEFAULT 'default',
+  ord int NOT NULL,
   version int NOT NULL DEFAULT 1,
   at bigint NOT NULL DEFAULT 0,
   source text NOT NULL DEFAULT 'auto',
   note text NOT NULL DEFAULT '',
-  changes jsonb NOT NULL DEFAULT '[]'::jsonb
+  changes jsonb NOT NULL DEFAULT '[]'::jsonb,
+  PRIMARY KEY (state_id, ord)
 );
 `
 
@@ -206,14 +223,13 @@ CREATE TABLE IF NOT EXISTS stock_evolve_runs (
 const ENTITIES = [
   {
     table: 'stock_predictions',
-    pk: 'id',
     cols: [
-      'id', 'ord', 'symbol', 'code', 'name', 'industry', 'date', 'created_at', 'action', 'entry_price',
+      'state_id', 'id', 'ord', 'symbol', 'code', 'name', 'industry', 'date', 'created_at', 'action', 'entry_price',
       'horizon_days', 'target_price', 'stop_price', 'score', 'strategy_version', 'bias', 'signals', 'tags',
       'forecast', 'buy_value', 'note', 'review_note',
     ],
-    row: (p, i) => [
-      p.id, i, p.symbol, p.code ?? '', p.name ?? '', p.industry ?? '', p.date, p.createdAt ?? 0, p.action ?? 'watch',
+    row: (p, i, sid) => [
+      sid, p.id, i, p.symbol, p.code ?? '', p.name ?? '', p.industry ?? '', p.date, p.createdAt ?? 0, p.action ?? 'watch',
       p.entryPrice ?? 0, p.horizonDays ?? 20, p.targetPrice ?? null, p.stopPrice ?? null, p.score ?? null,
       p.strategyVersion ?? 1, p.bias ?? 'neutral', JSON.stringify(p.signals || []), JSON.stringify(p.tags || {}),
       p.forecast == null ? null : JSON.stringify(p.forecast), p.buyValue == null ? null : JSON.stringify(p.buyValue),
@@ -245,17 +261,15 @@ const ENTITIES = [
   },
   {
     table: 'stock_watchlist',
-    pk: 'symbol',
-    cols: ['symbol', 'ord'],
-    row: (s, i) => [s, i],
+    cols: ['state_id', 'symbol', 'ord'],
+    row: (s, i, sid) => [sid, s, i],
     obj: (r) => r.symbol,
   },
   {
     table: 'stock_paper_trades',
-    pk: 'id',
-    cols: ['id', 'ord', 'symbol', 'code', 'name', 'side', 'price', 'qty', 'fee', 'date', 'seq', 'created_at', 'note'],
-    row: (t, i) => [
-      t.id, i, t.symbol, t.code ?? '', t.name ?? '', t.side, t.price ?? 0, t.qty ?? 0, t.fee ?? 0,
+    cols: ['state_id', 'id', 'ord', 'symbol', 'code', 'name', 'side', 'price', 'qty', 'fee', 'date', 'seq', 'created_at', 'note'],
+    row: (t, i, sid) => [
+      sid, t.id, i, t.symbol, t.code ?? '', t.name ?? '', t.side, t.price ?? 0, t.qty ?? 0, t.fee ?? 0,
       t.date ?? '', t.seq ?? 0, t.createdAt ?? 0, t.note ?? '',
     ],
     obj: (r) => ({
@@ -275,14 +289,13 @@ const ENTITIES = [
   },
   {
     table: 'stock_paper_orders',
-    pk: 'id',
     cols: [
-      'id', 'ord', 'symbol', 'code', 'name', 'industry', 'order_type', 'status', 'qty', 'trigger_price', 'budget',
+      'state_id', 'id', 'ord', 'symbol', 'code', 'name', 'industry', 'order_type', 'status', 'qty', 'trigger_price', 'budget',
       'weight_pct', 'stance', 'stance_label', 'score', 'strategy_version', 'stop_loss', 'targets', 'buy_zone',
       'reason', 'created_at', 'filled_at', 'filled_price', 'trade_id', 'target1_done', 'backup',
     ],
-    row: (o, i) => [
-      o.id, i, o.symbol, o.code ?? '', o.name ?? '', o.industry ?? '', o.orderType, o.status, o.qty ?? 0,
+    row: (o, i, sid) => [
+      sid, o.id, i, o.symbol, o.code ?? '', o.name ?? '', o.industry ?? '', o.orderType, o.status, o.qty ?? 0,
       o.triggerPrice ?? null, o.budget ?? 0, o.weightPct ?? null, o.stance ?? '', o.stanceLabel ?? '',
       o.score ?? null, o.strategyVersion ?? 1, o.stopLoss ?? null, JSON.stringify(o.targets || []),
       o.buyZone == null ? null : JSON.stringify(o.buyZone), o.reason ?? '', o.createdAt ?? 0,
@@ -318,10 +331,9 @@ const ENTITIES = [
   },
   {
     table: 'stock_paper_snapshots',
-    pk: 'date',
-    cols: ['date', 'ord', 'at', 'budget_total', 'total_assets', 'cash', 'market_value', 'total_pnl', 'return_pct'],
-    row: (s, i) => [
-      s.date, i, s.at ?? 0, s.budgetTotal ?? 0, s.totalAssets ?? 0, s.cash ?? 0, s.marketValue ?? 0,
+    cols: ['state_id', 'date', 'ord', 'at', 'budget_total', 'total_assets', 'cash', 'market_value', 'total_pnl', 'return_pct'],
+    row: (s, i, sid) => [
+      sid, s.date, i, s.at ?? 0, s.budgetTotal ?? 0, s.totalAssets ?? 0, s.cash ?? 0, s.marketValue ?? 0,
       s.totalPnl ?? 0, s.returnPct ?? 0,
     ],
     obj: (r) => ({
@@ -337,16 +349,14 @@ const ENTITIES = [
   },
   {
     table: 'stock_paper_capital_log',
-    pk: 'id',
-    cols: ['id', 'ord', 'date', 'amount', 'note', 'at'],
-    row: (c, i) => [c.id, i, c.date ?? '', c.amount ?? 0, c.note ?? '', c.at ?? 0],
+    cols: ['state_id', 'id', 'ord', 'date', 'amount', 'note', 'at'],
+    row: (c, i, sid) => [sid, c.id, i, c.date ?? '', c.amount ?? 0, c.note ?? '', c.at ?? 0],
     obj: (r) => ({ id: r.id, date: r.date, amount: Number(r.amount), note: r.note, at: Number(r.at) }),
   },
   {
     table: 'stock_evolve_runs',
-    pk: 'ord',
-    cols: ['ord', 'version', 'at', 'source', 'note', 'changes'],
-    row: (e, i) => [i, e.version ?? 1, e.at ?? 0, e.source ?? 'auto', e.note ?? '', JSON.stringify(e.changes || [])],
+    cols: ['state_id', 'ord', 'version', 'at', 'source', 'note', 'changes'],
+    row: (e, i, sid) => [sid, i, e.version ?? 1, e.at ?? 0, e.source ?? 'auto', e.note ?? '', JSON.stringify(e.changes || [])],
     obj: (r) => ({
       version: Number(r.version),
       at: Number(r.at),
@@ -401,9 +411,10 @@ export function pgConfig(env = process.env) {
 }
 
 /** 策略版本历史 → stock_strategy 行（当前策略单独存 stock_strategy_current：两者内容可能不同，分开才无损） */
-function strategyRows(doc) {
+function strategyRows(doc, stateId) {
   const hist = Array.isArray(doc.strategyHistory) ? doc.strategyHistory : []
   return hist.map((h, i) => ({
+    state_id: stateId,
     version: h.version,
     name: h.name ?? '',
     note: h.note ?? '',
@@ -419,6 +430,7 @@ function strategyRows(doc) {
 /**
  * 账本仓库：load() / save(doc) / init() / close()
  * 传 pool 可以复用连接池（测试）；不传自己建（关的时候 close() 收掉）。
+ * stateId 默认 'default' = 真账；测试传 `selftest-…` 隔离（所有读写都按 state_id 过滤，碰不到真账）。
  */
 export function createPgStateStore({ config = null, stateId = 'default', pool = null, historyKeep = HISTORY_KEEP } = {}) {
   const ownPool = !pool
@@ -435,11 +447,11 @@ export function createPgStateStore({ config = null, stateId = 'default', pool = 
     return ready
   }
 
-  /** 把各表拼回整本账（形状 = 前端 normalizeState 的输出） */
+  /** 把各表拼回整本账（形状 = 前端 normalizeState 的输出）；只读这个 state_id 的行 */
   async function assembleDoc(client = p) {
     const q = (sql, params) => client.query(sql, params)
 
-    const sRows = (await q('SELECT * FROM stock_strategy ORDER BY ord ASC, version ASC')).rows
+    const sRows = (await q('SELECT * FROM stock_strategy WHERE state_id = $1 ORDER BY ord ASC, version ASC', [stateId])).rows
     const curRow = (await q('SELECT * FROM stock_strategy_current WHERE id = $1', [stateId])).rows[0] || null
     const strategyFromRow = (r) => ({
       version: Number(r.version),
@@ -457,14 +469,14 @@ export function createPgStateStore({ config = null, stateId = 'default', pool = 
       .map((r) => ({ ...strategyFromRow(r), at: Number(r.at) }))
 
     // 顺序查（save 里拿的是事务里的单个 client，不能并发 query）
-    const ent = async (table) => (await q(`SELECT * FROM ${table} ORDER BY ord ASC`)).rows
+    const ent = async (table) => (await q(`SELECT * FROM ${table} WHERE state_id = $1 ORDER BY ord ASC`, [stateId])).rows
     const preds = await ent('stock_predictions')
     const trades = await ent('stock_paper_trades')
     const orders = await ent('stock_paper_orders')
     const snaps = await ent('stock_paper_snapshots')
     const caps = await ent('stock_paper_capital_log')
     const runs = await ent('stock_evolve_runs')
-    const watchRows = (await q('SELECT * FROM stock_watchlist ORDER BY ord ASC')).rows
+    const watchRows = await ent('stock_watchlist')
     const byTable = {
       stock_predictions: preds,
       stock_watchlist: watchRows,
@@ -485,7 +497,7 @@ export function createPgStateStore({ config = null, stateId = 'default', pool = 
       strategy,
       strategyHistory,
       predictions: mapped.stock_predictions,
-      watchlist: watchRows.map((r) => r.symbol),
+      watchlist: mapped.stock_watchlist,
       paperTrades: mapped.stock_paper_trades,
       paperOrders: mapped.stock_paper_orders,
       paperSnapshots: mapped.stock_paper_snapshots,
@@ -510,19 +522,39 @@ export function createPgStateStore({ config = null, stateId = 'default', pool = 
     }
   }
 
-  /** 把整本账拆进各表（调用方负责事务） */
-  async function writeDoc(client, doc) {
-    for (const def of ENTITIES) await client.query(`DELETE FROM ${def.table}`)
-    await client.query('DELETE FROM stock_strategy')
-    await client.query('DELETE FROM stock_strategy_current')
-    await client.query('DELETE FROM stock_paper_sim')
-    await client.query('DELETE FROM stock_auto_evolve')
+  /** 账本 → 各实体列表（和 ENTITIES 的表名对上；watchlist 是字符串数组也当一列） */
+  function entityLists(doc) {
+    return [
+      ['stock_predictions', Array.isArray(doc.predictions) ? doc.predictions : []],
+      ['stock_watchlist', Array.isArray(doc.watchlist) ? doc.watchlist : []],
+      ['stock_paper_trades', Array.isArray(doc.paperTrades) ? doc.paperTrades : []],
+      ['stock_paper_orders', Array.isArray(doc.paperOrders) ? doc.paperOrders : []],
+      ['stock_paper_snapshots', Array.isArray(doc.paperSnapshots) ? doc.paperSnapshots : []],
+      ['stock_paper_capital_log', Array.isArray(doc.paperCapitalLog) ? doc.paperCapitalLog : []],
+      ['stock_evolve_runs', Array.isArray(doc.autoEvolve?.log) ? doc.autoEvolve.log : []],
+    ]
+  }
 
-    for (const s of strategyRows(doc)) {
+  /** 把整本账拆进各表（调用方负责事务）；只动这个 state_id 的行 */
+  async function writeDoc(client, doc) {
+    for (const def of ENTITIES) await client.query(`DELETE FROM ${def.table} WHERE state_id = $1`, [stateId])
+    await client.query('DELETE FROM stock_strategy WHERE state_id = $1', [stateId])
+    await client.query('DELETE FROM stock_strategy_current WHERE id = $1', [stateId])
+    await client.query('DELETE FROM stock_paper_sim WHERE id = $1', [stateId])
+    await client.query('DELETE FROM stock_auto_evolve WHERE id = $1', [stateId])
+
+    const lists = new Map(entityLists(doc))
+    for (const def of ENTITIES) {
+      const insertSql = `INSERT INTO ${def.table} (${def.cols.join(', ')}) VALUES (${def.cols.map((_, i) => `$${i + 1}`).join(', ')})`
+      const list = lists.get(def.table) || []
+      for (let i = 0; i < list.length; i++) await client.query(insertSql, def.row(list[i], i, stateId))
+    }
+
+    for (const s of strategyRows(doc, stateId)) {
       await client.query(
-        `INSERT INTO stock_strategy (version, name, note, weights, thresholds, calibration, updated_at, at, ord)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-        [s.version, s.name, s.note, JSON.stringify(s.weights), JSON.stringify(s.thresholds), JSON.stringify(s.calibration), s.updated_at, s.at, s.ord]
+        `INSERT INTO stock_strategy (state_id, version, name, note, weights, thresholds, calibration, updated_at, at, ord)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+        [s.state_id, s.version, s.name, s.note, JSON.stringify(s.weights), JSON.stringify(s.thresholds), JSON.stringify(s.calibration), s.updated_at, s.at, s.ord]
       )
     }
 
@@ -535,14 +567,6 @@ export function createPgStateStore({ config = null, stateId = 'default', pool = 
       )
     }
 
-    for (const def of ENTITIES) {
-      const sql = `INSERT INTO ${def.table} (${def.cols.join(', ')}) VALUES (${def.cols.map((_, i) => `$${i + 1}`).join(', ')})`
-      for (const [table, list] of entityLists(doc)) {
-        if (table !== def.table) continue
-        for (let i = 0; i < list.length; i++) await client.query(sql, def.row(list[i], i))
-      }
-    }
-
     const sim = doc.paperSim || {}
     await client.query(
       `INSERT INTO stock_paper_sim (id, capital_total, max_positions, cash_reserve_pct, max_weight_pct, auto_trade, auto_date, auto_rounds, auto_cash)
@@ -552,19 +576,6 @@ export function createPgStateStore({ config = null, stateId = 'default', pool = 
 
     const evo = doc.autoEvolve || {}
     await client.query('INSERT INTO stock_auto_evolve (id, enabled, last_run_date) VALUES ($1,$2,$3)', [stateId, evo.enabled !== false, evo.lastRunDate ?? ''])
-  }
-
-  /** 账本 → 各实体列表（和 ENTITIES 的表名对上；watchlist 是字符串数组也当一列） */
-  function entityLists(doc) {
-    return [
-      ['stock_predictions', Array.isArray(doc.predictions) ? doc.predictions : []],
-      ['stock_watchlist', Array.isArray(doc.watchlist) ? doc.watchlist : []],
-      ['stock_paper_trades', Array.isArray(doc.paperTrades) ? doc.paperTrades : []],
-      ['stock_paper_orders', Array.isArray(doc.paperOrders) ? doc.paperOrders : []],
-      ['stock_paper_snapshots', Array.isArray(doc.paperSnapshots) ? doc.paperSnapshots : []],
-      ['stock_paper_capital_log', Array.isArray(doc.paperCapitalLog) ? doc.paperCapitalLog : []],
-      ['stock_evolve_runs', Array.isArray(doc.autoEvolve?.log) ? doc.autoEvolve.log : []],
-    ]
   }
 
   async function load() {

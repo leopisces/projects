@@ -268,7 +268,8 @@ test('手动点生成也算今日已建仓（自动买卖当天不再重复买�
 
 test('挂单触发（等突破 stop）：没持仓也能触发 —— 现价站上触发价就自动成交买入，没到不动，跳空按现价成交，成交后才变持仓', async () => {
   reset(1000)
-  // 复刻用户那笔：分众传媒 现价 5.53，等突破挂 5.74（压力位），止损 5.1，目标 5.78 / 6.6
+  // 分众传媒 现价 5.53，等突破挂 5.74（压力位），止损 5.1，目标 5.95 / 6.6
+  // （目标 1 必须过费用门槛：5.74 入 5.78 出只赚 4 元、往返费用 10.3 元 → 那种现在直接不做，见 tests/fees.test.mjs）
   screenState.rows = [
     {
       symbol: 'sz002027',
@@ -279,7 +280,7 @@ test('挂单触发（等突破 stop）：没持仓也能触发 —— 现价站�
       score: { total: 75 },
       tech: {
         ok: true,
-        plan: { stance: 'breakout_watch', label: '等突破', stopLoss: 5.1, targets: [5.78, 6.6], buyZone: null, triggerPrice: 5.74 },
+        plan: { stance: 'breakout_watch', label: '等突破', stopLoss: 5.1, targets: [5.95, 6.6], buyZone: null, triggerPrice: 5.74 },
         levels: { resistance: [5.74] },
       },
     },
@@ -316,8 +317,12 @@ test('挂单触发（等突破 stop）：没持仓也能触发 —— 现价站�
   assert.equal(paperSummary.value.positionCount, 1, '触发成交之后才有持仓')
   assert.equal(state.paperOrders.find((o) => o.symbol === 'sz002027').status, 'filled')
 
-  // 3) 成交后：涨到目标1 5.78（不足 200 股 → 全部止盈）
+  // 3) 成交后：5.78 还不到目标 1（5.95）→ 不卖
   paperQuotes.sz002027 = { price: 5.78, name: '分众传媒' }
+  assert.equal(applyAutoSells().length, 0, '5.78 只有 +0.7%，没到目标 1、也不够费用门槛 → 不卖')
+
+  // 4) 涨到目标1 5.95（扣掉往返费用净赚 10.7 元 = 1.9% > 门槛 1%；不足 200 股 → 全部止盈）
+  paperQuotes.sz002027 = { price: 5.95, name: '分众传媒' }
   const sells = applyAutoSells()
   assert.equal(sells.length, 1)
   assert.equal(sells[0].symbol, 'sz002027')
@@ -330,7 +335,7 @@ test('挂单触发（等突破 stop）：跳空直接高于触发价 → 按「�
   screenState.rows = [
     {
       symbol: 'sz002027', code: '002027', name: '分众传媒', industry: '广告营销', price: 5.53, score: { total: 75 },
-      tech: { ok: true, plan: { stance: 'breakout_watch', label: '等突破', stopLoss: 5.1, targets: [5.78, 6.6], buyZone: null, triggerPrice: 5.74 }, levels: { resistance: [5.74] } },
+      tech: { ok: true, plan: { stance: 'breakout_watch', label: '等突破', stopLoss: 5.1, targets: [5.95, 6.6], buyZone: null, triggerPrice: 5.74 }, levels: { resistance: [5.74] } },
     },
   ]
   await generateSimPortfolio({ capitalTotal: 1000, maxPositions: 10, now: THU })
@@ -354,9 +359,9 @@ const breakoutRow = (symbol, name, price, triggerPrice, stopLoss, targets, indus
 test('真实规则（资金冻结）：1000 元只挂得起 1 笔单 —— 579.01 冻结、可用 420.99，其余买得起 1 手的候选挂不出来', async () => {
   reset(1000)
   screenState.rows = [
-    breakoutRow('sz002027', '分众传媒', 5.53, 5.74, 5.1, [5.78, 6.6], '广告营销'),
+    breakoutRow('sz002027', '分众传媒', 5.53, 5.74, 5.1, [6.03, 6.6], '广告营销'),
     breakoutRow('sh600236', '桂冠电力', 9.75, 9.88, 9.19, [10.19, 10.34], '电力'),
-    breakoutRow('sh601600', '中国铝业', 7.76, 7.9, 7.2, [8.0, 9.15], '有色金属'),
+    breakoutRow('sh601600', '中国铝业', 7.76, 7.9, 7.2, [8.3, 9.15], '有色金属'),
   ]
   const plan = await generateSimPortfolio({ capitalTotal: 1000, maxPositions: 10, now: THU })
   assert.equal(plan.allocated, 579.01, '只挂得起优先级最高的分众传媒 1 手')
@@ -381,8 +386,8 @@ test('真实规则（资金冻结）：1000 元只挂得起 1 笔单 —— 579.
 test('真实规则（资金冻结）：跳空成交价高于冻结的触发价 → 没花掉的钱变少，剩余挂单冻结不够从后往前自动撤单', async () => {
   reset(1500)
   screenState.rows = [
-    breakoutRow('sz002027', '分众传媒', 5.53, 5.74, 5.1, [5.78, 6.6], '广告营销'),
-    breakoutRow('sh601600', '中国铝业', 7.76, 7.9, 7.2, [8.0, 9.15], '有色金属'),
+    breakoutRow('sz002027', '分众传媒', 5.53, 5.74, 5.1, [6.03, 6.6], '广告营销'),
+    breakoutRow('sh601600', '中国铝业', 7.76, 7.9, 7.2, [8.3, 9.15], '有色金属'),
   ]
   await generateSimPortfolio({ capitalTotal: 1500, maxPositions: 10, now: THU })
   const pend = state.paperOrders.filter((o) => o.status === 'pending')

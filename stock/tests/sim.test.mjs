@@ -547,7 +547,7 @@ test('资金冻结口径（真实规则）：1000 元只够铺底 1 手，其它
   const bk = (symbol, name, price, triggerPrice, industry, stance = 'breakout_watch') =>
     row({
       symbol, name, price, industry, score: 75,
-      plan: { stance, label: stance === 'avoid' ? '观望' : '等突破', triggerPrice, stopLoss: f2(price * 0.92), targets: [f2(price * 1.05), f2(price * 1.12)], buyZone: null },
+      plan: { stance, label: stance === 'avoid' ? '观望' : '等突破', triggerPrice, stopLoss: f2(price * 0.92), targets: [f2(triggerPrice * 1.05), f2(triggerPrice * 1.15)], buyZone: null },
     })
   const rows = [
     bk('sz002027', '分众传媒', 5.53, 5.74, '广告营销'),

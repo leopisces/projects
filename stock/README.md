@@ -116,7 +116,7 @@ stock/
 │   ├── components/         # ScreenView / StockRow / StockDetail / KlineChart / CurveChart /
 │   │                       # PredictionView / ReviewView / StrategyPanel / MarketStrip / WatchView
 │   ├── App.vue / main.js / styles.css
-├── tests/                  # node:test 298 条（含 deploy.test / pg-state 真实 PG 用例；结果可复现，大部分离线）
+├── tests/                  # node:test 308 条（含 fees / deploy / pg-state 真实 PG 用例；结果可复现，大部分离线）
 └── vite.config.js          # base './'；把 /api/* 挂到 dev 与 preview
 ```
 
