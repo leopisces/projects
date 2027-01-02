@@ -1,6 +1,8 @@
 <script setup>
+import Icon from './Icon.vue'
 import { computed, reactive, ref } from 'vue'
 import StockRow from './StockRow.vue'
+import TweenNum from './TweenNum.vue'
 import InfoTip from './InfoTip.vue'
 import { state, screenState, etfState, recommendState, loadScreen, loadEtf, loadRecommend, openDetail, loadPresetStrategy, saveStrategy, recordFromRow, hasPredictionToday, showToast, paperSummary } from '../store.js'
 import { PRESETS, FACTORS, REFERENCES, REF_BY_ID } from '../lib/screen.js'
@@ -74,6 +76,12 @@ function onChip(chip) {
 }
 const CHIP_GROUPS = ['value', 'direction', 'quality', 'discipline', 'size', 'toggle']
 const chipGroups = CHIP_GROUPS.map((g) => ({ id: g, chips: QUICK_CHIPS.filter((c) => c.group === g) }))
+// 筛选条默认只露前 8 个（首屏能看到列表），其余收进「更多筛选」
+const CHIP_FOLD = 8
+const showAllChips = ref(false)
+const allChips = computed(() => chipGroups.flatMap((g) => g.chips))
+const visibleChips = computed(() => (showAllChips.value ? allChips.value : allChips.value.slice(0, CHIP_FOLD)))
+const hiddenChipCount = computed(() => Math.max(0, allChips.value.length - CHIP_FOLD))
 function resetFilters() {
   Object.assign(filters, defaultFilters())
 }
@@ -107,62 +115,76 @@ async function onPredict(row) {
 
 
 <template>
-  <section class="view screen-page">
-    <!-- 报头（报纸头版式）：日期 · 栏目 · 策略 -->
-    <div class="sp-dateline">
-      <span class="num">{{ dateText }}</span>
-      <span class="sp-dl-mid">工作台 · 选股</span>
-      <span class="sp-dl-right">
-        策略 v{{ strategy.version }} · {{ strategy.name }}
-        <InfoTip
-          :text="isRecommend
-            ? '综合推荐 = A 股（因子选股）+ ETF（技术面买卖点）。排序先看买入时机（回踩到位 > 等回踩 > 震荡超跌 > 等突破 > 观望），同一档里 A 股按评分、ETF 按成交额交替排。越靠前越推荐，不是推荐买入。'
-            : isEtf
-              ? 'ETF 池：东财 ETF 按成交额取前 40 只，按技术面（MA20/MA60、布林、RSI、60 日涨幅）给买入区 / 止损 / 目标；排序 = 时机分档 → 成交额。'
-              : 'A 股：公开文献里的长期因子（质量 30 / 成长 20 / 估值 20 / 分红 15 / 趋势 15）打分排队；排序 = 买入时机分档 → 同档按评分，观望垫底。'"
-          label="选股口径"
-        />
-      </span>
-    </div>
-
-    <!-- 标题 = 今天最要紧的事（衬线大字） -->
-    <header class="sp-head">
-      <h2 class="sp-title">
-        今天 <b class="num">{{ rows.length }}</b> 只候选<template v-if="!isEtf">，<em><b class="num">{{ buyNowCount }}</b> 只回踩到位</em></template>
-      </h2>
-      <div class="sp-head-right">
-        <div class="sp-switch" role="tablist" aria-label="标的类型">
-          <button :class="{ on: market === 'recommend' }" @click="switchMarket('recommend')">综合</button>
-          <button :class="{ on: market === 'a' }" @click="switchMarket('a')">A 股</button>
-          <button :class="{ on: market === 'etf' }" @click="switchMarket('etf')">ETF</button>
+  <section class="view ed-page screen-page">
+    <div class="sp-top">
+      <div class="sp-bar">
+        <div>
+          <h2 class="sp-title"><Icon name="screen" :size="22" class="sp-title-ic" />选股</h2>
+          <p class="sp-sub">
+            {{ isRecommend ? '综合推荐（A 股 + ETF）' : isEtf ? 'ETF 池（技术面买卖点）' : 'A 股（因子选股）' }}，策略 v{{ strategy.version }} {{ strategy.name }}
+            <InfoTip
+              :text="isRecommend
+                ? '综合推荐 = A 股（因子选股）+ ETF（技术面买卖点）。排序先看买入时机（回踩到位 > 等回踩 > 震荡超跌 > 等突破 > 观望），同一档里 A 股按评分、ETF 按成交额交替排。越靠前越推荐，不是推荐买入。'
+                : isEtf
+                  ? 'ETF 池：东财 ETF 按成交额取前 40 只，按技术面（MA20/MA60、布林、RSI、60 日涨幅）给买入区 / 止损 / 目标；排序 = 时机分档 → 成交额。'
+                  : 'A 股：公开文献里的长期因子（质量 30 / 成长 20 / 估值 20 / 分红 15 / 趋势 15）打分排队；排序 = 买入时机分档 → 同档按评分，观望垫底。'"
+              label="选股口径"
+            />
+          </p>
         </div>
-        <button class="sp-refresh" :disabled="loading" @click="reload()">{{ loading ? '筛选中…' : '刷新' }}</button>
+        <div class="sp-bar-r">
+          <div class="sp-switch" role="group" aria-label="标的类型">
+            <button :class="{ on: market === 'recommend' }" @click="switchMarket('recommend')">综合</button>
+            <button :class="{ on: market === 'a' }" @click="switchMarket('a')">A 股</button>
+            <button :class="{ on: market === 'etf' }" @click="switchMarket('etf')">ETF</button>
+          </div>
+          <button class="sp-refresh" :disabled="loading" @click="reload()"><Icon name="refresh" :size="14" />{{ loading ? '筛选中…' : '刷新' }}</button>
+        </div>
       </div>
-    </header>
 
-    <!-- 签名细节：时机光谱 —— 一条按只数分段的横条，点一段就筛该时机 -->
-    <div class="sp-spectrum" v-if="stanceCounts.length" role="group" aria-label="按买入时机筛选">
-      <div class="sp-bars">
+      <!-- 骨架数字带：第一屏还在拉数据时占位 -->
+      <div class="sp-stats sp-stats-skel" v-if="loading && !rows.length" aria-hidden="true">
+        <div class="sp-stat" v-for="i in 4" :key="'ss' + i">
+          <span class="skel skel-label"></span>
+          <b class="skel skel-big"></b>
+        </div>
+      </div>
+
+      <!-- 数字带：候选 + 各买入时机只数（点一格即筛该时机） -->
+      <div class="sp-stats" v-if="rows.length" role="group" aria-label="按买入时机筛选">
+        <button class="sp-stat" :class="{ on: stanceFilter === 'all' }" :aria-pressed="stanceFilter === 'all'" @click="stanceFilter = 'all'">
+          <span>候选</span><b class="num"><TweenNum :value="rows.length" :delay="60" /><em class="sp-unit">只</em></b>
+          <span class="sp-statbar" aria-hidden="true"><i :style="{ transform: 'scaleX(1)' }"></i></span>
+        </button>
         <button
           v-for="s in stanceCounts"
           :key="s.stance"
-          class="sp-seg"
-          :class="['s-' + s.stance, { on: stanceFilter === s.stance, dim: stanceFilter !== 'all' && stanceFilter !== s.stance }]"
-          :style="{ flexGrow: Math.max(1, s.count) }"
+          class="sp-stat"
+          :class="['s-' + s.stance, { on: stanceFilter === s.stance }]"
           :title="`${s.label} ${s.count} 只（点一下只看这一档）`"
           :aria-pressed="stanceFilter === s.stance"
           @click="stanceFilter = stanceFilter === s.stance ? 'all' : s.stance"
-        ></button>
+        >
+          <span><i aria-hidden="true"></i>{{ s.label }}</span><b class="num"><TweenNum :value="s.count" :delay="120" /><em class="sp-unit">只</em></b>
+          <span class="sp-statbar" aria-hidden="true"><i :style="{ transform: 'scaleX(' + (rows.length ? s.count / rows.length : 0) + ')' }"></i></span>
+        </button>
       </div>
-      <div class="sp-legend">
-        <button
-          v-for="s in stanceCounts"
-          :key="'l-' + s.stance"
-          class="sp-key"
-          :class="['s-' + s.stance, { on: stanceFilter === s.stance }]"
-          @click="stanceFilter = stanceFilter === s.stance ? 'all' : s.stance"
-        ><i aria-hidden="true"></i>{{ s.label }} <b class="num">{{ s.count }}</b></button>
-        <button class="sp-key sp-key-all" :class="{ on: stanceFilter === 'all' }" @click="stanceFilter = 'all'">全部 <b class="num">{{ rows.length }}</b></button>
+
+      <!-- 时机光谱：按只数分段的细条（点一段也筛） -->
+      <div class="sp-spectrum" v-if="stanceCounts.length && rows.length" role="group" aria-label="时机占比">
+        <div class="sp-bars">
+          <button
+            v-for="s in stanceCounts"
+            :key="'bar-' + s.stance"
+            class="sp-seg"
+            :class="['s-' + s.stance, { on: stanceFilter === s.stance, dim: stanceFilter !== 'all' && stanceFilter !== s.stance }]"
+            :style="{ flexGrow: Math.max(1, s.count) }"
+            :title="`${s.label} ${s.count} 只`"
+            :aria-label="`${s.label} ${s.count} 只`"
+            :aria-pressed="stanceFilter === s.stance"
+            @click="stanceFilter = stanceFilter === s.stance ? 'all' : s.stance"
+          ></button>
+        </div>
       </div>
     </div>
 
@@ -175,17 +197,18 @@ async function onPredict(row) {
       <div class="sp-tools-row">
         <span class="sp-tools-label">筛选</span>
         <button class="sp-chip" :class="{ on: budgetOnly }" @click="budgetOnly = !budgetOnly" aria-pressed="budgetOnly">买得起 <b class="num">{{ affordableCount }}</b></button>
-        <template v-for="g in chipGroups" :key="g.id">
-          <button
-            v-for="c in g.chips"
-            :key="c.key + ':' + c.value"
-            class="sp-chip"
-            :class="{ on: chipActive(filters, c) }"
-            :title="c.hint"
-            :aria-pressed="chipActive(filters, c)"
-            @click="onChip(c)"
-          >{{ c.label }}</button>
-        </template>
+        <button
+          v-for="c in visibleChips"
+          :key="c.key + ':' + c.value"
+          class="sp-chip"
+          :class="{ on: chipActive(filters, c) }"
+          :title="c.hint"
+          :aria-pressed="chipActive(filters, c)"
+          @click="onChip(c)"
+        >{{ c.label }}</button>
+        <button v-if="hiddenChipCount" class="sp-chip sp-chip-more" :aria-expanded="showAllChips" @click="showAllChips = !showAllChips">
+          {{ showAllChips ? '收起筛选' : `更多筛选 +${hiddenChipCount}` }}
+        </button>
         <select class="sp-select" v-model="filters[QUICK_INDUSTRY_KEY]" aria-label="按行业筛选">
           <option value="">全部行业</option>
           <option v-for="it in industryOptions" :key="it.name" :value="it.name">{{ it.name }}（{{ it.count }}）</option>
@@ -269,7 +292,18 @@ async function onPredict(row) {
       </template>
     </div>
 
-    <div v-else-if="loading" class="empty"><p>正在拉取行情与财报 …</p></div>
+    <div v-else-if="loading" class="skel-list" aria-hidden="true">
+      <div class="skel-row" v-for="i in 7" :key="'sk' + i" :style="{ animationDelay: (i - 1) * 60 + 'ms' }">
+        <span class="skel skel-rank"></span>
+        <span class="skel-body">
+          <i class="skel skel-name" :style="{ width: 96 + ((i * 37) % 70) + 'px' }"></i>
+          <i class="skel skel-meta" :style="{ width: 160 + ((i * 53) % 120) + 'px' }"></i>
+        </span>
+        <span class="skel skel-price"></span>
+        <span class="skel skel-score"></span>
+        <span class="skel skel-btn"></span>
+      </div>
+    </div>
     <div v-else class="empty"><p>当前门槛下没有命中的股票。</p></div>
 
     <p class="fineprint" v-if="meta.updatedAt">数据时间 {{ fmtTime(meta.snapshotAt || meta.dataTime || meta.updatedAt) }} · 来源：东方财富</p>

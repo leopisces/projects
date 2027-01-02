@@ -10,6 +10,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createAiHandler } from './ai.mjs'
 import { ASSET_MIME, readSiteContent, watchNotesDir } from './content.mjs'
+import { sendMaybeGzip } from './compress.mjs'
 
 export function createSiteApi(options) {
   const rootDir = options.rootDir
@@ -83,7 +84,8 @@ export function createSiteApi(options) {
       res.statusCode = 200
       res.setHeader('Content-Type', 'application/json; charset=utf-8')
       res.setHeader('Cache-Control', 'no-store')
-      res.end(JSON.stringify(content))
+      // 整站数据很大（989 篇 ≈ 45 MB）：客户端支持就 gzip（约 11 MB）；不压缩语义不变
+      sendMaybeGzip(req, res, JSON.stringify(content))
     } catch (err) {
       res.statusCode = 500
       res.setHeader('Content-Type', 'application/json; charset=utf-8')

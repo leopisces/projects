@@ -31,3 +31,6 @@ Thumbs.db
 Desktop.ini
 .vscode/
 .idea/
+
+# ---- 设计技能本地产物（hallmark 抽签 log / salt，不入库）----
+.hallmark/

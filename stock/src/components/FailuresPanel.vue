@@ -28,7 +28,7 @@ const top = computed(() => failures.value.slice(0, 12))
         <div class="kpi"><span>失败笔数</span><b class="num">{{ summary.count }}</b></div>
         <div class="kpi"><span>平均亏损</span><b class="num down">{{ fmtPct(summary.avgLossPct) }}</b></div>
         <div class="kpi"><span>最大单笔亏损</span><b class="num down">{{ fmtPct(summary.worst?.lossPct) }}</b></div>
-        <div class="kpi"><span>来源</span><b class="num small">{{ Object.entries(summary.bySource).map(([k, v]) => `${k} ${v}`).join(' · ') }}</b></div>
+        <div class="kpi"><span>来源</span><b class="num small">{{ Object.entries(summary.bySource).map(([k, v]) => `${k} ${v}`).join(' / ') }}</b></div>
       </div>
 
       <h4>教训（规则化提炼，样本 ≥ 3 才下结论）</h4>
@@ -78,7 +78,7 @@ const top = computed(() => failures.value.slice(0, 12))
                 <small class="muted" v-if="f.pnl != null"><br />{{ fmtSignedMoney(f.pnl) }}</small>
               </td>
               <td>{{ f.reason }}</td>
-              <td><small class="muted">{{ f.stanceLabel || f.tags?.join(' · ') || '—' }}</small></td>
+              <td><small class="muted">{{ f.stanceLabel || f.tags?.join(' / ') || '—' }}</small></td>
             </tr>
           </tbody>
         </table>

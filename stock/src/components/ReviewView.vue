@@ -1,6 +1,10 @@
 <script setup>
+import Icon from './Icon.vue'
 import { computed } from 'vue'
 import CurveChart from './CurveChart.vue'
+import SectionHead from './SectionHead.vue'
+import TweenNum from './TweenNum.vue'
+import InfoTip from './InfoTip.vue'
 import StrategyPanel from './StrategyPanel.vue'
 import BacktestPanel from './BacktestPanel.vue'
 import FailuresPanel from './FailuresPanel.vue'
@@ -38,67 +42,77 @@ async function onImport(e) {
 </script>
 
 <template>
-  <section class="view">
-    <header class="view-head">
-      <div>
-        <h2>复盘校准</h2>
-        <p class="view-sub">系统决策（预测台账）× 真实走势（日 K 线）逐条对账：胜率、平均收益、回撤、因子归因，再据此改策略并记版本。</p>
-      </div>
-      <div class="view-actions">
-        <button class="btn btn-ghost" :disabled="reviews.loading" @click="loadReviews({ force: true })">
-          {{ reviews.loading ? '回填中…' : '用最新行情回填' }}
-        </button>
-      </div>
-    </header>
+  <section class="view ed-page">
+    <SectionHead no="05" label="复盘校准" icon="review">
+      <template #right>
+        <span class="num muted" v-if="reviews.updatedAt">回填 {{ fmtTime(reviews.updatedAt) }}</span>
+        <button class="sp-refresh" :disabled="reviews.loading" @click="loadReviews({ force: true })"><Icon name="refresh" :size="14" />{{ reviews.loading ? '回填中…' : '用最新行情回填' }}</button>
+      </template>
+      <template #title>
+        胜率 <b class="sec-num">{{ stats.winRate == null ? '—' : stats.winRate + '%' }}</b>，平均收益
+        <b class="sec-num" :class="pnlTone(stats.avgRet)">{{ stats.avgRet == null ? '—' : fmtPct(stats.avgRet) }}</b>
+      </template>
+      <p class="sec-lede">
+        系统决策（预测台账）× 真实走势（日 K 线）逐条对账：胜率、平均收益、回撤、因子归因，再据此改策略并记版本。
+        <InfoTip align="right" text="等权跟投曲线 = 把所有预测按记录日等权买入、按后续收盘价算的平均收益（不是你的真实账户收益）。样本量很小时统计噪声很大，别急着据此大改权重（过拟合风险）。" label="复盘口径" />
+      </p>
+    </SectionHead>
 
     <div v-if="reviews.error" class="error-box">复盘回填失败：{{ reviews.error }}</div>
 
-    <div class="kpi-grid">
-      <div class="kpi-card">
+    <div class="kpi-strip" v-if="reviews.loading && !reviews.stats?.total" aria-hidden="true">
+      <div class="kpi-cell" v-for="i in 6" :key="'rk' + i">
+        <span class="skel skel-label"></span>
+        <b class="skel skel-big"></b>
+        <span class="skel skel-meta"></span>
+      </div>
+    </div>
+    <div class="kpi-strip" v-else>
+      <div class="kpi-cell">
         <span class="k-label">已结算样本</span>
-        <b class="k-val num">{{ stats.closed ?? 0 }}</b>
+        <b class="k-val num"><TweenNum :value="stats.closed ?? 0" :delay="60" /></b>
         <span class="k-sub">跟踪中 {{ stats.open ?? 0 }} 条 · 共 {{ stats.total ?? 0 }} 条</span>
       </div>
-      <div class="kpi-card">
+      <div class="kpi-cell">
         <span class="k-label">胜率</span>
-        <b class="k-val num">{{ stats.winRate == null ? '—' : stats.winRate + '%' }}</b>
+        <b class="k-val num"><TweenNum v-if="stats.winRate != null" :value="stats.winRate" suffix="%" :delay="110" /><template v-else>—</template></b>
         <span class="k-sub">赢 {{ stats.wins ?? 0 }} · 亏 {{ stats.losses ?? 0 }} · 平 {{ stats.flats ?? 0 }}</span>
       </div>
-      <div class="kpi-card">
+      <div class="kpi-cell">
         <span class="k-label">平均收益（已结算）</span>
-        <b class="k-val num" :class="pnlTone(stats.avgRet)">{{ stats.avgRet == null ? '—' : fmtPct(stats.avgRet) }}</b>
+        <b class="k-val num" :class="pnlTone(stats.avgRet)"><TweenNum v-if="stats.avgRet != null" kind="pct" :digits="2" :value="stats.avgRet" :delay="160" /><template v-else>—</template></b>
         <span class="k-sub">中位 {{ stats.medianRet == null ? '—' : fmtPct(stats.medianRet) }} · 最好 {{ stats.best == null ? '—' : fmtPct(stats.best) }} / 最差 {{ stats.worst == null ? '—' : fmtPct(stats.worst) }}</span>
       </div>
-      <div class="kpi-card">
+      <div class="kpi-cell">
         <span class="k-label">盈亏比</span>
-        <b class="k-val num">{{ stats.payoff == null ? '—' : stats.payoff }}</b>
+        <b class="k-val num"><TweenNum v-if="stats.payoff != null" :digits="2" :value="stats.payoff" :delay="210" /><template v-else>—</template></b>
         <span class="k-sub">平均盈利 {{ stats.avgWin == null ? '—' : fmtPct(stats.avgWin) }} / 平均亏损 {{ stats.avgLoss == null ? '—' : fmtPct(stats.avgLoss) }}</span>
       </div>
-      <div class="kpi-card">
+      <div class="kpi-cell">
         <span class="k-label">平均最大回撤</span>
-        <b class="k-val num" :class="pnlTone(stats.avgMaxDrawdown)">{{ stats.avgMaxDrawdown == null ? '—' : fmtPct(stats.avgMaxDrawdown) }}</b>
+        <b class="k-val num" :class="pnlTone(stats.avgMaxDrawdown)"><TweenNum v-if="stats.avgMaxDrawdown != null" kind="pct" :digits="2" :value="stats.avgMaxDrawdown" :delay="260" /><template v-else>—</template></b>
         <span class="k-sub">平均期间最高 {{ stats.avgMaxGain == null ? '—' : fmtPct(stats.avgMaxGain) }} · 触目标 {{ stats.hitTargetRate == null ? '—' : stats.hitTargetRate + '%' }} / 触止损 {{ stats.hitStopRate == null ? '—' : stats.hitStopRate + '%' }}</span>
       </div>
-      <div class="kpi-card">
+      <div class="kpi-cell">
         <span class="k-label">跟踪中平均收益</span>
-        <b class="k-val num" :class="pnlTone(stats.openAvgRet)">{{ stats.openAvgRet == null ? '—' : fmtPct(stats.openAvgRet) }}</b>
+        <b class="k-val num" :class="pnlTone(stats.openAvgRet)"><TweenNum v-if="stats.openAvgRet != null" kind="pct" :digits="2" :value="stats.openAvgRet" :delay="310" /><template v-else>—</template></b>
         <span class="k-sub">{{ stats.open ?? 0 }} 条尚未到期（观察期默认 20 交易日）</span>
       </div>
     </div>
 
-    <section class="card">
-      <header class="card-head">
+    <section class="blk">
+      <header class="blk-head">
         <h3>等权跟投净值曲线</h3>
-        <span class="muted">把所有预测按记录日等权买入、按后续收盘价算的平均收益（不是你的真实账户收益）</span>
+        <span class="blk-note">把所有预测按记录日等权买入、按后续收盘价算的平均收益（不是你的真实账户收益）</span>
       </header>
       <CurveChart :points="reviews.curve" />
       <p class="fineprint" v-if="reviews.curve.length">最新一天平均收益 {{ fmtPct(reviews.curve[reviews.curve.length - 1].retPct) }}，参与 {{ reviews.curve[reviews.curve.length - 1].active }} 条预测。</p>
     </section>
 
-    <section class="card">
-      <header class="card-head">
+    <section class="blk">
+      <header class="blk-head">
         <h3>策略校准建议</h3>
-        <span class="muted">由归因统计自动生成；开者「系统自进化」会据此自动微调策略（可关）</span>
+        <span class="blk-note">由归因统计自动生成；开者「系统自进化」会据此自动微调策略（可关）</span>
       </header>
       <ul class="suggest-list">
         <li v-for="(s, i) in reviews.suggestions" :key="i">{{ s }}</li>
@@ -106,10 +120,10 @@ async function onImport(e) {
     </section>
 
     <!-- 预测偏差（实际 − 预测）→ 喂给系统自进化 -->
-    <section class="card">
-      <header class="card-head">
-        <h3>预测偏差校准 <span class="muted">（实际 − 预测；偏差就是调策略的依据）</span></h3>
-        <span class="muted">{{ fc.n || 0 }} 个带走势判断的已结算样本</span>
+    <section class="blk">
+      <header class="blk-head">
+        <h3>预测偏差校准 <span class="blk-note">（实际 − 预测；偏差就是调策略的依据）</span></h3>
+        <span class="blk-note">{{ fc.n || 0 }} 个带走势判断的已结算样本</span>
       </header>
       <dl class="levels-grid num" v-if="fc.n">
         <div><dt>平均预测收益</dt><dd>{{ signedPct(fc.avgExpected) }}%</dd></div>
@@ -127,8 +141,8 @@ async function onImport(e) {
     </section>
 
     <!-- 系统自进化：反馈 → 自动微调策略 → 新版本 -->
-    <section class="card">
-      <header class="card-head">
+    <section class="blk">
+      <header class="blk-head">
         <h3>系统自进化 <span class="chip" :class="evo.enabled ? 'bull' : 'flat'">{{ evo.enabled ? '开 · 自动升级' : '关 · 只给建议' }}</span></h3>
         <label class="auto-trade-field" title="开：复盘出反馈就自动微调策略（预测校准 / 权重 / 门槛）并升版本；关：只给校准建议，手动改">
           <input type="checkbox" :checked="evo.enabled" @change="onEvolveToggle" aria-label="系统自进化" />
@@ -159,9 +173,9 @@ async function onImport(e) {
       </details>
     </section>
 
-    <section class="card">
-      <header class="card-head">
-        <h3>因子归因 <span class="muted">（带某个理由的预测，后来表现如何）</span></h3>
+    <section class="blk">
+      <header class="blk-head">
+        <h3>因子归因 <span class="blk-note">（带某个理由的预测，后来表现如何）</span></h3>
       </header>
       <div class="table-wrap" v-if="tags.length">
         <table class="data-table">
@@ -184,10 +198,10 @@ async function onImport(e) {
       <p class="fineprint">样本量很小时（&lt; 5 个）统计噪声很大，别急着据此大改权重 —— 这也是文献里反复提醒的过拟合风险（Novy-Marx &amp; Velikov, 2016）。</p>
     </section>
 
-    <section class="card">
-      <header class="card-head">
+    <section class="blk">
+      <header class="blk-head">
         <h3>按策略版本表现</h3>
-        <span class="muted">改了策略之后，新版预测的表现能直接对比</span>
+        <span class="blk-note">改了策略之后，新版预测的表现能直接对比</span>
       </header>
       <div class="table-wrap" v-if="versions.length">
         <table class="data-table">
@@ -211,9 +225,9 @@ async function onImport(e) {
     </section>
 
     <!-- 模拟账户验证：100 万模拟盘按买入时机 / 策略版本归因 → 策略改得对不对看这里 -->
-    <section class="card">
-      <header class="card-head">
-        <h3>模拟账户验证 <span class="muted">（模拟盘按买入时机 / 策略版本归因 —— 验证策略、及时调整）</span></h3>
+    <section class="blk">
+      <header class="blk-head">
+        <h3>模拟账户验证 <span class="blk-note">（模拟盘按买入时机 / 策略版本归因 —— 验证策略、及时调整）</span></h3>
         <span class="muted num" v-if="paperAcct.capitalTotal">
           总资金 {{ fmtNumber(paperAcct.capitalTotal, 0) }} · 总资产 {{ fmtNumber(paperAcct.totalAssets) }} · 总收益率
           <b :class="pnlTone(paperAcct.returnPct)">{{ fmtPct(paperAcct.returnPct) }}</b>
@@ -278,16 +292,25 @@ async function onImport(e) {
       </p>
     </section>
 
-    <BacktestPanel />
+    <details class="blk ed-details">
+      <summary>历史回测 <span class="blk-note">用过去一年日 K 回放同一套规则</span></summary>
+      <BacktestPanel />
+    </details>
 
-    <FailuresPanel />
+    <details class="blk ed-details">
+      <summary>失败案例与教训 <span class="blk-note">亏在哪、下次怎么避开</span></summary>
+      <FailuresPanel />
+    </details>
 
-    <StrategyPanel />
+    <details class="blk ed-details">
+      <summary>策略校准 <span class="blk-note">改权重 / 门槛 / 模板，存为新版本再对比</span></summary>
+      <StrategyPanel />
+    </details>
 
-    <section class="card">
-      <header class="card-head">
+    <section class="blk">
+      <header class="blk-head">
         <h3>数据备份</h3>
-        <span class="muted">策略、预测台账、自选股、模拟账户只存在 PostgreSQL（stock 库），浏览器不留副本；换机器 / 重装前也可导出 JSON 备份</span>
+        <span class="blk-note">策略、预测台账、自选股、模拟账户只存在 PostgreSQL（stock 库），浏览器不留副本；换机器 / 重装前也可导出 JSON 备份</span>
       </header>
       <div class="backup-row">
         <button class="btn btn-ghost" @click="downloadBackup()">导出 JSON 备份</button>

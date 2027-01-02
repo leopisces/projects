@@ -51,8 +51,8 @@ const chart = computed(() => {
   <div class="curve" v-if="chart.ok">
     <svg :viewBox="`0 0 ${chart.width} ${chart.height}`" class="curve-svg" role="img" aria-label="预测等权净值曲线">
       <line class="c-zero" x1="0" :x2="chart.width - 50" :y1="chart.zeroY" :y2="chart.zeroY" />
-      <path class="c-area" :d="chart.area" :class="chart.tone" />
-      <path class="c-line" :d="chart.path" :class="chart.tone" />
+      <path class="c-area" :d="chart.area" :class="chart.tone" pathLength="1" />
+      <path class="c-line c-draw" :d="chart.path" :class="chart.tone" pathLength="1" />
       <text class="c-y" :x="chart.width - 46" :y="chart.maxY + 4">{{ chart.maxLabel }}</text>
       <text class="c-y" :x="chart.width - 46" :y="chart.zeroY + 4">0.00%</text>
       <text class="c-y" :x="chart.width - 46" :y="chart.minY + 4">{{ chart.minLabel }}</text>

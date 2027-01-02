@@ -82,10 +82,14 @@ const FINGER = [
       <b class="sp-price num">{{ fmtNumber(row.price, 2) }}</b>
       <span class="sp-chg num" :class="pnlTone(row.changePct)">{{ fmtPct(row.changePct) }}</span>
     </div>
-    <div class="sp-score num" v-if="score">
-      <b>{{ score.total.toFixed(1) }}</b>
-      <span class="sp-scorebar" aria-hidden="true"><i :style="{ transform: 'scaleX(' + Math.max(0, Math.min(100, score.total)) / 100 + ')' }"></i></span>
+    <!-- 评分列：没有评分（ETF）也占位，保证每行 5 列严格对齐 -->
+    <div class="sp-score num">
+      <template v-if="score">
+        <b>{{ score.total.toFixed(1) }}</b>
+        <span class="sp-scorebar" aria-hidden="true"><i :style="{ transform: 'scaleX(' + Math.max(0, Math.min(100, score.total)) / 100 + ')' }"></i></span>
+      </template>
     </div>
     <button v-if="showPredict" class="sp-btn" :class="{ done: predicted }" @click.stop="emit('predict', row)">{{ predicted ? '已记录' : '记入预测' }}</button>
+    <span v-else class="sp-btn-holder" aria-hidden="true"></span>
   </li>
 </template>

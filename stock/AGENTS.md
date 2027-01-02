@@ -53,7 +53,7 @@ stock/
 │   ├── format.js             # 数字/金额/百分比/时间格式化、round、toNum（null → 缺失）、pnlTone（红涨绿跌）
 │   └── codes.js              # 股票代码归一（sh/sz）、secid、市场推断（北交所不入范围）
 ├── src/store.js              # 响应式状态：策略、预测、复盘（拉 kline 回填）、自选、详情、toast + 账本同步（initPersistence 拉 /api/state；persist → 500ms 防抖 PUT /api/state，失败 5s 重试；syncState）
-├── src/App.vue               # 壳：masthead（搜索）+ MarketStrip + 4 个 tab + 详情 overlay + toast + 免责声明
+├── src/App.vue               # 壳：masthead（搜索）+ MarketStrip + 吸顶目录 .toc + 六个栏目同页（01 选股 → 06 自选）+ 详情 overlay + toast + 免责声明
 ├── src/components/
 │   ├── ScreenView.vue        # 选股：模板、命中数、权重、文献依据面板、列表
 │   ├── StockRow.vue          # 列表行（选股 / 自选共用）：排名、价格、评分条、ROE/PE/股息/市值、标签、记入预测
@@ -213,7 +213,7 @@ Stop-ScheduledTask -TaskName STOCK; Start-ScheduledTask -TaskName STOCK  # 或�
 | `src/components/StockRow.vue` | 选股 / 自选共用一行；`predicted` 控制「今日已记录」；`@select` 开详情、`@predict` 记预测 |
 | `src/components/StrategyPanel.vue` | 本地 `form` 与 `state.strategy` 同步（`watch` deep）；选模板只填表单不保存；保存必须写原因（`note`）→ `saveStrategy` → 选股/自选自动重拉；版本历史带各版复盘表现（`reviews.stats.byVersion`） |
 | `src/components/StockDetail.vue` | overlay 全屏；数据来自 `detailState`（`/api/stock`）；K 线用 `KlineChart`（`buildChart` 720×250 viewBox）；基本面 12 格；因子得分条；公告外链；文献折叠块 |
-| 视觉 | 冷白纸 `#f3f4f1` + 白卡 + 墨 `#131a22` + 墨蓝强调 `#1d4e89` + 红涨 `#c2352c` / 绿跌 `#0b7a55`；等宽数字 `--font-num` + `tabular-nums`；卡片阴影极轻；tab 下划线；圆角只用 `--r-*`；`<=680px` 列表行改成两行栅格（`grid-template-areas`） |
+| 视觉 | 报纸头版编辑式：纸 `#f8f6f1` + 墨 `#12161c` + 一处墨蓝 `#1d4e89` + 红涨 `#c2352c` / 绿跌 `#0b7a55`；衬线大标题 `--font-serif` + 等宽数字 `--font-num`（`tabular-nums`）；**不再用 tab 切换**——六个栏目（01 选股 / 02 体系 / 03 模拟账户 / 04 预测台账 / 05 复盘校准 / 06 自选）排在同一页，顶部吸顶目录 `.toc` 锚点跳转 + 滚动跟随高亮（`App.vue` 的 `sections` + `onScrollSpy`）；每个栏目 `src/components/SectionHead.vue`（栏目号 + 栏目名 + 衬线大标题 + 导语），内容用细线分块 `.blk` / KPI 数字带 `.kpi-strip` / 折叠块 `.ed-details`，长说明收进 `i` 气泡；栏目签名细节：选股=时机光谱、预测台账=状态光谱 `.pl-*`、体系=五步编号阶梯 `.sys-steps`；`tests/editorial.test.mjs` 守着；圆角只用 `--r-*`；`<=860px` 目录换行、列表行改单列 |
 
 ## ANTI-PATTERNS
 - 在组件里自己算分数/门槛（必须走 `screen.js` 的 `scoreRow` / `passesThresholds`），或 server 另写一套筛选。

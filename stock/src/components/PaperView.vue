@@ -1,6 +1,10 @@
 <script setup>
+import Icon from './Icon.vue'
 import { computed, onMounted, ref } from 'vue'
 import CurveChart from './CurveChart.vue'
+import SectionHead from './SectionHead.vue'
+import TweenNum from './TweenNum.vue'
+import InfoTip from './InfoTip.vue'
 import LiveNum from './LiveNum.vue'
 import {
   state,
@@ -49,7 +53,7 @@ function preOrderTag(o) {
   if (!(at > 0)) return ''
   const d = new Date(at)
   const dayStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
-  return orderTradingDay(at) > dayStart ? ' · 预埋（下一交易日生效）' : ''
+  return orderTradingDay(at) > dayStart ? '，预埋（下一交易日生效）' : ''
 }
 /** 今日未参与的候选：按代码去重（同一只多轮重新生成过只留最近一轮的原因）+ 只留今天的 —— 旧 localStorage 攒下来的重复 skipped 也不再多列 */
 const skippedOrders = computed(() => todaySkippedOrders(state.paperOrders))
@@ -73,7 +77,7 @@ const CAPITAL_MAX = 100000000
 const capitalChip = (c) => (c >= 10000 ? `${fmtNumber(c / 10000, 0)} 万` : `${fmtNumber(c, 0)} 元`)
 const MAX_POS_MIN = 1
 const MAX_POS_MAX = 100
-const typeLabel = { market: '市价 · 立即成交', limit: '限价 · 等回踩', stop: '突破 · 等站上' }
+const typeLabel = { market: '市价，立即成交', limit: '限价（等回踩）', stop: '突破（等站上）' }
 
 function priceOf(symbol) {
   return paperQuotes[symbol]?.price ?? null
@@ -215,33 +219,47 @@ onMounted(() => {
 </script>
 
 <template>
-  <section class="view">
-    <header class="view-head">
-      <div>
-        <h2>模拟账户 <span class="chip">总资金 {{ fmtNumber(state.paperSim.capitalTotal, 0) }} 元</span></h2>
-        <p class="view-sub">
-          用 {{ fmtNumber(state.paperSim.capitalTotal, 0) }} 元模拟盘<b>验证策略</b>：<b>资金自适应</b> —— 按推荐优先级逐只先买 1 手铺底（买得起才买，不固定只数），
-          剩余资金再按评分加权加仓（单只上限 {{ state.paperSim.maxWeightPct }}%、尽量留 {{ state.paperSim.cashReservePct }}% 现金；小资金自动让出缓冲）；
-          <b>全自动</b>：默认打开<b>自动买卖</b>，交易日 9:15 后自动按今日选股找买卖点下单（回踩到位→市价买；等回踩→挂限价；等突破→挂突破单；观望→不参与），
-          挂单由行情自动触发成交，持仓按规则<b>自动卖出</b>（现价≤止损→清仓，≥目标1→减半止盈，≥目标2→清仓），卖出回款当天自动再找买点（最多 3 轮）。
-          <b>费用门槛</b>：到目标 1 扣掉往返手续费（佣金最低 5 元/笔 × 2 + 印花税 + 过户费）后净赚不到本金 1% 的，<b>不买也不卖</b>（5.74 入 5.78 出只赚 4 元、手续费 10.3 元那种不做）。
-          保持页面开着即可，不用点任何按钮；纯模拟，不接券商、不下单；交易时段每 5 秒自动刷新行情。
-        </p>
-        <p class="degrade-note" v-if="feeBurdenNote">{{ feeBurdenNote }}</p>
-      </div>
-      <div class="view-actions">
-        <button class="btn btn-ghost" :disabled="paperState.loading || screenState.loading" @click="onGenerate" title="自动买卖是默认开着的；这个按钮只是立即手动跑一次（等价于自动那一轮）">
-          {{ paperState.loading || screenState.loading ? '生成中…' : '立即按今日选股生成' }}
-        </button>
-        <button class="btn btn-ghost" :disabled="paperState.loading" @click="loadPaperQuotes({ force: true })">
-          {{ paperState.loading ? '刷新中…' : '刷新行情' }}
-        </button>
-      </div>
-    </header>
+  <section class="view ed-page">
+    <SectionHead no="03" label="模拟账户" icon="paper">
+      <template #right>
+        <span class="live-tag warn" v-if="hasAccount && paperLive.error" :title="paperLive.error">
+          <i class="live-dot" />实时行情不可用：{{ paperLive.error }}（已降级到缓存行情）
+        </span>
+        <span class="live-tag" :class="session.tone" v-else-if="hasAccount" :title="`当前市况：${session.label}${session.next ? `，下一节点 ${session.next.at} ${session.next.label}` : ''}（A 股交易时间表；下个交易日按跳周末推算，未接节假日日历）`">
+          <i class="live-dot" />{{ session.label }}，{{ liveOpen ? '实时行情每 5 秒' : '收盘价（每 30 秒检查一次）' }}<template v-if="liveAt">，{{ fmtClock(liveAt) }}</template>
+        </span>
+        <button class="sp-refresh" :disabled="paperState.loading" @click="loadPaperQuotes({ force: true })"><Icon name="refresh" :size="14" />{{ paperState.loading ? '刷新中…' : '刷新行情' }}</button>
+      </template>
 
-    <div class="sim-config">
-      <label class="capital-field" title="手动输入任意金额，或点右边常用金额；改总资金 = 入金 / 出金（会影响可用资金与总收益率）">
-        总资金
+      <template #title>
+        <template v-if="hasAccount">总资产 <TweenNum class="sec-num" :value="summary.totalAssets" :digits="2" :duration="1100" /> 元</template>
+        <template v-else>模拟账户还是空的</template>
+      </template>
+
+      <p class="sec-facts num" v-if="hasAccount">
+        <span>总盈亏 <TweenNum kind="signed" :digits="2" :value="summary.totalPnl" /></span>
+        <span>总收益率 <TweenNum kind="pct" :digits="2" :value="summary.returnPct" /></span>
+        <span v-if="day">当日盈亏 <LiveNum kind="signed" :value="day.pnl" :tone="pnlTone(day.pnl)" />（{{ day.date }} vs {{ day.prevDate }}）</span>
+      </p>
+
+      <p class="sec-lede">
+        用 {{ fmtNumber(state.paperSim.capitalTotal, 0) }} 元模拟盘验证策略：买法资金自适应、默认全自动买卖、到目标 1 净赚不到本金 1% 的不做。
+        <InfoTip
+          align="right"
+          :text="`资金自适应：按推荐优先级逐只先买 1 手铺底（买得起才买，不固定只数），剩余资金再按评分加权加仓（单只上限 ${state.paperSim.maxWeightPct}%、尽量留 ${state.paperSim.cashReservePct}% 现金；小资金自动让出缓冲）。
+全自动：交易日 9:15 后自动按今日选股找买卖点下单（回踩到位→市价买；等回踩→挂限价；等突破→挂突破单；观望→不参与），挂单由行情自动触发成交，持仓按规则自动卖出（现价≤止损→清仓，≥目标1→减半止盈，≥目标2→清仓），卖出回款当天自动再找买点（最多 3 轮）。
+费用门槛：到目标 1 扣掉往返手续费（佣金最低 5 元/笔 × 2 + 印花税 + 过户费）后净赚不到本金 1% 的，不买也不卖。
+保持页面开着即可，不用点任何按钮；纯模拟，不接券商、不下单；交易时段每 5 秒自动刷新行情。`"
+          label="模拟账户玩法"
+        />
+      </p>
+      <p class="degrade-note" v-if="feeBurdenNote">{{ feeBurdenNote }}</p>
+    </SectionHead>
+
+    <!-- 工具条：总资金 / 最多只数 / 追加资金 / 自动买卖（细线一行，不占版面） -->
+    <div class="pp-tools">
+      <div class="pp-tools-row">
+        <span class="pp-label">总资金</span>
         <input
           class="capital-input num"
           type="number"
@@ -251,24 +269,22 @@ onMounted(() => {
           step="10000"
           inputmode="numeric"
           aria-label="模拟总资金（元）"
+          title="手动输入任意金额，或点右边常用金额；改总资金 = 入金 / 出金（会影响可用资金与总收益率）"
           @change="onCapitalChange"
           @keyup.enter="$event.target.blur()"
         />
-        元
-      </label>
-      <span class="capital-chips" role="group" aria-label="常用总资金">
-        <button
-          v-for="c in capitalOptions"
-          :key="c"
-          class="preset"
-          :class="{ on: state.paperSim.capitalTotal === c }"
-          @click="pickCapital(c)"
-        >{{ capitalChip(c) }}</button>
-      </span>
-      <label title="只是「最多买几只」的上限（1~100）；实际买几只由资金和每只 1 手的价格自动决定">
-        最多只数
+        <span class="capital-chips" role="group" aria-label="常用总资金">
+          <button
+            v-for="c in capitalOptions"
+            :key="c"
+            class="sp-chip"
+            :class="{ on: state.paperSim.capitalTotal === c }"
+            @click="pickCapital(c)"
+          >{{ capitalChip(c) }}</button>
+        </span>
+        <span class="pp-label">最多</span>
         <input
-          class="capital-input num"
+          class="capital-input num pp-narrow"
           type="number"
           :value="state.paperSim.maxPositions"
           :min="MAX_POS_MIN"
@@ -276,89 +292,69 @@ onMounted(() => {
           step="1"
           inputmode="numeric"
           aria-label="最多只数（1~100）"
+          title="只是「最多买几只」的上限（1~100）；实际买几只由资金和每只 1 手的价格自动决定"
           @change="onMaxPositionsChange"
           @keyup.enter="$event.target.blur()"
         />
-        只
-      </label>
-      <span class="capital-add" title="追加资金 = 入金：总资金和可用资金一起加，资金流水里记一笔「追加资金」（真实记录）；自动买卖会把新资金按今日选股买进去">
-        <input
-          class="capital-input num"
-          type="number"
-          min="1"
-          step="1000"
-          v-model.number="addAmount"
-          placeholder="追加金额"
-          aria-label="追加资金（元）"
-          @keyup.enter="onAddCapital"
-        />
-        <button class="btn btn-ghost btn-sm" @click="onAddCapital">追加资金</button>
-      </span>
-      <label class="auto-trade-field" title="开（默认）：一键都不用点 —— 交易日 9:15 后自动按今日选股找买卖点买入、行情自动触发挂单、持仓到止损/目标自动卖出、卖出回款后自动再找买点（当天最多 3 轮）。保持页面开着即可">
-        <input type="checkbox" :checked="state.paperSim.autoTrade" @change="onAutoToggle" aria-label="自动买卖" />
-        <span>自动买卖<b v-if="state.paperSim.autoTrade"> · 开</b><b v-else class="muted"> · 关</b></span>
-      </label>
-      <button class="link-btn" v-if="hasAccount" @click="onClear">清空模拟账户</button>
-      <span class="auto-note" :class="{ on: state.paperSim.autoTrade }">{{ autoNote }}</span>
-      <span class="live-tag warn" v-if="hasAccount && paperLive.error" :title="paperLive.error">
-        <i class="live-dot" />实时行情不可用：{{ paperLive.error }}（已降级到缓存行情）
-      </span>
-      <span class="live-tag" :class="session.tone" v-else-if="hasAccount" :title="`当前市况：${session.label}${session.next ? ` · 下一节点 ${session.next.at} ${session.next.label}` : ''}（A 股交易时间表；下个交易日按跳周末推算，未接节假日日历）`">
-        <i class="live-dot" />
-        {{ session.label }} · {{ liveOpen ? '实时行情每 5 秒' : '收盘价（每 30 秒检查一次）' }}<template v-if="liveAt"> · {{ fmtClock(liveAt) }}</template>
-      </span>
-      <span class="muted num" v-if="paperState.updatedAt" :title="`行情数据时间 ${fmtTime(quoteDataTime)}；本页最近一次抓取 ${fmtTime(paperState.updatedAt)}`">行情数据时间 {{ fmtTime(quoteDataTime) }}<template v-if="paperState.updatedAt && quoteDataTime && quoteDataTime !== paperState.updatedAt"> · 刷新 {{ fmtTime(paperState.updatedAt) }}</template></span>
-      <span class="muted" v-if="filledCount">已成交 {{ filledCount }} 笔</span>
+        <span class="pp-label">只</span>
+        <span class="capital-add" title="追加资金 = 入金：总资金和可用资金一起加，资金流水里记一笔「追加资金」（真实记录）；自动买卖会把新资金按今日选股买进去">
+          <input
+            class="capital-input num pp-narrow"
+            type="number"
+            min="1"
+            step="1000"
+            v-model.number="addAmount"
+            placeholder="追加金额"
+            aria-label="追加资金（元）"
+            @keyup.enter="onAddCapital"
+          />
+          <button class="sp-chip" @click="onAddCapital">追加资金</button>
+        </span>
+      </div>
+      <div class="pp-tools-row">
+        <label class="auto-trade-field" title="开（默认）：一键都不用点 —— 交易日 9:15 后自动按今日选股找买卖点买入、行情自动触发挂单、持仓到止损/目标自动卖出、卖出回款后自动再找买点（当天最多 3 轮）。保持页面开着即可">
+          <input type="checkbox" :checked="state.paperSim.autoTrade" @change="onAutoToggle" aria-label="自动买卖" />
+          <span>自动买卖<b v-if="state.paperSim.autoTrade">：开</b><b v-else class="muted">：关</b></span>
+        </label>
+        <button
+          class="sp-chip"
+          :disabled="paperState.loading || screenState.loading"
+          @click="onGenerate"
+          title="自动买卖是默认开着的；这个按钮只是立即手动跑一次（等价于自动那一轮）"
+        >{{ paperState.loading || screenState.loading ? '生成中…' : '立即按今日选股生成' }}</button>
+        <button class="sp-clear" v-if="hasAccount" @click="onClear">清空模拟账户</button>
+        <span class="auto-note" :class="{ on: state.paperSim.autoTrade }">{{ autoNote }}</span>
+        <span class="muted num pp-meta" v-if="paperState.updatedAt" :title="`行情数据时间 ${fmtTime(quoteDataTime)}；本页最近一次抓取 ${fmtTime(paperState.updatedAt)}`">行情数据时间 {{ fmtTime(quoteDataTime) }}<template v-if="quoteDataTime && quoteDataTime !== paperState.updatedAt">（刷新 {{ fmtTime(paperState.updatedAt) }}）</template></span>
+        <span class="muted pp-meta" v-if="filledCount">已成交 {{ filledCount }} 笔</span>
+      </div>
     </div>
 
     <p class="error-box" v-if="paperState.error">模拟账户行情获取失败：{{ paperState.error }}</p>
 
-    <!-- 资产总览（同花顺式：总资产 / 可用资金 / 持仓市值 / 盈亏） -->
-    <div class="asset-card" v-if="hasAccount">
-      <div class="asset-main">
-        <span class="k-label">总资产（元）</span>
-        <LiveNum class="asset-total" :value="summary.totalAssets" :digits="2" />
-        <span class="asset-sub">
-          <span>总盈亏 <LiveNum kind="signed" :value="summary.totalPnl" :tone="pnlTone(summary.totalPnl)" /></span>
-          <span>总收益率 <LiveNum kind="pct" :value="summary.returnPct" :tone="pnlTone(summary.returnPct)" /></span>
-          <span v-if="day">当日盈亏 <LiveNum kind="signed" :value="day.pnl" :tone="pnlTone(day.pnl)" />（{{ day.date }} vs {{ day.prevDate }}）</span>
-        </span>
-      </div>
-      <dl class="asset-facts num">
-        <div><dt>持仓市值</dt><dd><LiveNum :value="summary.marketValue" /></dd></div>
-        <div><dt>可用资金</dt><dd><LiveNum :value="summary.cash" /></dd></div>
-        <div><dt>持仓成本</dt><dd><LiveNum :value="summary.cost" /></dd></div>
-        <div><dt>浮动盈亏</dt><dd><LiveNum kind="signed" :value="summary.unrealized" :tone="pnlTone(summary.unrealized)" /></dd></div>
-        <div><dt>已实现盈亏</dt><dd><LiveNum kind="signed" :value="summary.realized" :tone="pnlTone(summary.realized)" /></dd></div>
-        <div><dt>手续费合计</dt><dd>{{ fmtMoney(summary.fees) }}</dd></div>
-        <div><dt>总资金</dt><dd>{{ fmtNumber(summary.capitalTotal) }}</dd></div>
-        <div><dt>冻结资金 / 可用</dt><dd>{{ fmtNumber(summary.frozen) }} / {{ fmtNumber(summary.cash) }}</dd></div>
-        <div><dt>持仓 / 挂单</dt><dd>{{ summary.positionCount }} 只 / {{ summary.pendingCount }} 笔</dd></div>
-      </dl>
-    </div>
+    <!-- 资产总览（同花顺口径）：平铺细线数字带 -->
+    <dl class="asset-facts num pp-facts" v-if="hasAccount">
+      <div><dt>持仓市值</dt><dd><TweenNum :value="summary.marketValue" :digits="2" /></dd></div>
+      <div><dt>可用资金</dt><dd><TweenNum :value="summary.cash" :digits="2" /></dd></div>
+      <div><dt>持仓成本</dt><dd><TweenNum :value="summary.cost" :digits="2" /></dd></div>
+      <div><dt>浮动盈亏</dt><dd><TweenNum kind="signed" :digits="2" :value="summary.unrealized" /></dd></div>
+      <div><dt>已实现盈亏</dt><dd><TweenNum kind="signed" :digits="2" :value="summary.realized" /></dd></div>
+      <div><dt>手续费合计</dt><dd>{{ fmtMoney(summary.fees) }}</dd></div>
+      <div><dt>总资金</dt><dd>{{ fmtNumber(summary.capitalTotal) }}</dd></div>
+      <div><dt>冻结资金 / 可用</dt><dd>{{ fmtNumber(summary.frozen) }} / {{ fmtNumber(summary.cash) }}</dd></div>
+      <div><dt>持仓 / 挂单</dt><dd>{{ summary.positionCount }} 只 / {{ summary.pendingCount }} 笔</dd></div>
+    </dl>
 
     <div v-else class="empty">
-      <p>模拟账户还是空的。</p>
-      <p class="muted">
-        <b>自动买卖默认开着</b>：保持页面打开，交易日 9:15 后会自动按今日选股用 {{ fmtNumber(state.paperSim.capitalTotal, 0) }} 元总资金找买卖点买入（按推荐优先级逐只先买 1 手铺底，剩余按评分加权加仓，单只上限 {{ state.paperSim.maxWeightPct }}%、尽量留 {{ state.paperSim.cashReservePct }}% 现金），
-        市价单立即成交、等回踩 / 等突破挂单由行情自动触发；持仓到止损 / 目标自动卖出，卖出回款后自动再找买点 —— 不用点任何按钮。
-        也可以点右上角「立即按今日选股生成」手动跑一次，或先「追加资金」把本金加上去。
-      </p>
+      <p>还没有成交：自动买卖默认开着，交易日 9:15 后会按今日选股用 {{ fmtNumber(state.paperSim.capitalTotal, 0) }} 元找买卖点买入（先 1 手铺底，余钱按评分加权加仓）。</p>
+      <p class="muted">也可以手动跑一次，或先「追加资金」把本金加上去。</p>
+      <button class="btn btn-primary btn-sm" :disabled="paperState.loading || screenState.loading" @click="onGenerate">{{ paperState.loading || screenState.loading ? '生成中…' : '立即按今日选股生成' }}</button>
     </div>
 
-    <section class="card" v-if="curvePoints.length >= 2">
-      <header class="card-head">
-        <h3>资产变动曲线</h3>
-        <span class="muted">按日快照的总资产收益率（同花顺「资产分析」口径）</span>
-      </header>
-      <CurveChart :points="curvePoints" />
-    </section>
-
     <!-- 持仓 -->
-    <section class="card" v-if="view.holdings.length">
-      <header class="card-head">
+    <section class="blk" v-if="view.holdings.length">
+      <header class="blk-head">
         <h3>持仓 <span class="chip">{{ view.holdings.length }} 只</span></h3>
-        <span class="muted">成本 = 移动加权平均（含买入费用）· 浮动盈亏按最新价</span>
+        <span class="blk-note">成本为移动加权平均（含买入费用），浮动盈亏按最新价</span>
       </header>
       <div class="table-wrap">
         <table class="data-table">
@@ -379,7 +375,7 @@ onMounted(() => {
             <tr v-for="h in view.holdings" :key="h.symbol">
               <td>
                 <button class="link-btn" @click="openDetail(h.symbol)">{{ h.name || h.code }}</button>
-                <br /><small class="num muted">{{ h.code }}{{ h.hasQuote ? '' : ' · 无行情按成本价' }}</small>
+                <br /><small class="num muted">{{ h.code }}{{ h.hasQuote ? '' : '（无行情按成本价）' }}</small>
               </td>
               <td class="r num">{{ fmtNumber(h.shares, 0) }}</td>
               <td class="r num">{{ h.avgCost.toFixed(3) }}</td>
@@ -388,7 +384,7 @@ onMounted(() => {
               <td class="r"><LiveNum kind="signed" :value="h.unrealized" :tone="pnlTone(h.unrealized)" /></td>
               <td class="r"><LiveNum kind="pct" :value="h.unrealizedPct" :tone="pnlTone(h.unrealized)" /></td>
               <td class="r num">{{ h.weight.toFixed(1) }}%</td>
-              <td class="r"><button class="btn btn-ghost btn-sm" @click="sellPaperPosition(h.symbol)">按现价卖出</button></td>
+              <td class="r"><button class="sp-chip" @click="sellPaperPosition(h.symbol)">按现价卖出</button></td>
             </tr>
           </tbody>
         </table>
@@ -403,10 +399,17 @@ onMounted(() => {
     </section>
 
     <!-- 委托挂单 -->
-    <section class="card" v-if="pendingOrders.length">
-      <header class="card-head">
+    <section class="blk" v-if="pendingOrders.length">
+      <header class="blk-head">
         <h3>委托挂单 <span class="chip">{{ pendingOrders.length }} 笔</span><span class="chip" v-if="summary.frozen > 0" :title="`冻结资金 = 挂单预算合计（委托金额 + 手续费）；撤单 / 失效 / 成交后释放`">冻结 {{ fmtNumber(summary.frozen) }} 元</span></h3>
-        <span class="muted">真实规则：买入挂单<b>冻结资金</b>（委托金额 + 手续费，同一笔钱不能同时挂多单）；委托当日有效（15:00 收盘未成交自动失效）；仅 9:30–11:30 / 13:00–15:00 撮合成交；可撤单 9:15–9:20、9:30–11:30、13:00–14:57（9:20–9:30 锁单 / 静默期、午休、14:57–15:00 收盘竞价、非交易时段不可撤）；收盘后下的单为预埋，下一交易日生效</span>
+        <span class="blk-note">
+          买入挂单冻结资金，当日有效，仅交易时段撮合
+          <InfoTip
+            align="right"
+            text="真实规则：买入挂单冻结资金（委托金额 + 手续费，同一笔钱不能同时挂多单）；委托当日有效（15:00 收盘未成交自动失效）；仅 9:30–11:30 / 13:00–15:00 撮合成交；可撤单 9:15–9:20、9:30–11:30、13:00–14:57（9:20–9:30 锁单 / 静默期、午休、14:57–15:00 收盘竞价、非交易时段不可撤）；收盘后下的单为预埋，下一交易日生效。"
+            label="挂单规则"
+          />
+        </span>
       </header>
       <div class="table-wrap">
         <table class="data-table">
@@ -419,7 +422,7 @@ onMounted(() => {
               <th class="r">距触发</th>
               <th class="r">数量</th>
               <th class="r">预算</th>
-              <th>条件 · 止损 · 目标</th>
+              <th>条件 / 止损 / 目标</th>
               <th class="r">操作</th>
             </tr>
           </thead>
@@ -427,7 +430,7 @@ onMounted(() => {
             <tr v-for="o in pendingOrders" :key="o.id">
               <td>
                 <button class="link-btn" @click="openDetail(o.symbol)">{{ o.name || o.code }}</button>
-                <br /><small class="num muted">{{ o.code }} · 委托 {{ fmtClock(o.createdAt) }}{{ preOrderTag(o) }}</small>
+                <br /><small class="num muted">{{ o.code }}，委托 {{ fmtClock(o.createdAt) }}{{ preOrderTag(o) }}</small>
               </td>
               <td>{{ typeLabel[o.orderType] || o.orderType }}<br /><small class="muted">{{ o.stanceLabel }}</small></td>
               <td class="r num">{{ Number(o.triggerPrice).toFixed(2) }}</td>
@@ -437,15 +440,15 @@ onMounted(() => {
               <td class="r num">{{ fmtNumber(o.budget, 0) }}</td>
               <td>
                 <small class="muted">
-                  {{ o.reason }}<template v-if="o.stopLoss"> · 止损 {{ o.stopLoss }}</template>
-                  <template v-if="o.targets?.length"> · 目标 {{ o.targets.join(' / ') }}</template>
+                  {{ o.reason }}<template v-if="o.stopLoss">，止损 {{ o.stopLoss }}</template>
+                  <template v-if="o.targets?.length">，目标 {{ o.targets.join(' / ') }}</template>
                 </small>
                 <br v-if="triggerHint(o)" />
                 <small class="muted" v-if="triggerHint(o)">{{ triggerHint(o) }}</small>
               </td>
               <td class="r">
                 <button
-                  class="btn btn-ghost btn-sm"
+                  class="sp-chip"
                   @click="cancelPaperOrder(o.id)"
                   :title="session.canCancel ? '撤单（当前时段可撤）' : `当前不可撤单：${session.label}（可撤时段 9:15–9:20、9:30–11:30、13:00–14:57）`"
                 >撤单</button>
@@ -457,10 +460,13 @@ onMounted(() => {
     </section>
 
     <!-- 资金流水（含成交流水） -->
-    <section class="card" v-if="ledger.length">
-      <header class="card-head">
-        <h3>资金流水 <button class="link-btn" v-if="hasLedgerRecords" @click="onClearLedger" title="清空资金流水：成交记录 + 追加资金记录 + 挂单 + 资产快照；总资金等设置保留">清空流水</button></h3>
-        <span class="muted">期初资金 → 追加资金 → 每笔买入/卖出的资金变动与余额（同花顺「资金流水」口径；逐笔真实记录，最后一行余额 = 可用资金）</span>
+    <section class="blk" v-if="ledger.length">
+      <header class="blk-head">
+        <h3>资金流水</h3>
+        <span class="blk-note">
+          期初资金 → 追加资金 → 每笔买入 / 卖出的资金变动与余额（同花顺「资金流水」口径；最后一行余额 = 可用资金）
+          <button class="sp-clear" v-if="hasLedgerRecords" @click="onClearLedger" title="清空资金流水：成交记录 + 追加资金记录 + 挂单 + 资产快照；总资金等设置保留">清空流水</button>
+        </span>
       </header>
       <div class="table-wrap">
         <table class="data-table ledger-table">
@@ -503,9 +509,18 @@ onMounted(() => {
       <p class="fineprint">费用口径：佣金万 2.5（双向，最低 5 元）+ 印花税 0.05%（仅卖出）+ 过户费 0.001%（双向）；买入资金变动 = −(成交金额 + 手续费)，卖出 = 成交金额 − 手续费。</p>
     </section>
 
+    <!-- 资产变动曲线 -->
+    <section class="blk" v-if="curvePoints.length >= 2">
+      <header class="blk-head">
+        <h3>资产变动曲线</h3>
+        <span class="blk-note">按日快照的总资产收益率（同花顺「资产分析」口径）</span>
+      </header>
+      <CurveChart :points="curvePoints" />
+    </section>
+
     <!-- 未参与 -->
-    <details class="card" v-if="skippedOrders.length">
-      <summary>今日未参与的候选（{{ skippedOrders.length }} 只）：为什么没买</summary>
+    <details class="blk ed-details" v-if="skippedOrders.length">
+      <summary>今日未参与的候选 <span class="muted num">{{ skippedOrders.length }} 只</span> <span class="blk-note">为什么没买</span></summary>
       <ul class="skip-list">
         <li v-for="o in skippedShown" :key="o.id">
           <b>{{ o.name || o.code }}</b> <span class="muted">{{ o.reason }}</span>

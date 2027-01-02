@@ -39,9 +39,9 @@ const breadth = computed(() => data.value?.breadth || null)
       <span
         class="live-tag session-tag"
         :class="[session.tone, indices.length ? '' : 'muted']"
-        :title="`当前市况：${session.label}${session.next ? ` · 下一节点 ${session.next.at} ${session.next.label}` : ''}（A 股交易时间表；下个交易日按跳周末推算，未接节假日日历）`"
+        :title="`当前市况：${session.label}${session.next ? `，下一节点 ${session.next.at} ${session.next.label}` : ''}（A 股交易时间表；下个交易日按跳周末推算，未接节假日日历）`"
       >
-        <i class="live-dot" />{{ session.label }}<template v-if="session.next"> · 下一节点 {{ session.next.at }} {{ session.next.label }}</template><template v-if="liveAt"> · {{ fmtClock(liveAt) }}</template>
+        <i class="live-dot" />{{ session.label }}<template v-if="session.next">，下一节点 {{ session.next.at }} {{ session.next.label }}</template><template v-if="liveAt">，{{ fmtClock(liveAt) }}</template>
       </span>
       <div class="tape-skeleton num" v-if="!indices.length">{{ marketState.loading ? '指数加载中…' : '指数暂无数据' }}</div>
       <button class="tape-refresh" :disabled="marketState.loading" @click="loadMarket()">
@@ -59,7 +59,7 @@ const breadth = computed(() => data.value?.breadth || null)
       <span>大跌(≤-5%) <b class="down">{{ breadth.bigDown }}</b></span>
       <span>成交额 <b>{{ breadth.amount > 0 ? fmtBigMoney(breadth.amount) : '—' }}</b></span>
       <span>中位涨幅 <b :class="pnlTone(breadth.medianChange)">{{ fmtPct(breadth.medianChange) }}</b></span>
-      <span class="muted" v-if="data?.updatedAt" :title="`行情快照时间 ${fmtTime(data.snapshotAt || data.updatedAt)}；本页抓取时间 ${fmtTime(data.updatedAt)}`">数据时间 {{ fmtTime(data.snapshotAt || data.updatedAt) }}<template v-if="data.snapshotAt && data.updatedAt && data.snapshotAt !== data.updatedAt"> · 抓取 {{ fmtTime(data.updatedAt) }}</template></span>
+      <span class="muted" v-if="data?.updatedAt" :title="`行情快照时间 ${fmtTime(data.snapshotAt || data.updatedAt)}；本页抓取时间 ${fmtTime(data.updatedAt)}`">数据时间 {{ fmtTime(data.snapshotAt || data.updatedAt) }}<template v-if="data.snapshotAt && data.updatedAt && data.snapshotAt !== data.updatedAt">（抓取 {{ fmtTime(data.updatedAt) }}</template></span>
       <span class="muted" v-if="data?.stale" :title="`行情快照是 ${data.snapshotAt ? fmtTime(data.snapshotAt) : '较早'} 的旧数据（东财批量快照接口被限流/失败）；市场宽度基于旧快照，仅供参考`">⚠ 宽度基于旧快照{{ data.snapshotAt ? ' ' + fmtTime(data.snapshotAt) : '' }}</span>
     </div>
     <div class="tape-error" v-if="marketState.error">

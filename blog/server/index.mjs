@@ -9,6 +9,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createSiteApi } from './api.mjs'
 import { NOTES_DIR_NAME } from './content.mjs'
+import { sendMaybeGzip, isCompressibleType } from './compress.mjs'
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const distDir = path.join(projectRoot, 'dist')
@@ -54,12 +55,18 @@ function serveStatic(req, res) {
     filePath = path.join(distDir, 'index.html')
   }
   const ext = path.extname(filePath).toLowerCase()
+  const contentType = MIME[ext] || 'application/octet-stream'
   res.statusCode = 200
-  res.setHeader('Content-Type', MIME[ext] || 'application/octet-stream')
+  res.setHeader('Content-Type', contentType)
   if (pathname.startsWith('/assets/')) {
     res.setHeader('Cache-Control', 'public, max-age=31536000, immutable')
   } else {
     res.setHeader('Cache-Control', 'no-cache')
+  }
+  // 文本类静态文件（含 dist/content.json 离线快照 ≈ 45 MB）走 gzip
+  if (isCompressibleType(contentType)) {
+    sendMaybeGzip(req, res, fs.readFileSync(filePath), { contentType })
+    return
   }
   fs.createReadStream(filePath).pipe(res)
 }

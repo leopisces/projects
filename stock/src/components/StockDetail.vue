@@ -296,7 +296,7 @@ function onPredict() {
           <p class="muted" v-if="buyValue.ok">{{ buyValue.reason }}</p>
           <p class="fineprint">
             {{ forecast.method }}。判断依据：
-            {{ forecast.drivers.map((x) => `${x.label} ${x.value}（${signedPct(x.contribPct)}%）`).join(' · ') }}
+            {{ forecast.drivers.map((x) => `${x.label} ${x.value}（${signedPct(x.contribPct)}%）`).join(' / ') }}
           </p>
         </section>
 
