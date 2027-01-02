@@ -1,15 +1,16 @@
-// 本地缓存（localStorage）：策略（带版本历史）+ 预测台账 + 自选股 + 模拟账户
+// 账本数据模型：策略（带版本历史）+ 预测台账 + 自选股 + 模拟账户 + 自进化记录
 //
-// 真账在服务端 PostgreSQL（server/pg.mjs，库 stock）：浏览器 localStorage 只是离线缓存，
-// 页面启动时用 /api/state 从库里拉齐（PG 连不上就照旧只存本地，功能不报错）；
-// 导出的 JSON 可以自己备份/迁移。
+// 账本只存服务端 PostgreSQL（server/pg.mjs，库 stock，12 张按实体分的表）：
+// 浏览器不保存账本副本（不用 localStorage / sessionStorage / IndexedDB），页面每次启动从 /api/state 拉。
+// 唯一还会碰到 localStorage 的地方：`takeLegacyState()` —— 旧版本存过 `stock.v1`，首次接 PG 时读一次搬进库，读完立刻删掉。
+// 导出的 JSON 由用户自己保存/迁移。
 
 import { DEFAULT_STRATEGY, normalizeStrategy, normalizeWeights, normalizeThresholds, PRESETS } from './screen.js'
 import { isSymbol, normalizeSymbol, codeOf } from './codes.js'
 import { todayStr, round2, round3, clamp } from './format.js'
 import { normalizeForecast, normalizeBuyValue } from './forecast.js'
 
-export const STORAGE_KEY = 'stock.v1'
+export const LEGACY_STORAGE_KEY = 'stock.v1'
 
 const num = (v, d = 0) => {
   const x = Number(v)
@@ -281,17 +282,36 @@ export function normalizeState(raw) {
   }
 }
 
-export function loadState(storage = globalThis.localStorage) {
+/** 空账本（默认策略，没有预测 / 自选 / 模拟账户）：PG 还没拉到数据时的初始状态，不写任何本地存储 */
+export function emptyState() {
+  return normalizeState(null)
+}
+
+/**
+ * 旧版本把账本存在浏览器 localStorage['stock.v1']：只读一次（迁移到 PG），**读完立刻删掉**——
+ * 迁移后浏览器里不留账本数据。没存过 / 数据坏了都返回 null（坏的同样删掉）。
+ */
+export function takeLegacyState(storage = globalThis.localStorage) {
+  let text = null
   try {
-    const text = storage?.getItem?.(STORAGE_KEY)
-    if (!text) return normalizeState(null)
+    text = storage?.getItem?.(LEGACY_STORAGE_KEY) || null
+  } catch {
+    return null
+  }
+  if (!text) return null
+  try {
+    storage?.removeItem?.(LEGACY_STORAGE_KEY)
+  } catch {
+    /* 删不掉也不影响后面（下次再试） */
+  }
+  try {
     return normalizeState(JSON.parse(text))
   } catch {
-    return normalizeState(null)
+    return null
   }
 }
 
-/** 账本快照：写 localStorage、同步到 PostgreSQL（/api/state）都用这一份字段，避免两处漏字段 */
+/** 账本快照：同步到 PostgreSQL（/api/state）、导出备份都用这一份字段，避免两处漏字段 */
 export function snapshotState(state) {
   return {
     version: 1,
@@ -305,15 +325,6 @@ export function snapshotState(state) {
     paperCapitalLog: state.paperCapitalLog,
     paperSim: state.paperSim,
     autoEvolve: state.autoEvolve,
-  }
-}
-
-export function saveState(state, storage = globalThis.localStorage) {
-  try {
-    storage?.setItem?.(STORAGE_KEY, JSON.stringify(snapshotState(state)))
-    return true
-  } catch {
-    return false
   }
 }
 

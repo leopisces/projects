@@ -1,18 +1,20 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  STORAGE_KEY,
+  LEGACY_STORAGE_KEY,
   normalizePrediction,
   normalizePaperTrade,
   normalizePaperSim,
   normalizeState,
-  loadState,
-  saveState,
+  emptyState,
+  takeLegacyState,
+  snapshotState,
   newStrategyVersion,
   applyPreset,
   exportState,
   importState,
 } from '../src/lib/persist.js'
+import * as persistModule from '../src/lib/persist.js'
 import { DEFAULT_STRATEGY, normalizeStrategy } from '../src/lib/screen.js'
 
 function fakeStorage(initial = {}) {
@@ -88,18 +90,34 @@ test('状态归一：自选去重 + 归一代码，预测按 id 去重', () => {
   assert.equal(s.strategyHistory.length, 1)
 })
 
-test('localStorage 读写往返', () => {
-  const storage = fakeStorage()
-  const s = normalizeState({ predictions: [pred], watchlist: ['600519'] })
-  assert.equal(saveState(s, storage), true)
-  assert.ok(storage.dump()[STORAGE_KEY])
-  const back = loadState(storage)
+test('账本不落本地：不再导出 loadState / saveState，空账本 = 默认策略、无预测/自选/成交', () => {
+  assert.equal(typeof persistModule.loadState, 'undefined')
+  assert.equal(typeof persistModule.saveState, 'undefined')
+  const s = emptyState()
+  assert.deepEqual(s.predictions, [])
+  assert.deepEqual(s.watchlist, [])
+  assert.deepEqual(s.paperTrades, [])
+  assert.deepEqual(s.paperOrders, [])
+  assert.equal(s.strategy.version, 1)
+  assert.equal(s.strategyHistory.length, 1)
+  assert.equal(s.paperSim.capitalTotal, 1000000)
+})
+
+test('takeLegacyState：旧版 localStorage 账本读一次做迁移，读完立刻删掉本地副本', () => {
+  const legacy = normalizeState({ predictions: [pred], watchlist: ['600519'] })
+  const storage = fakeStorage({ [LEGACY_STORAGE_KEY]: JSON.stringify(snapshotState(legacy)) })
+  const back = takeLegacyState(storage)
   assert.equal(back.predictions.length, 1)
   assert.equal(back.predictions[0].id, 'p1')
   assert.deepEqual(back.watchlist, ['sh600519'])
-  // 坏 JSON 不炸
-  assert.deepEqual(loadState(fakeStorage({ [STORAGE_KEY]: '{oops' })).predictions, [])
-  assert.deepEqual(loadState(null).predictions, [])
+  assert.deepEqual(storage.dump(), {}, '读完 localStorage 里就不能再留账本')
+  assert.equal(takeLegacyState(storage), null, '第二次读不到')
+  // 没存过 / 坏 JSON / 没 storage 都不炸，坏数据同样删掉
+  assert.equal(takeLegacyState(fakeStorage()), null)
+  const bad = fakeStorage({ [LEGACY_STORAGE_KEY]: '{oops' })
+  assert.equal(takeLegacyState(bad), null)
+  assert.deepEqual(bad.dump(), {})
+  assert.equal(takeLegacyState(null), null)
 })
 
 test('保存新策略版本：version + 1、写入 note、记录时间', () => {

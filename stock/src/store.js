@@ -1,9 +1,9 @@
-// 前端状态：本地账本（localStorage）+ 服务端数据（行情/选股/个股/复盘回填）
+// 前端状态：账本在服务端 PostgreSQL（/api/state）+ 行情/选股/个股/复盘回填数据
 
 import { computed, reactive } from 'vue'
 import {
-  loadState,
-  saveState,
+  emptyState,
+  takeLegacyState,
   newStrategyVersion,
   applyPreset,
   normalizePrediction,
@@ -42,38 +42,42 @@ import { todayStr, round2 } from './lib/format.js'
 import { isMarketOpen, isTradingDay, afterTradingOpen, marketSession, cancelBlockReason, priceLimitOf, orderBlockReason } from './lib/market.js'
 import { failureDigest } from './lib/lessons.js'
 
-// ---------- 本地缓存状态（localStorage）+ 服务端账本（PostgreSQL）----------
+// ---------- 账本：只存 PostgreSQL（/api/state ↔ stock 库）----------
 //
-// 真账在服务端 PostgreSQL（/api/state ↔ stock 库）：换浏览器 / 清缓存数据不丢。
-// localStorage['stock.v1'] 是离线缓存：PG 连不上时照旧读写本地，功能不受影响。
+// 用户 2027-01-02 定调：「把需要存储的都给搞下，数据不要放在前端或者本地存储」。
+// 所以账本（策略 / 预测台账 / 自选 / 模拟账户 / 自进化）只在服务端 PG 里，浏览器不写 localStorage / 不存本地副本：
+// 页面每次启动从 /api/state 拉；改动就 PUT /api/state；PG 连不上就只留在内存里并明确报错（不静默落本地）。
+// 唯一还会碰 localStorage 的地方：旧版本存过的 `stock.v1` → 首次接 PG 时读一次搬进库，读完立刻删掉。
 
-export const state = reactive(loadState())
+export const state = reactive(emptyState())
 
 // ---------- 账本同步（PostgreSQL）----------
 
 export const syncState = reactive({ available: null, rev: 0, updatedAt: 0, at: 0, saving: false, error: '' })
 
 const SYNC_DEBOUNCE = 500
+const SYNC_RETRY_MS = 5000 // 写库失败后 5 秒重试（PG 临时挂了 / 启起来了就自动补上）
 let syncTimer = null
 let syncInflight = null
 let syncQueued = false
+let syncRetry = null
 let lastSentBody = ''
 
 function stateBody() {
   return JSON.stringify({ state: snapshotState(state) })
 }
 
-/** 本地账本是不是有东西（第一次接 PG 时用来决定要不要把 localStorage 搬上去） */
-function hasLocalLedger() {
+/** 有没有东西的账本（空账本不写库） */
+function hasLedger(s) {
   return !!(
-    state.predictions.length ||
-    state.watchlist.length ||
-    state.paperTrades.length ||
-    state.paperOrders.length ||
-    state.paperSnapshots.length ||
-    state.paperCapitalLog.length ||
-    state.strategyHistory.length > 1 ||
-    state.autoEvolve.log.length
+    s.predictions.length ||
+    s.watchlist.length ||
+    s.paperTrades.length ||
+    s.paperOrders.length ||
+    s.paperSnapshots.length ||
+    s.paperCapitalLog.length ||
+    s.strategyHistory.length > 1 ||
+    s.autoEvolve.log.length
   )
 }
 
@@ -117,6 +121,13 @@ async function pushState() {
       syncState.error = ''
     } catch (e) {
       syncState.error = e?.message || '保存到 PostgreSQL 失败'
+      // 不落本地：定好时间自动重试（PG 临时挂了 / 晚点启起来也能补上）
+      if (typeof window !== 'undefined' && !syncRetry) {
+        syncRetry = setTimeout(() => {
+          syncRetry = null
+          pushState()
+        }, SYNC_RETRY_MS)
+      }
     } finally {
       syncState.saving = false
       syncInflight = null
@@ -139,7 +150,12 @@ function schedulePush() {
   }, SYNC_DEBOUNCE)
 }
 
-/** 启动时对一次账：PG 有账本就拉下来当本地状态；PG 是空的就把本地账本搬上去 */
+/**
+ * 启动时从 PostgreSQL 拉账本（账本只存在 PG 里，浏览器不留副本）：
+ *   - 库里已有账本 → 直接当页面状态
+ *   - 库里还没有 → 旧版本存过 localStorage['stock.v1'] 的话读一次搬进库，读完立刻删掉本地那份
+ *   - PG 连不上 → 保持空账本 + 报错（不把数据写到浏览器；旧 localStorage 也不动，等 PG 好了再迁）
+ */
 export async function initPersistence({ timeoutMs = 3000 } = {}) {
   if (syncState.available !== null) return syncState
   syncState.available = false
@@ -147,6 +163,7 @@ export async function initPersistence({ timeoutMs = 3000 } = {}) {
     const data = await withTimeout(fetchJson('/api/state'), timeoutMs, '连接 PostgreSQL 超时')
     if (!data.available) {
       syncState.error = data.error || 'PostgreSQL 未配置或连不上'
+      showToast(`PostgreSQL 未连接：账本读写不可用（${syncState.error}）`, 'warn', 4500)
       return syncState
     }
     syncState.available = true
@@ -156,24 +173,29 @@ export async function initPersistence({ timeoutMs = 3000 } = {}) {
     syncState.error = ''
     if (data.state) {
       Object.assign(state, normalizeState(data.state))
-      saveState(state) // 本地缓存跟着对齐服务器
       lastSentBody = stateBody()
+      takeLegacyState() // 浏览器里不留账本副本（旧 localStorage 账本直接删掉）
       showToast('已从 PostgreSQL 加载账本数据')
-    } else if (hasLocalLedger()) {
-      // 第一次接 PG：把浏览器 localStorage 里的账本搬进库
-      await pushState()
-      if (!syncState.error) showToast('本地账本已保存到 PostgreSQL')
     } else {
-      lastSentBody = stateBody()
+      // 库里还没账本：旧版本存在浏览器里的账本读一次搬进库，搬完立刻删掉本地那份
+      const legacy = takeLegacyState()
+      if (legacy && hasLedger(legacy)) {
+        Object.assign(state, legacy)
+        await pushState()
+        if (!syncState.error) showToast('浏览器里的旧账本已迁到 PostgreSQL')
+      } else {
+        lastSentBody = stateBody()
+      }
     }
   } catch (e) {
-    syncState.error = e?.message || 'PostgreSQL 未连接，账本只存本地浏览器'
+    syncState.error = e?.message || 'PostgreSQL 未连接'
+    showToast(`PostgreSQL 未连接：账本读写不可用（${syncState.error}）`, 'warn', 4500)
   }
   return syncState
 }
 
+/** 账本改动 → 写库（只写 PostgreSQL，不写任何浏览器本地存储） */
 export function persist() {
-  saveState(state)
   schedulePush()
 }
 
@@ -645,7 +667,7 @@ export function importBackup(text) {
 // ================= 模拟账户（模拟组合 / 模拟持仓 / 盈亏测算）=================
 //
 // 同花顺式口径：资金注入 → 委托（市价 / 限价回踩 / 突破）→ 成交 → 持仓 → 资金流水
-// 全在本地 localStorage；纯模拟，不接券商。
+// 全在服务端 PostgreSQL（/api/state）；纯模拟，不接券商。
 
 export const paperQuotes = reactive({}) // symbol → { price, name, changePct }
 export const paperState = reactive({ loading: false, error: '', updatedAt: 0, dataTime: 0, autoAt: 0 })

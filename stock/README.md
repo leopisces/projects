@@ -79,11 +79,16 @@ npm start        # 生产：http://localhost:5190（dist/ + /api/*，单进程�
 
 ## 数据与存储
 
-- **账本（用户数据）存在本机 PostgreSQL**：单独的库 `stock`（本机 PG 16，`127.0.0.1:5434`，表 `stock_state` + `stock_state_history`，首次连库自动建表）。
-  内容：`strategy`（当前策略）、`strategyHistory`（版本历史）、`predictions`（预测台账）、`watchlist`（自选）、`paperTrades / paperOrders / paperSnapshots / paperCapitalLog / paperSim`（模拟账户）、`autoEvolve`。
+- **账本（用户数据）只存在本机 PostgreSQL**：单独的库 `stock`（本机 PG 16，`127.0.0.1:5434`），**13 张按业务实体分的表**，首次连库自动建表：
+  `stock_strategy`（策略版本历史）/ `stock_strategy_current`（当前策略）/ `stock_predictions`（预测台账）/ `stock_watchlist`（自选）/
+  `stock_paper_sim`（模拟账户设置）/ `stock_paper_trades`（成交）/ `stock_paper_orders`（委托）/ `stock_paper_snapshots`（每日资产快照）/
+  `stock_paper_capital_log`（入金流水）/ `stock_auto_evolve`（自进化开关）/ `stock_evolve_runs`（自进化记录）/
+  `stock_ledger_meta`（版本号 rev）/ `stock_ledger_history`（每次保存留档上一版整本账，保留 50 版可回滚）。
   连接参数放 `stock/.env`（已 gitignore，模板 `.env.example`：`STOCK_PGHOST/PGPORT/PGUSER/PGPASSWORD/PGDATABASE`）；**口令不入库**。
-- **浏览器 `localStorage['stock.v1']` 只是离线缓存**：页面启动时从 `/api/state` 拉账本（库里没账本就把浏览器里的本地账本搬进去）；之后每次改动 500ms 防抖写回 PG（内容没变不写），页脚「账本存储」显示「PostgreSQL（stock 库）· 第 N 版 · 已同步 HH:MM:SS」。
-  **PG 连不上也不报错**：自动降级为只存 localStorage（页脚会写明「PostgreSQL 未连接」）；另外「复盘校准 → 数据备份」仍可导出 JSON。
+- **浏览器不保存账本副本**（不用 localStorage / sessionStorage / IndexedDB）：页面每次打开从 `/api/state` 拉，改动 500ms 防抖 `PUT /api/state`（内容没变不写），
+  页脚「账本存储」显示「PostgreSQL（stock 库）· 第 N 版 · 已同步 HH:MM:SS · 浏览器不留副本」。
+  旧版本存在 `localStorage['stock.v1']` 的账本会在首次上线时读一次**迁进库并立刻删掉本地那份**。
+  **PG 连不上**：服务照常起，但账本读写不可用（页脚/弹窗明确报错，写入 5 秒自动重试），不会把数据落到浏览器；「复盘校准 → 数据备份」仍可导出 JSON。
 - **行情/财务/公告**：由本地中间件 `server/` 从东方财富公开接口拉取，内存缓存 + 磁盘缓存（`stock/.cache/`，gitignored，可随时删；不写数据库）。
 - **限流与降级**：东财 push2 行情接口有 IP 级限流（短时间几十次请求会被临时拒连，可能持续几十分钟）。全市场快照走「批量 ulist（约 15 次请求）+ 磁盘缓存」，平时不会再打；真被限流时：
   - A 股选股 → 自动退回东财「估值表」（收盘价 / PE / PB / 市值 / 涨跌幅照常，缺 60 日涨幅与上市日期），界面出黄色说明；
@@ -111,7 +116,7 @@ stock/
 │   ├── components/         # ScreenView / StockRow / StockDetail / KlineChart / CurveChart /
 │   │                       # PredictionView / ReviewView / StrategyPanel / MarketStrip / WatchView
 │   ├── App.vue / main.js / styles.css
-├── tests/                  # node:test 295 条（含 deploy.test / pg-state 真实 PG 用例；结果可复现，大部分离线）
+├── tests/                  # node:test 298 条（含 deploy.test / pg-state 真实 PG 用例；结果可复现，大部分离线）
 └── vite.config.js          # base './'；把 /api/* 挂到 dev 与 preview
 ```
 
@@ -128,7 +133,7 @@ powershell -ExecutionPolicy Bypass -File deploy\deploy.ps1                # 一�
 
 - 部署文件与记录全部在 **`stock/deploy/`**：`deploy.ps1`（一键部署）、`serve.ps1`（启动包装）、`install-autostart.ps1`（计划任务）、`DEPLOYMENTS.md`（每次部署追加一行）、`README.md`（前置/验证/回滚）。
 - 服务：计划任务 `STOCK` → `D:\Deployed\stock\deploy\serve.ps1` → `node server/index.mjs`，监听 `:5190`（`logs\serve.log` 有启动记录）。
-- 账本靠本机 PostgreSQL（单独的库 `stock`，连接参数在 `stock\.env`）；PG 连不上时服务照常起、前端自动降级只存 localStorage。
+- 账本只存本机 PostgreSQL（单独的库 `stock`，13 张按实体分的表，连接参数在 `stock\.env`）；浏览器不留副本，PG 连不上时页面明确报错（不落本地）。
 - frp：`D:\Software\frp_0.52.1_windows_amd64\frpc.toml` 里加子域名代理（frps 端 `subDomainHost = yaowoo.top`），改完 `frpc.exe reload -c frpc.toml` 热生效：
 
 ```toml

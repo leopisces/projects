@@ -32,12 +32,12 @@ const clockOf = (ms) => {
 const storageNote = computed(() => {
   if (syncState.available === null) return '账本存储：正在连接 PostgreSQL…'
   if (!syncState.available) {
-    return `账本存储：本地浏览器（localStorage）· PostgreSQL 未连接${syncState.error ? `（${syncState.error}）` : ''}`
+    return `账本存储：PostgreSQL 未连接${syncState.error ? `（${syncState.error}）` : ''} · 账本不会存到浏览器，读写暂不可用`
   }
   const rev = `第 ${syncState.rev} 版`
-  if (syncState.error) return `账本存储：PostgreSQL（stock 库）· ${rev} · 本次保存失败（${syncState.error}），已存本地`
+  if (syncState.error) return `账本存储：PostgreSQL（stock 库）· ${rev} · 保存失败（${syncState.error}），正在重试`
   if (syncState.saving) return `账本存储：PostgreSQL（stock 库）· ${rev} · 保存中…`
-  return `账本存储：PostgreSQL（stock 库）· ${rev}${syncState.at ? ` · 已同步 ${clockOf(syncState.at)}` : ''}（本地 localStorage 作离线缓存）`
+  return `账本存储：PostgreSQL（stock 库）· ${rev}${syncState.at ? ` · 已同步 ${clockOf(syncState.at)}` : ''} · 浏览器不留副本`
 })
 
 const query = ref('')
@@ -92,7 +92,7 @@ let autoTick = 0
 onMounted(async () => {
   window.addEventListener('keydown', onKeydown)
   loadMarket()
-  // 先把 PostgreSQL 里的账本拉下来（连不上/超时就照旧用本地 localStorage，不阻塞页面）
+  // 先把 PostgreSQL 里的账本拉下来（账本只在 PG 里，浏览器不存副本；连不上/超时就报错，不落本地）
   await initPersistence()
   loadScreen().finally(() => autoPaperTick())
   if (state.watchlist.length) loadWatch()
@@ -185,7 +185,7 @@ onUnmounted(() => {
         <b>免责声明：</b>数据来自东方财富公开接口，因子与规则来自公开学术文献。所有评分、信号、参考位都是基于历史数据的规则化计算，
         <b>不是投资建议，也不能预测未来涨跌</b>。股市有风险，决策与盈亏自负。
       </p>
-      <p class="muted">策略、预测台账、自选股、模拟账户存在 PostgreSQL（stock 库），浏览器 localStorage 作离线缓存；「复盘校准」页可导出 JSON 备份。</p>
+      <p class="muted">策略、预测台账、自选股、模拟账户只存在 PostgreSQL（stock 库），浏览器不留副本（不用 localStorage / IndexedDB）；「复盘校准」页可导出 JSON 备份。</p>
       <p class="muted" id="storage-note">{{ storageNote }}</p>
       <p class="muted">快捷键：<kbd>Alt</kbd>+<kbd>Q</kbd> 切换工作台视图（再按一次或 Esc 返回）。</p>
     </footer>

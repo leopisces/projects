@@ -4,7 +4,7 @@
 // 账本（策略 / 预测台账 / 自选 / 模拟账户）落本机 PostgreSQL（库 stock，见 server/pg.mjs）：
 //   GET /api/state    读账本 { available, state, rev, updatedAt }
 //   PUT /api/state    存账本 { state }（服务端 normalizeState 归一后入库，每次保存把上一版留档）
-// 连不上 PG 时 /api/state 返回 available:false，前端退回 localStorage（不报错不白屏）。
+// 连不上 PG 时 /api/state 返回 available:false：账本只在 PG，前端不落本地（页脚报错 + 写入自动重试）。
 //
 //   GET /api/market                                   指数 + 市场宽度
 //   GET /api/screen?w=30,20,20,15,15&minRoe=12&...    全市场按策略筛选打分
@@ -511,7 +511,7 @@ export function createStockApi({ loaders = {}, now = () => Date.now(), ttl = {},
           (Array.isArray(incoming.predictions) || Array.isArray(incoming.strategyHistory) || !!incoming.strategy || Array.isArray(incoming.paperTrades) || Array.isArray(incoming.watchlist))
         if (!recognizable) return send(400, { ok: false, error: '请求体里没有可识别的账本字段（strategy / predictions / watchlist / paperTrades…）' })
         const store = await getStateStore()
-        if (!store) return send(503, { ok: false, error: pgError || 'PostgreSQL 未配置或连不上，账本留在浏览器 localStorage' })
+        if (!store) return send(503, { ok: false, error: pgError || 'PostgreSQL 未配置或连不上，账本无法保存（不会存到浏览器）' })
         const doc = normalizeState(incoming)
         let saved = null
         try {
