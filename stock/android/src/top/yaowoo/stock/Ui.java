@@ -65,17 +65,45 @@ final class Ui {
         return t;
     }
 
-    /** 像素面板背景：2dp 边框 + 四个角各削一格（2dp）+ 可选 3dp 硬阴影（右下） */
+    /** 像素面板背景：2dp 边框 + 四个角各削一格（3dp）+ 可选 4dp 硬阴影（右下） */
     static PixelFrame frame(Context c, int fill, int border, boolean shadow) {
-        return new PixelFrame(dp(c, 2), fill, border, shadow ? dp(c, 3) : 0);
+        return new PixelFrame(dp(c, 3), fill, border, shadow ? dp(c, 4) : 0);
     }
 
     /** 可点像素面板（按下：向右下压 2dp、阴影收掉；松开弹回）—— 方块的「丝滑」反馈 */
     static PixelFrame pressable(Context c, int fill, int pressFill, int border, boolean shadow) {
-        PixelFrame f = new PixelFrame(dp(c, 2), fill, border, shadow ? dp(c, 3) : 0);
+        PixelFrame f = new PixelFrame(dp(c, 3), fill, border, shadow ? dp(c, 4) : 0);
         f.pressFill = pressFill;
         f.pressable = true;
         return f;
+    }
+
+    /** 像素网格背景：深墨底 + 8dp 一格的淡格子线（一眼看出像素/复古终端风） */
+    static Drawable pixelGrid(Context c) {
+        final int bg = BG;
+        final int line = 0xFF1A2334;
+        final int step = dp(c, 8);
+        final int lineW = Math.max(1, dp(c, 0.5f));
+        return new Drawable() {
+            private final Paint p = new Paint();
+
+            @Override
+            public void draw(Canvas canvas) {
+                Rect b = getBounds();
+                p.setColor(bg);
+                canvas.drawRect(b.left, b.top, b.right, b.bottom, p);
+                p.setColor(line);
+                for (float x = b.left + step; x < b.right; x += step) canvas.drawRect(x, b.top, x + lineW, b.bottom, p);
+                for (float y = b.top + step; y < b.bottom; y += step) canvas.drawRect(b.left, y, b.right, y + lineW, p);
+            }
+
+            @Override
+            public void setAlpha(int alpha) {}
+            @Override
+            public void setColorFilter(ColorFilter colorFilter) {}
+            @Override
+            public int getOpacity() { return PixelFormat.OPAQUE; }
+        };
     }
 
     static void setPaddingDp(View v, float l, float t, float r, float b) {

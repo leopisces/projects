@@ -151,7 +151,7 @@ public class MainActivity extends Activity {
 
     private View buildUi() {
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(Ui.BG);
+        scroll.setBackground(Ui.pixelGrid(this));
         scroll.setFillViewport(true);
         scroll.setClipToPadding(false);
         scroll.setSmoothScrollingEnabled(true);
@@ -643,20 +643,22 @@ public class MainActivity extends Activity {
         head.addView(code, cl);
         card.addView(head);
 
-        // quote
+        // quote（大号现价 = 像素点阵数字）
         LinearLayout quote = row();
         LinearLayout.LayoutParams qlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        qlp.topMargin = Ui.dp(this, 7);
-        TextView price = Ui.num(Ui.tv(this, fmt2(it.price), 30, Ui.TEXT, true));
-        price.setLetterSpacing(-0.01f);
+        qlp.topMargin = Ui.dp(this, 8);
+        PixelDigitsView price = new PixelDigitsView(this);
+        price.setContent(fmt2(it.price), Ui.TEXT, Ui.dp(this, 4.6f));
         quote.addView(price);
         if (it.changePct != null) {
             double chg = it.changePct;
             String s = (chg > 0 ? "+" : "") + String.format(Locale.US, "%.2f", chg) + "%";
             int col = chg > 0 ? Ui.UP : chg < 0 ? Ui.DOWN : Ui.TEXT2;
-            TextView c = Ui.num(Ui.tv(this, s, 12.5f, col, true));
+            PixelDigitsView c = new PixelDigitsView(this);
+            c.setContent(s, col, Ui.dp(this, 2.7f));
             LinearLayout.LayoutParams clp2 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            clp2.leftMargin = Ui.dp(this, 8);
+            clp2.leftMargin = Ui.dp(this, 9);
+            c.setPadding(0, Ui.dp(this, 9), 0, 0);
             quote.addView(c, clp2);
         }
         card.addView(quote, qlp);

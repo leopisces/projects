@@ -34,7 +34,7 @@ stock/
 │   └── index.mjs             # 生产入口（npm start）：单进程托管 dist/ + /api/*；未知 /api/* → 404 JSON，其余回落 index.html
 ├── android/                  # 手机端 APK（原生壳 + 内置界面 + 常驻盯盘服务 + 通知）：
 │                             #   build-apk.mjs（构建脚本）、MainActivity（原生像素风界面）/Ui（令牌+像素面板/按钮）/PriceLadderView（像素价位标尺）/AlertItem（模型）
-│                             #   AlertsService（前台常驻盯盘）/Api/Notifier/Prefs/BootReceiver.java、res/（应用名「赚点钱」+ 深墨蓝渐变底 + 金色上升箭头图标 + 通知小图标 ic_stat + 页内小图标 ic_glyph）
+│                             #   AlertsService（前台常驻盯盘）/Api/Notifier/Prefs/BootReceiver.java、res/（应用名「赚点钱」+ 图标 = **深墨蓝渐变底 + 金色上升折线/箭头**（用户 2027-01-04 定版：「就之前的图标挺好看」「换回去」）+ 通知小图标 ic_stat + 页内 ic_glyph）
 │                             #   README.md（装到手机 / 提醒口径 / 界面 / 重新构建 / 限制）
 ├── deploy/                   # 部署文件 + 记录（本项目统一放这里）：
 │                             #   deploy.ps1（一键部署：pull → install → build → 重启 → 健康检查 → 追加 DEPLOYMENTS.md）
