@@ -3,14 +3,22 @@
 # 单进程 Node http 服务：托管 dist/ 静态产物 + /api/* 数据接口（server/index.mjs）。
 # 默认监听 :5190（PORT 可改），frp 子域名 stock -> http://stock.yaowoo.top。
 #
-# 手动跑：  powershell -ExecutionPolicy Bypass -File scripts\serve.ps1
-# 自启动：  见 scripts\install-autostart.ps1
+# 手动跑：  powershell -ExecutionPolicy Bypass -File deploy\serve.ps1
+# 自启动：  见 deploy\install-autostart.ps1（登录计划任务 STOCK）
+# 一键部署： deploy\deploy.ps1（拉代码 → 装依赖 → 构建 → 重启 → 健康检查）
 
 $ErrorActionPreference = 'Stop'
 
-# 脚本在 scripts/ 下，项目根是上一级。用脚本自身位置定位，
+# 脚本在 deploy/ 下，项目根是上一级。用脚本自身位置定位，
 # 这样计划任务以任意工作目录拉起时都不会找错路径。
+# 如果是从目录联接（junction，D:\Deployed\stock）进来的 → 换成真实路径：
+# vite 构建会拿真实路径和 cwd 算相对路径，junction 路径下 npm run build 会直接报错。
 $root = Split-Path -Parent $PSScriptRoot
+$rootItem = Get-Item -LiteralPath $root -ErrorAction SilentlyContinue
+if ($rootItem -and $rootItem.Target) {
+    $realRoot = @($rootItem.Target)[0]
+    if ($realRoot) { $root = $realRoot }
+}
 Set-Location -LiteralPath $root
 
 $env:NODE_ENV = 'production'

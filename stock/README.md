@@ -102,7 +102,8 @@ stock/
 ├── server/                 # eastmoney.mjs（东财：换 host 重试）、sina.mjs（新浪备用：实时行情 + 日 K）、
 │                           # fallback.mjs（内置 ETF 观察池兜底）、api.mjs（中间件 + 缓存 + 兜底接线）、
 │                           # index.mjs（生产入口：dist/ 静态托管 + /api/*）
-├── scripts/                # serve.ps1（生产启动 + 日志转录）、install-autostart.ps1（注册登录计划任务 STOCK）
+├── deploy/                 # 部署文件 + 记录：deploy.ps1（一键部署）、serve.ps1（生产启动 + 日志转录）、
+│                           # install-autostart.ps1（注册登录计划任务 STOCK）、DEPLOYMENTS.md（部署记录）、README.md（部署说明）
 ├── src/
 │   ├── lib/                # screen / indicators / plan（买卖点）/ paper（费用·测算·模拟持仓）/ sim（100 万模拟账户）/
 │   │                       # backtest（历史回测）/ lessons（失败案例库）/ system（体系常量）/ review / persist / chart / market / format / codes
@@ -110,7 +111,7 @@ stock/
 │   ├── components/         # ScreenView / StockRow / StockDetail / KlineChart / CurveChart /
 │   │                       # PredictionView / ReviewView / StrategyPanel / MarketStrip / WatchView
 │   ├── App.vue / main.js / styles.css
-├── tests/                  # node:test 162 条（结果可复现，全部离线）
+├── tests/                  # node:test 295 条（含 deploy.test / pg-state 真实 PG 用例；结果可复现，大部分离线）
 └── vite.config.js          # base './'；把 /api/* 挂到 dev 与 preview
 ```
 
@@ -121,13 +122,13 @@ stock/
 
 ```powershell
 cd D:\Deployed\stock
-npm install
-npm run build
-powershell -ExecutionPolicy Bypass -File scripts\install-autostart.ps1   # 注册「登录时自动启动」计划任务 STOCK
-Start-ScheduledTask -TaskName STOCK                                      # 立即启动（或前台跑 scripts\serve.ps1）
+powershell -ExecutionPolicy Bypass -File deploy\deploy.ps1                # 一键部署：拉代码 → 装依赖 → 构建 → 重启 → 健康检查 → 写部署记录
+# 首次/搬家后先注册自启： powershell -ExecutionPolicy Bypass -File deploy\install-autostart.ps1
 ```
 
-- 服务：计划任务 `STOCK` → `D:\Deployed\stock\scripts\serve.ps1` → `node server/index.mjs`，监听 `:5190`（`logs\serve.log` 有启动记录）。
+- 部署文件与记录全部在 **`stock/deploy/`**：`deploy.ps1`（一键部署）、`serve.ps1`（启动包装）、`install-autostart.ps1`（计划任务）、`DEPLOYMENTS.md`（每次部署追加一行）、`README.md`（前置/验证/回滚）。
+- 服务：计划任务 `STOCK` → `D:\Deployed\stock\deploy\serve.ps1` → `node server/index.mjs`，监听 `:5190`（`logs\serve.log` 有启动记录）。
+- 账本靠本机 PostgreSQL（单独的库 `stock`，连接参数在 `stock\.env`）；PG 连不上时服务照常起、前端自动降级只存 localStorage。
 - frp：`D:\Software\frp_0.52.1_windows_amd64\frpc.toml` 里加子域名代理（frps 端 `subDomainHost = yaowoo.top`），改完 `frpc.exe reload -c frpc.toml` 热生效：
 
 ```toml

@@ -30,7 +30,10 @@ stock/
 │   ├── pg.mjs                # 账本持久化：本机 PostgreSQL（库 stock，表 stock_state / stock_state_history）
 │   │                         #   createPgStateStore()、SCHEMA_SQL、pgConfig()、loadEnvFile()；连接参数读 stock/.env（gitignored，模板 .env.example）
 │   └── index.mjs             # 生产入口（npm start）：单进程托管 dist/ + /api/*；未知 /api/* → 404 JSON，其余回落 index.html
-├── scripts/                  # serve.ps1（生产启动 + 日志转录）、install-autostart.ps1（注册登录计划任务 STOCK）
+├── deploy/                   # 部署文件 + 记录（本项目统一放这里）：
+│                             #   deploy.ps1（一键部署：pull → install → build → 重启 → 健康检查 → 追加 DEPLOYMENTS.md）
+│                             #   serve.ps1（生产启动 + 日志转录）、install-autostart.ps1（注册登录计划任务 STOCK）
+│                             #   DEPLOYMENTS.md（每次部署一行记录）、README.md（前置/验证/回滚）
 ├── logs/                     # 服务启动日志 serve.log（*.log gitignored）
 ├── .cache/                   # 服务端磁盘缓存（fundamentals/dividends/universe/valuations/indices，gitignored，可随时删）
 ├── src/lib/                  # 纯函数（浏览器 + node:test 共用，无 DOM / 无网络）
@@ -131,14 +134,14 @@ stock/
 - **数据源兜底链（东财被限流时不许整页报错）**：`api.mjs` 的 `createFallbackLoaders()` 包了 `quote / kline / etfList` —— 东财失败且是 `sh/sz` 6 位 → **新浪行情**（`sina.mjs`：`hq.sinajs.cn` GBK 文本、`quotes.sina.cn` 日 K，只支持 sh/sz 6 位）；`etfList` 失败 → **内置 ETF 观察池**（`fallback.mjs` 的 `ETF_SEED` 28 只）+ 新浪行情补价格（`/api/etf` 此时返回 `degraded: true`，前端出黄色提示）。上金所现货 / 指数 / 港股 / 美股 新浪不覆盖，限流期间仍报错（允许）。
 - **「工作台」这个名字与低调外观是需求**（用户 2026-12-31：「不要叫炒股工作台 就叫工作台」「方便上班摸鱼」）：`<title>` 就是「工作台」、图标是普通文档三横线、副标题只写「研究 · 台账 · 复盘」；**别再改回带「炒股/选股」的标题或红绿 K 线图标**。老板键 `Alt+Q` 切 `CloakView`（伪装看板），伪装页里**禁止出现任何选股/行情/涨跌/股息/买入/卖出/复盘/预测字样**（`tests/cloak.test.mjs` 检查）。
 - **技术面只做纪律工具**：不参与选股打分；文案不能写成「必涨 / 必跌」保证。**未来走势判断允许也必须写**（用户 2026-12-31 定调）—— 但必须是概率化口径：方向（偏多/中性/偏空）+ 预期区间 + 上涨概率 + 依据，且存进台账用「实际 − 预测」的偏差复盘校准（`forecast.js` / `review.js` / `evolve.js`）。
-- `node_modules/`、`dist/` 不入库；`docs/策略方法论.md` 必须入库。
+- `node_modules/`、`dist/` 不入库；`docs/策略方法论.md` 必须入库；**部署文件与部署记录统一放 `stock/deploy/`**（`deploy.ps1` / `serve.ps1` / `install-autostart.ps1` / `DEPLOYMENTS.md` / `README.md`），`tests/deploy.test.mjs` 守着这些文件与关键参数（5190 端口、入口 `server/index.mjs`、计划任务拉起 `deploy\serve.ps1`、部署记录带 commit）。
 
 ## COMMANDS
 ```powershell
 cd stock
 npm install
 npm run dev       # :5191  开发（Vite dev + /api/* 中间件；首次拉全市场约 2–4 秒，之后走内存/磁盘缓存；:5190 留给本机常驻生产服务，别撞端口）
-npm test          # node --test tests/*.test.mjs（289 条；除 pg-state 的 2 条真实 PG 落库用例——连不上本机 PG 自动 skip——外全离线，不访问网络）
+npm test          # node --test tests/*.test.mjs（295 条；除 pg-state 的 2 条真实 PG 落库用例——连不上本机 PG 自动 skip——外全离线，不访问网络）
 npm run build     # → dist/（gitignored）
 npm run preview   # :5190  预览产物（同样挂 /api/*）
 npm start         # :5190  生产：单进程托管 dist/ + /api/*（server/index.mjs，PORT 可改）
@@ -149,9 +152,9 @@ npm start         # :5190  生产：单进程托管 dist/ + /api/*（server/inde
 `D:\Deployed\stock` 是指向 `D:\Codes\projects\stock` 的目录联接（junction，项目源码仍在本 git 仓库），计划任务 `STOCK` / frp 都走这个部署路径（见仓库根 `AGENTS.md` 的硬约束）。
 ```powershell
 cd D:\Deployed\stock
-npm run build
-powershell -ExecutionPolicy Bypass -File scripts\install-autostart.ps1   # 注册登录计划任务 STOCK
-Start-ScheduledTask -TaskName STOCK                                      # 或直接前台：powershell -File scripts\serve.ps1
+powershell -ExecutionPolicy Bypass -File deploy\deploy.ps1                # 一键部署（pull → install → build → 重启 → 健康检查 → 写 deploy\DEPLOYMENTS.md）
+powershell -ExecutionPolicy Bypass -File deploy\install-autostart.ps1    # 注册/重注册登录计划任务 STOCK（搬家后必跑）
+Stop-ScheduledTask -TaskName STOCK; Start-ScheduledTask -TaskName STOCK  # 或直接前台：powershell -File deploy\serve.ps1
 # frp 侧（D:\Software\frp_0.52.1_windows_amd64\frpc.toml）：
 # [[proxies]] name="stock" type="http" localIP="127.0.0.1" localPort=5190 subdomain="stock"
 # 改完热重载： .\frpc.exe reload -c frpc.toml

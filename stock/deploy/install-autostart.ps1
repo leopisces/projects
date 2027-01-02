@@ -1,11 +1,11 @@
 ﻿# 把 stock 工作台注册为「登录后自动启动」的计划任务（无需管理员权限）。
 #
-# 与 OMPCB / BLOG 同一套做法：计划任务以当前用户身份拉起 scripts\serve.ps1，
+# 与 OMPCB / BLOG 同一套做法：计划任务以当前用户身份拉起 deploy\serve.ps1，
 # 隐藏窗口后台跑 node server/index.mjs（生产模式，默认 :5190）。
 # 装机上已有 frp 服务（NSSM，开机自启），frpc.toml 里子域名 stock -> http://stock.yaowoo.top。
 #
-# 安装：  powershell -ExecutionPolicy Bypass -File scripts\install-autostart.ps1
-# 卸载：  powershell -ExecutionPolicy Bypass -File scripts\install-autostart.ps1 -Uninstall
+# 安装：  powershell -ExecutionPolicy Bypass -File deploy\install-autostart.ps1
+# 卸载：  powershell -ExecutionPolicy Bypass -File deploy\install-autostart.ps1 -Uninstall
 #
 # 注意：项目目录搬过家之后必须重新跑本脚本（计划任务里存的是绝对路径）。
 

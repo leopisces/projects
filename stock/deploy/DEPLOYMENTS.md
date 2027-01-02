@@ -1,0 +1,8 @@
+# stock 部署记录
+
+本文件由 `deploy\deploy.ps1` 在每次部署成功后自动追加一行（`-SkipRecord` 可跳过）。
+手工部署/回滚也请在这里补一行，写清时间、commit、做了什么、验证结果。
+
+| 时间 | commit | 分支 | 端口 | 构建 | 健康检查 | 操作人 |
+|---|---|---|---|---|---|---|
+| 2027-01-02 10:25 | a949cbc | main | 5190 | npm run build 成功 | 页面 200，/api/state available=true | Leopisces |
