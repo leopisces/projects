@@ -12,7 +12,9 @@
 
 定位是**研究 & 纪律工具**，不是预测机器、不自动交易、不构成投资建议。方法论、文献、公式、局限全部在 `docs/策略方法论.md`。
 
-技术栈：Vue 3 + Vite 6（纯前端，用户数据存浏览器 `localStorage['stock.v1']`）+ 挂在 Vite dev/preview 上的 Node 中间件 `server/`（读东方财富公开接口并缓存）。
+技术栈：Vue 3 + Vite 6（前端纯静态）+ 挂在 Vite dev/preview 上的 Node 中间件 `server/`（读东方财富公开接口并缓存）。
+账本（策略 / 预测台账 / 自选 / 模拟账户）存 **本机 PostgreSQL**（`127.0.0.1:5434`，单独的库 `stock`，表 `stock_state` / `stock_state_history`，2026-01-02 起）；
+浏览器 `localStorage['stock.v1']` 退化为离线缓存（PG 连不上就照旧只存本地，不报错不白屏）。
 
 ## STRUCTURE
 ```text
@@ -24,6 +26,9 @@ stock/
 │   │                         #   带超时 / 换镜像 host（push2 / 82.push2 / push2delay）+ 重试
 │   ├── api.mjs               # createStockApi()：vite 中间件 + 内存缓存 + 磁盘缓存（.cache/，gitignored）
 │   │                         #   /api/market /api/screen /api/quotes /api/stock /api/kline /api/search
+│   │                         #   GET|PUT|POST /api/state（账本读写，服务端 normalizeState 归一后入库）
+│   ├── pg.mjs                # 账本持久化：本机 PostgreSQL（库 stock，表 stock_state / stock_state_history）
+│   │                         #   createPgStateStore()、SCHEMA_SQL、pgConfig()、loadEnvFile()；连接参数读 stock/.env（gitignored，模板 .env.example）
 │   └── index.mjs             # 生产入口（npm start）：单进程托管 dist/ + /api/*；未知 /api/* → 404 JSON，其余回落 index.html
 ├── scripts/                  # serve.ps1（生产启动 + 日志转录）、install-autostart.ps1（注册登录计划任务 STOCK）
 ├── logs/                     # 服务启动日志 serve.log（*.log gitignored）
@@ -32,12 +37,12 @@ stock/
 │   ├── screen.js             # ★ REFERENCES / FACTORS / 打分 / 硬门槛 / 模板 / 参数序列化 / mergeRows / screenRows
 │   ├── indicators.js         # sma/ema/macd/rsi/kdj/boll/atr + analyzeTechnicals（信号、参考位、biasScore）
 │   ├── review.js             # evaluatePrediction / summarizeReviews / suggestAdjustments / buildEquityCurve
-│   ├── persist.js            # localStorage 状态归一（预测、策略版本历史、自选）+ 导出/导入
+│   ├── persist.js            # 账本归一（预测、策略版本历史、自选、模拟账户）+ snapshotState + 导出/导入
 │   ├── chart.js              # K 线 SVG 几何（蜡烛、均线路径、成交量、网格、坐标）
 │   ├── market.js             # 市场宽度（涨跌家数 / 大涨大跌 / 成交额 / 中位涨幅）+ isMarketOpen / afterTradingOpen / marketSession（市况状态：盘前/集合竞价/上午交易中/午间休市/下午交易中/收盘集合竞价/已收盘/周末休市，未接节假日日历；顶部指数条 + 模拟账户标出）
 │   ├── format.js             # 数字/金额/百分比/时间格式化、round、toNum（null → 缺失）、pnlTone（红涨绿跌）
 │   └── codes.js              # 股票代码归一（sh/sz）、secid、市场推断（北交所不入范围）
-├── src/store.js              # 响应式状态：策略、预测、复盘（拉 kline 回填）、自选、详情、toast
+├── src/store.js              # 响应式状态：策略、预测、复盘（拉 kline 回填）、自选、详情、toast + 账本同步（initPersistence / persist → localStorage + PUT /api/state，syncState）
 ├── src/App.vue               # 壳：masthead（搜索）+ MarketStrip + 4 个 tab + 详情 overlay + toast + 免责声明
 ├── src/components/
 │   ├── ScreenView.vue        # 选股：模板、命中数、权重、文献依据面板、列表
@@ -55,7 +60,7 @@ stock/
 │   ├── WatchView.vue         # 自选
 │   └── CloakView.vue         # 工作台视图（老板键 Alt+Q 的伪装看板；文案不许出现行情字样，tests/cloak.test.mjs 守着）
 ├── src/styles.css            # 单文件样式：:root 令牌（--up 红/--down 绿/--accent 墨蓝）、等宽数字 tabular-nums
-├── tests/                    # node:test 162 条，全部离线（上游用注入的 fetchImpl；磁盘缓存用临时目录）
+├── tests/                    # node:test 289 条；除 pg-state 的 2 条真实 PG 落库用例（连不上本机 PG 自动 skip）外全离线（上游用注入的 fetchImpl；磁盘缓存用临时目录）
 └── vite.config.js            # base './'；stockApi 插件把 createStockApi() 挂到 dev + preview
 ```
 
@@ -105,7 +110,7 @@ stock/
 - **因子标签的 key 必须稳定**（如 `roe15`、`heat50`，放 `buildTags`）：复盘归因按 key 聚合，label 只带数值用于展示。
 - **预测记录不可篡改**：`entryPrice` / `date` 记下后不改（只允许改 `reviewNote` 与 `horizonDays`）；不允许「等结果出来再补记」。
 - **无未来函数**：`evaluatePrediction` 只能用 `date > 预测记录日` 的 K 线；等权曲线只取区间内的点。
-- **数据只存本地 localStorage（键 `stock.v1`）**：不加账号/数据库；改数据模型要升 key 或在 `normalizeState` 里写兼容归一；解析坏数据不抛错（返回 null 丢弃）。
+- **账本存 PostgreSQL（库 `stock`），localStorage 只当离线缓存（2026-01-02 用户要求「stock 项目数据保存到 pg 库，单独建个数据库」）**：`server/pg.mjs` 建表 `stock_state(id text pk, rev bigint, doc jsonb, updated_at)`（单用户 → `id = 'default'`）+ `stock_state_history`（每次保存把上一版留档，每个 id 留最近 50 条，写坏了能回滚）；API `GET /api/state`（`{available, state, rev, updatedAt}`）与 `PUT /api/state`（`{state}`，服务端必须过 `normalizeState` 再入库、请求体上限 2MB、没有可识别账本字段 → 400）；前端 `store.js` 启动时 `initPersistence()`（`App.vue` onMounted await，3 秒超时）：库里已有账本 → 拉下来当本地状态，库是空的 → 把浏览器里的本地账本搬上去；之后每次 `persist()` = 写 localStorage + 500ms 防抖 `PUT /api/state`（内容没变不写库，不白白刷版本号）；**连不上 PG 就降级为只存 localStorage**（`/api/state` 返回 `available:false`，页脚「账本存储」写明本地/已同步第 N 版）。连接参数在 `stock/.env`（gitignored，模板 `.env.example`；`STOCK_PGHOST/PGPORT/PGUSER/PGPASSWORD/PGDATABASE` 或 `STOCK_PG_URL`），**口令不进仓库**。改数据模型要升 key 或在 `normalizeState` 里写兼容归一；解析坏数据不抛错（返回 null 丢弃）。不加账号体系（单用户）；测试里注入假 `stateStore` 或隔离的 `stateId`（`selftest-…`，跑完 DELETE），不许往 `id='default'` 写真账。
 - **外部请求只在 `server/eastmoney.mjs`**：一律走 `fetchJson` / `fetchPush2` / `fetchPush2His` / `fetchDatacenter`（带超时、换镜像 host、重试）；组件里只调本地 `/api/*`（走 `src/store.js` 的 `fetchJson`）。
 - **push2 有 IP 级限流（实测）**：短时间内几十次 `push2.eastmoney.com` 请求会被拒连（持续几分钟到几十分钟），`push2his`（日 K）不受影响。所以：① 全市场快照走批量 `ulist`（15 次）而不是 `clist` 翻 56 页；② universe / fundamentals / dividends / valuations / indices 都落磁盘缓存（`.cache/`，重启不重拉）；③ push2 挂了要能**降级**（`/api/screen` 退回估值表 + `degraded: true`；`/api/market` 的 `indices` 变空但宽度照常；`/api/stock` 的 `quote` 可为 null 但 K 线/基本面/公告照常）。**不许让单个上游失败把整页打成 502**。
 - **数字与空值**：金额/百分比/涨跌色走 `src/lib/format.js`；上游 `'-'` 一律 `numOrNull` → null；`Number(null) === 0` 的坑用 `toNum` 挡住。
@@ -132,14 +137,15 @@ stock/
 ```powershell
 cd stock
 npm install
-npm run dev       # :5190  开发（Vite dev + /api/* 中间件；首次拉全市场约 2–4 秒，之后走内存/磁盘缓存）
-npm test          # node --test tests/*.test.mjs（278 条，全离线，不访问网络）
+npm run dev       # :5191  开发（Vite dev + /api/* 中间件；首次拉全市场约 2–4 秒，之后走内存/磁盘缓存；:5190 留给本机常驻生产服务，别撞端口）
+npm test          # node --test tests/*.test.mjs（289 条；除 pg-state 的 2 条真实 PG 落库用例——连不上本机 PG 自动 skip——外全离线，不访问网络）
 npm run build     # → dist/（gitignored）
 npm run preview   # :5190  预览产物（同样挂 /api/*）
 npm start         # :5190  生产：单进程托管 dist/ + /api/*（server/index.mjs，PORT 可改）
 ```
 
 本地部署（本机 `D:\Deployed\stock` → `:5190`；frp 子域名 `stock` → `http://stock.yaowoo.top`）：
+账本持久化：`stock/.env`（gitignored，模板 `.env.example`）指向本机 PG `127.0.0.1:5434` 的 `stock` 库（角色 `fortoo-ee`，建库：`CREATE DATABASE stock OWNER "fortoo-ee" ENCODING 'UTF8' TEMPLATE template0;`，表由 `server/pg.mjs` 的 `SCHEMA_SQL` 自动幂等建）；查数据：`psql -h 127.0.0.1 -p 5434 -U fortoo-ee -d stock -c "select id, rev, updated_at, doc->'watchlist' from stock_state"`。
 `D:\Deployed\stock` 是指向 `D:\Codes\projects\stock` 的目录联接（junction，项目源码仍在本 git 仓库），计划任务 `STOCK` / frp 都走这个部署路径（见仓库根 `AGENTS.md` 的硬约束）。
 ```powershell
 cd D:\Deployed\stock
@@ -158,7 +164,9 @@ Start-ScheduledTask -TaskName STOCK                                      # 或�
 | 位置 | 要点 |
 |---|---|
 | `server/eastmoney.mjs` | 数据源：`RPT_LICO_FN_CPD`（业绩报表：ROE/毛利率/营收净利同比/每股经营现金流/EPS/BPS/净利润/营收/行业，最新报告期 12 页×500）、`RPT_SHAREBONUS_DET`（分红，年报期 `annualReportYear`：5 月起用上一年）、`RPT_VALUEANALYSIS_DET`（估值表，兜底：`marketDateCandidates` 从今天往回试 7 个工作日找最新交易日；**用 `PE_LAR` 当 PE（与行情接口 PE(TTM) 对齐），不要用它的 `PE_TTM` 列（实测偏低）**）、`ulist.np/get`（批量行情，每批 400 secid）、`push2his kline`（日 K 前复权）、`stock/get`（单只：PE/PB/ROE/毛利率/净利率/负债率/营收同比/净利同比/上市日期）、`anotice`（公告）。`fetchSnapshots` 按 secid 分批（别回到 clist 翻 56 页）；push2 三个镜像域名轮换 + 重试（`fetchWithHosts` 记住上次成功的 host）；datacenter 失败重试 3 次 |
-| `server/api.mjs` | `cached(key, ttl, load, {disk, diskTtlMs})`：内存 TTL → 磁盘 TTL（`.cache/<name>.json`，`{at,data}`）→ 上游（in-flight 去重 pending）→ 失败退回内存旧值 → 再退回磁盘旧值（不限年龄）；TTL：universe/valuations 10min（磁盘 15min）、fundamentals+dividends 2h（磁盘 12h）、merged 5min、quote 15s、kline 60s、announcements 10min、indices 30s；`loadMerged` 顺序：财报 → 代码表 → 批量快照（失败 → 估值表 + `degraded:true`）→ mergeRows；`createStockApi({ loaders, now, ttl, cacheDir, diskCache })`（测试传 `diskCache:false`）；未知 `/api/*` → `next()`；非 GET → 405；上游错 → 502 `{ok:false,error}` |
+| `server/api.mjs` | `cached(key, ttl, load, {disk, diskTtlMs})`：内存 TTL → 磁盘 TTL（`.cache/<name>.json`，`{at,data}`）→ 上游（in-flight 去重 pending）→ 失败退回内存旧值 → 再退回磁盘旧值（不限年龄）；TTL：universe/valuations 10min（磁盘 15min）、fundamentals+dividends 2h（磁盘 12h）、merged 5min、quote 15s、kline 60s、announcements 10min、indices 30s；`loadMerged` 顺序：财报 → 代码表 → 批量快照（失败 → 估值表 + `degraded:true`）→ mergeRows；`createStockApi({ loaders, now, ttl, cacheDir, diskCache, stateStore })`（测试传 `diskCache:false`；`stateStore` 不传=懒加载 PG、`null`=禁用、对象=注入）；未知 `/api/*` → `next()`；非 GET → 405（**只有 `/api/state` 额外允许 PUT/POST**）；上游错 → 502 `{ok:false,error}`；`GET /api/state` 连不上 PG 也返 200 `{ok:true, available:false, error}`（前端降级本地） |
+| `server/pg.mjs` | `SCHEMA_SQL`（`stock_state` + `stock_state_history` 幂等建表）、`createPgStateStore({ config, stateId, pool, historyKeep })` → `init/load/save/close`，`save` 事务内 `SELECT … FOR UPDATE` → 旧版进 history → `rev+1` upsert；`pgConfig()` 读 `STOCK_PG_*` / `PG*` 环境变量（默认 127.0.0.1:5434 / fortoo-ee / stock），`loadEnvFile()` 读 `stock/.env`（不覆盖已有环境变量） |
+| `src/store.js` 账本同步 | `syncState`（available/rev/updatedAt/at/saving/error）、`initPersistence()`（启动对账：PG 有账 → 拉下来；库空 → 本地账本搬上去）、`persist()` = 写 localStorage + 500ms 防抖 `PUT /api/state`（`stateBody()` 内容没变不写库）；node 单测里 `typeof window === 'undefined'` 不发请求 |
 | `server/api.mjs` 参数 | `/api/screen`、`/api/stock`、`/api/quotes` 都读策略查询串：`w=quality,growth,value,dividend,trend` + `minRoe,maxPe,maxPb,minDivYield,minMarketCap,minListYears`（`strategyToQuery` / `strategyFromQuery` 往返一致） |
 | `src/lib/screen.js` | `piecewise` 分段线性；`scoreRow` 返回 `{total, parts, strengths:[{key,label}], risks:[...]}`；`passesThresholds` 返回 `{ok, reasons[]}`（**上市日期为 null 时不剔除**，只在 `buildTags` 里打 `no_listdate`）；`mergeRows`（股息率 = 每 10 股派息 ÷ 10 ÷ 现价 × 100）；缺失分项给 40 并加风险标签；毛利率缺失（金融）给 60 中性 |
 | `src/lib/indicators.js` | `analyzeTechnicals(bars)`：需 ≥30 根；MA60 不足 60 根为 null；金叉/死叉用 `lastCross(fast, slow, lookback)`（MA 5 根、MACD 3 根、KDJ 2 根）；`biasScore` 规则加权（±30 趋势、±15 DIF/DEA…）；**下降趋势不给买入区**；止损 = 第二支撑下 3% |

@@ -33,6 +33,6 @@ function stockApi() {
 export default defineConfig({
   base: './',
   plugins: [vue(), stockApi()],
-  server: { host: true, port: 5190 },
+  server: { host: true, port: 5191 }, // 本地 dev 开发端口（:5190 留给本机常驻的生产服务，别撞端口）
   preview: { host: true, port: 5190 },
 })

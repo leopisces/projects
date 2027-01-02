@@ -1,6 +1,8 @@
-// 本地状态（localStorage）：策略（带版本历史）+ 预测台账 + 自选股
+// 本地缓存（localStorage）：策略（带版本历史）+ 预测台账 + 自选股 + 模拟账户
 //
-// 数据只在浏览器本地，不上传任何服务器；导出的 JSON 可以自己备份/迁移。
+// 真账在服务端 PostgreSQL（server/pg.mjs，库 stock）：浏览器 localStorage 只是离线缓存，
+// 页面启动时用 /api/state 从库里拉齐（PG 连不上就照旧只存本地，功能不报错）；
+// 导出的 JSON 可以自己备份/迁移。
 
 import { DEFAULT_STRATEGY, normalizeStrategy, normalizeWeights, normalizeThresholds, PRESETS } from './screen.js'
 import { isSymbol, normalizeSymbol, codeOf } from './codes.js'
@@ -289,21 +291,26 @@ export function loadState(storage = globalThis.localStorage) {
   }
 }
 
+/** 账本快照：写 localStorage、同步到 PostgreSQL（/api/state）都用这一份字段，避免两处漏字段 */
+export function snapshotState(state) {
+  return {
+    version: 1,
+    strategy: state.strategy,
+    strategyHistory: state.strategyHistory,
+    predictions: state.predictions,
+    watchlist: state.watchlist,
+    paperTrades: state.paperTrades,
+    paperOrders: state.paperOrders,
+    paperSnapshots: state.paperSnapshots,
+    paperCapitalLog: state.paperCapitalLog,
+    paperSim: state.paperSim,
+    autoEvolve: state.autoEvolve,
+  }
+}
+
 export function saveState(state, storage = globalThis.localStorage) {
   try {
-    storage?.setItem?.(STORAGE_KEY, JSON.stringify({
-      version: 1,
-      strategy: state.strategy,
-      strategyHistory: state.strategyHistory,
-      predictions: state.predictions,
-      watchlist: state.watchlist,
-      paperTrades: state.paperTrades,
-      paperOrders: state.paperOrders,
-      paperSnapshots: state.paperSnapshots,
-      paperCapitalLog: state.paperCapitalLog,
-      paperSim: state.paperSim,
-      autoEvolve: state.autoEvolve,
-    }))
+    storage?.setItem?.(STORAGE_KEY, JSON.stringify(snapshotState(state)))
     return true
   } catch {
     return false

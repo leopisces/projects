@@ -9,7 +9,7 @@ import StockDetail from './components/StockDetail.vue'
 import PaperView from './components/PaperView.vue'
 import SystemView from './components/SystemView.vue'
 import CloakView from './components/CloakView.vue'
-import { state, ui, loadMarket, loadScreen, loadWatch, loadReviews, toast, searchStocks, openDetail, closeDetail, paperView, pollPaperLive, autoPaperTick } from './store.js'
+import { state, ui, loadMarket, loadScreen, loadWatch, loadReviews, toast, searchStocks, openDetail, closeDetail, paperView, pollPaperLive, autoPaperTick, initPersistence, syncState } from './store.js'
 import { isMarketOpen } from './lib/market.js'
 
 const tabs = computed(() => [
@@ -22,6 +22,23 @@ const tabs = computed(() => [
 ])
 
 const cloaked = ref(false) // 工作台视图（老板键 Alt+Q）
+
+// 账本存哪儿（页脚展示）：PostgreSQL（stock 库）已同步 / 连不上就只存本地浏览器
+const pad2 = (n) => String(n).padStart(2, '0')
+const clockOf = (ms) => {
+  const d = new Date(ms)
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`
+}
+const storageNote = computed(() => {
+  if (syncState.available === null) return '账本存储：正在连接 PostgreSQL…'
+  if (!syncState.available) {
+    return `账本存储：本地浏览器（localStorage）· PostgreSQL 未连接${syncState.error ? `（${syncState.error}）` : ''}`
+  }
+  const rev = `第 ${syncState.rev} 版`
+  if (syncState.error) return `账本存储：PostgreSQL（stock 库）· ${rev} · 本次保存失败（${syncState.error}），已存本地`
+  if (syncState.saving) return `账本存储：PostgreSQL（stock 库）· ${rev} · 保存中…`
+  return `账本存储：PostgreSQL（stock 库）· ${rev}${syncState.at ? ` · 已同步 ${clockOf(syncState.at)}` : ''}（本地 localStorage 作离线缓存）`
+})
 
 const query = ref('')
 const results = ref([])
@@ -72,9 +89,11 @@ function onKeydown(e) {
 // pollPaperLive 刷实时行情 + 自动检查挂单触发 + 自动止损/止盈；autoPaperTick 交易日 9:15 后自动按今日选股找买卖点买入
 let autoTimer = null
 let autoTick = 0
-onMounted(() => {
+onMounted(async () => {
   window.addEventListener('keydown', onKeydown)
   loadMarket()
+  // 先把 PostgreSQL 里的账本拉下来（连不上/超时就照旧用本地 localStorage，不阻塞页面）
+  await initPersistence()
   loadScreen().finally(() => autoPaperTick())
   if (state.watchlist.length) loadWatch()
   loadReviews()
@@ -166,7 +185,8 @@ onUnmounted(() => {
         <b>免责声明：</b>数据来自东方财富公开接口，因子与规则来自公开学术文献。所有评分、信号、参考位都是基于历史数据的规则化计算，
         <b>不是投资建议，也不能预测未来涨跌</b>。股市有风险，决策与盈亏自负。
       </p>
-      <p class="muted">策略、预测台账、自选股只存在本地浏览器（localStorage），「复盘校准」页可导出 JSON 备份。</p>
+      <p class="muted">策略、预测台账、自选股、模拟账户存在 PostgreSQL（stock 库），浏览器 localStorage 作离线缓存；「复盘校准」页可导出 JSON 备份。</p>
+      <p class="muted" id="storage-note">{{ storageNote }}</p>
       <p class="muted">快捷键：<kbd>Alt</kbd>+<kbd>Q</kbd> 切换工作台视图（再按一次或 Esc 返回）。</p>
     </footer>
 

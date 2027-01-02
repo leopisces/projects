@@ -12,8 +12,8 @@
 ```powershell
 cd stock
 npm install
-npm run dev      # http://localhost:5190  （Vite dev + /api/* 数据中间件）
-npm test         # 278 条离线测试（不访问网络）
+npm run dev      # http://localhost:5191  （Vite dev + /api/* 数据中间件；:5190 是本机常驻生产服务）
+npm test         # 289 条测试（除 2 条真实 PG 落库用例——连不上本机 PG 自动 skip——外全离线）
 npm run build    # 构建到 dist/
 npm run preview  # 预览 dist/（同样挂 /api/*）
 npm start        # 生产：http://localhost:5190（dist/ + /api/*，单进程，server/index.mjs）
@@ -79,7 +79,11 @@ npm start        # 生产：http://localhost:5190（dist/ + /api/*，单进程�
 
 ## 数据与存储
 
-- **用户数据全在浏览器** `localStorage['stock.v1']`：`strategy`（当前策略）、`strategyHistory`（版本历史）、`predictions`（预测台账）、`watchlist`（自选）。换浏览器/清缓存前请在「复盘校准 → 数据备份」导出 JSON。
+- **账本（用户数据）存在本机 PostgreSQL**：单独的库 `stock`（本机 PG 16，`127.0.0.1:5434`，表 `stock_state` + `stock_state_history`，首次连库自动建表）。
+  内容：`strategy`（当前策略）、`strategyHistory`（版本历史）、`predictions`（预测台账）、`watchlist`（自选）、`paperTrades / paperOrders / paperSnapshots / paperCapitalLog / paperSim`（模拟账户）、`autoEvolve`。
+  连接参数放 `stock/.env`（已 gitignore，模板 `.env.example`：`STOCK_PGHOST/PGPORT/PGUSER/PGPASSWORD/PGDATABASE`）；**口令不入库**。
+- **浏览器 `localStorage['stock.v1']` 只是离线缓存**：页面启动时从 `/api/state` 拉账本（库里没账本就把浏览器里的本地账本搬进去）；之后每次改动 500ms 防抖写回 PG（内容没变不写），页脚「账本存储」显示「PostgreSQL（stock 库）· 第 N 版 · 已同步 HH:MM:SS」。
+  **PG 连不上也不报错**：自动降级为只存 localStorage（页脚会写明「PostgreSQL 未连接」）；另外「复盘校准 → 数据备份」仍可导出 JSON。
 - **行情/财务/公告**：由本地中间件 `server/` 从东方财富公开接口拉取，内存缓存 + 磁盘缓存（`stock/.cache/`，gitignored，可随时删；不写数据库）。
 - **限流与降级**：东财 push2 行情接口有 IP 级限流（短时间几十次请求会被临时拒连，可能持续几十分钟）。全市场快照走「批量 ulist（约 15 次请求）+ 磁盘缓存」，平时不会再打；真被限流时：
   - A 股选股 → 自动退回东财「估值表」（收盘价 / PE / PB / 市值 / 涨跌幅照常，缺 60 日涨幅与上市日期），界面出黄色说明；

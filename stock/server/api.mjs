@@ -1,7 +1,10 @@
 // 本地数据 API（vite dev / preview 挂载的中间件；测试可直接调用）
 //
-// 只做「取数 + 缓存 + 合并 + 按策略筛选」，不存任何用户数据：
-// 策略、预测台账、自选股都在浏览器 localStorage 里。
+// 行情的部分只做「取数 + 缓存 + 合并 + 按策略筛选」；
+// 账本（策略 / 预测台账 / 自选 / 模拟账户）落本机 PostgreSQL（库 stock，见 server/pg.mjs）：
+//   GET /api/state    读账本 { available, state, rev, updatedAt }
+//   PUT /api/state    存账本 { state }（服务端 normalizeState 归一后入库，每次保存把上一版留档）
+// 连不上 PG 时 /api/state 返回 available:false，前端退回 localStorage（不报错不白屏）。
 //
 //   GET /api/market                                   指数 + 市场宽度
 //   GET /api/screen?w=30,20,20,15,15&minRoe=12&...    全市场按策略筛选打分
@@ -12,6 +15,7 @@
 //   GET /api/etf?limit=30                              ETF 池（按成交额取活跃 → 技术面 / 买卖点 → 推荐优先级）
 //   GET /api/live?symbols=sh600519,sz000333            实时行情（腾讯/新浪批量，缓存 2 秒；模拟账户 5 秒轮询）
 //   GET /api/search?q=茅台                            代码 / 名称搜索
+//   GET /api/state | PUT /api/state                   账本读写（PostgreSQL）
 
 import fs from 'node:fs'
 import path from 'node:path'
@@ -38,6 +42,46 @@ import { runBacktest, summarizeBacktest, benchmarkReturn, backtestVerdict } from
 import { computeBreadth, isMarketOpen } from '../src/lib/market.js'
 import { isSymbol, normalizeSymbol, codeOf, isSgeSymbol, isEmSymbol, kindOfSymbol } from '../src/lib/codes.js'
 import { clamp, round2 } from '../src/lib/format.js'
+import { normalizeState } from '../src/lib/persist.js'
+import { createPgStateStore } from './pg.mjs'
+
+// 账本请求体上限：账本 JSON（预测台账 + 委托 + 成交 + 快照 + 策略历史）现在几十 KB，留足到 2MB
+const STATE_BODY_LIMIT = 2 * 1024 * 1024
+
+export function readJsonBody(req, limit = STATE_BODY_LIMIT) {
+  return new Promise((resolve, reject) => {
+    const chunks = []
+    let size = 0
+    let done = false
+    const fail = (err) => {
+      if (done) return
+      done = true
+      reject(err)
+    }
+    req.on('data', (chunk) => {
+      if (done) return
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk))
+      size += buf.length
+      if (size > limit) {
+        fail(Object.assign(new Error('账本数据太大（上限 2MB）'), { status: 413 }))
+        return
+      }
+      chunks.push(buf)
+    })
+    req.on('end', () => {
+      if (done) return
+      done = true
+      const text = Buffer.concat(chunks).toString('utf8').trim()
+      if (!text) return resolve(null)
+      try {
+        resolve(JSON.parse(text))
+      } catch {
+        reject(Object.assign(new Error('请求体不是合法的 JSON'), { status: 400 }))
+      }
+    })
+    req.on('error', (e) => fail(e))
+  })
+}
 
 export const TTL = {
   universe: 10 * 60_000,
@@ -168,8 +212,38 @@ export const defaultLoaders = {
   ...createFallbackLoaders(),
 }
 
-export function createStockApi({ loaders = {}, now = () => Date.now(), ttl = {}, cacheDir = DEFAULT_CACHE_DIR, diskCache = true } = {}) {
+/**
+ * stateStore：账本仓库（{ load, save }）。
+ *   不传（默认）→ 懒加载本机 PostgreSQL（server/pg.mjs 的 createPgStateStore）
+ *   null        → 禁用 PG（/api/state 返回 available:false）
+ *   对象        → 注入（测试用内存假仓库 / 隔离 stateId 的 PG 仓库）
+ */
+export function createStockApi({ loaders = {}, now = () => Date.now(), ttl = {}, cacheDir = DEFAULT_CACHE_DIR, diskCache = true, stateStore } = {}) {
   const L = { ...defaultLoaders, ...loaders }
+  const injectedStore = stateStore ?? null
+  const pgDisabled = stateStore === null
+  let pgStore = null
+  let pgError = ''
+  let pgFailedAt = 0
+
+  /** 拿账本仓库：注入的直接用；默认懒建 PG（连不上缓 30 秒再试，不让每次请求都去连） */
+  async function getStateStore() {
+    if (pgDisabled) return null
+    if (injectedStore) return injectedStore
+    if (pgStore) return pgStore
+    if (pgFailedAt && now() - pgFailedAt < 30_000) return null
+    try {
+      const s = createPgStateStore()
+      await s.init()
+      pgStore = s
+      pgError = ''
+      return s
+    } catch (e) {
+      pgFailedAt = now()
+      pgError = String(e?.message || e || 'PostgreSQL 连接失败')
+      return null
+    }
+  }
   const T = { ...TTL, ...ttl }
   const store = new Map()
   const cacheMeta = new Map() // key → { at: 数据时间, stale: 是否上游失败退回的旧值 }
@@ -416,11 +490,67 @@ export function createStockApi({ loaders = {}, now = () => Date.now(), ttl = {},
       res.setHeader('Cache-Control', 'no-store')
       res.end(JSON.stringify(body))
     }
-    if (req.method && req.method !== 'GET' && req.method !== 'HEAD') {
+    const method = String(req.method || 'GET').toUpperCase()
+    const stateWrite = pathname === '/api/state' && (method === 'PUT' || method === 'POST')
+    if (method !== 'GET' && method !== 'HEAD' && !stateWrite) {
       return send(405, { ok: false, error: '只支持 GET' })
     }
 
     try {
+      // ---- 账本持久化（PostgreSQL）----
+      if (pathname === '/api/state' && stateWrite) {
+        let raw = null
+        try {
+          raw = await readJsonBody(req, STATE_BODY_LIMIT)
+        } catch (e) {
+          return send(e?.status || 400, { ok: false, error: e?.message || '请求体读取失败' })
+        }
+        const incoming = raw && typeof raw === 'object' && raw.state && typeof raw.state === 'object' ? raw.state : raw
+        const recognizable =
+          incoming && typeof incoming === 'object' &&
+          (Array.isArray(incoming.predictions) || Array.isArray(incoming.strategyHistory) || !!incoming.strategy || Array.isArray(incoming.paperTrades) || Array.isArray(incoming.watchlist))
+        if (!recognizable) return send(400, { ok: false, error: '请求体里没有可识别的账本字段（strategy / predictions / watchlist / paperTrades…）' })
+        const store = await getStateStore()
+        if (!store) return send(503, { ok: false, error: pgError || 'PostgreSQL 未配置或连不上，账本留在浏览器 localStorage' })
+        const doc = normalizeState(incoming)
+        let saved = null
+        try {
+          saved = await store.save(doc)
+        } catch (e) {
+          return send(503, { ok: false, error: `账本写入 PostgreSQL 失败：${e?.message || e}` })
+        }
+        return send(200, {
+          ok: true,
+          rev: saved.rev,
+          updatedAt: saved.updatedAt || now(),
+          counts: {
+            predictions: doc.predictions.length,
+            watchlist: doc.watchlist.length,
+            paperTrades: doc.paperTrades.length,
+            paperOrders: doc.paperOrders.length,
+            paperSnapshots: doc.paperSnapshots.length,
+            strategyVersion: doc.strategy.version,
+          },
+        })
+      }
+
+      if (pathname === '/api/state') {
+        const store = await getStateStore()
+        if (!store) {
+          return send(200, { ok: true, available: false, error: pgDisabled ? 'PostgreSQL 已禁用' : pgError || 'PostgreSQL 未配置或连不上', state: null, rev: 0, updatedAt: 0 })
+        }
+        let row = null
+        try {
+          row = await store.load()
+        } catch (e) {
+          pgStore = null
+          pgFailedAt = now()
+          pgError = String(e?.message || e || 'PostgreSQL 读取失败')
+          return send(200, { ok: true, available: false, error: pgError, state: null, rev: 0, updatedAt: 0 })
+        }
+        return send(200, { ok: true, available: true, state: row ? row.doc : null, rev: row?.rev || 0, updatedAt: row?.updatedAt || 0 })
+      }
+
       if (pathname === '/api/market') {
         const [indices, merged] = await Promise.all([
           // 指数来自 push2：被限流时不该拖垮整个市场概览（宽度统计来自财报/估值表，照常可用）

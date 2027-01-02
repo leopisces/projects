@@ -287,7 +287,7 @@ async function onImport(e) {
     <section class="card">
       <header class="card-head">
         <h3>数据备份</h3>
-        <span class="muted">策略、预测台账、自选股都存在浏览器 localStorage，换浏览器/清缓存前记得导出</span>
+        <span class="muted">策略、预测台账、自选股、模拟账户存在 PostgreSQL（stock 库），localStorage 只是离线缓存；换机器 / 重装前也可导出 JSON 备份</span>
       </header>
       <div class="backup-row">
         <button class="btn btn-ghost" @click="downloadBackup()">导出 JSON 备份</button>

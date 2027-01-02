@@ -9,6 +9,8 @@ import {
   normalizePrediction,
   normalizePaperOrder,
   normalizePaperTrade,
+  normalizeState,
+  snapshotState,
   exportState,
   importState,
 } from './lib/persist.js'
@@ -40,12 +42,139 @@ import { todayStr, round2 } from './lib/format.js'
 import { isMarketOpen, isTradingDay, afterTradingOpen, marketSession, cancelBlockReason, priceLimitOf, orderBlockReason } from './lib/market.js'
 import { failureDigest } from './lib/lessons.js'
 
-// ---------- 本地持久化状态 ----------
+// ---------- 本地缓存状态（localStorage）+ 服务端账本（PostgreSQL）----------
+//
+// 真账在服务端 PostgreSQL（/api/state ↔ stock 库）：换浏览器 / 清缓存数据不丢。
+// localStorage['stock.v1'] 是离线缓存：PG 连不上时照旧读写本地，功能不受影响。
 
 export const state = reactive(loadState())
 
+// ---------- 账本同步（PostgreSQL）----------
+
+export const syncState = reactive({ available: null, rev: 0, updatedAt: 0, at: 0, saving: false, error: '' })
+
+const SYNC_DEBOUNCE = 500
+let syncTimer = null
+let syncInflight = null
+let syncQueued = false
+let lastSentBody = ''
+
+function stateBody() {
+  return JSON.stringify({ state: snapshotState(state) })
+}
+
+/** 本地账本是不是有东西（第一次接 PG 时用来决定要不要把 localStorage 搬上去） */
+function hasLocalLedger() {
+  return !!(
+    state.predictions.length ||
+    state.watchlist.length ||
+    state.paperTrades.length ||
+    state.paperOrders.length ||
+    state.paperSnapshots.length ||
+    state.paperCapitalLog.length ||
+    state.strategyHistory.length > 1 ||
+    state.autoEvolve.log.length
+  )
+}
+
+function withTimeout(promise, ms, message) {
+  let timer = null
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), ms)
+    }),
+  ]).finally(() => clearTimeout(timer))
+}
+
+async function pushState() {
+  if (!syncState.available) return
+  const body = stateBody()
+  if (body === lastSentBody) return // 没变就不写库（5 秒 tick 不会白白刷版本号）
+  if (syncInflight) {
+    syncQueued = true
+    return
+  }
+  syncState.saving = true
+  syncInflight = (async () => {
+    try {
+      const res = await fetch('/api/state', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body,
+      })
+      let data = null
+      try {
+        data = await res.json()
+      } catch {
+        /* 非 JSON */
+      }
+      if (!res.ok || !data || data.ok === false) throw new Error(data?.error || `保存失败（${res.status}）`)
+      lastSentBody = body
+      syncState.rev = data.rev || syncState.rev
+      syncState.updatedAt = data.updatedAt || Date.now()
+      syncState.at = Date.now()
+      syncState.error = ''
+    } catch (e) {
+      syncState.error = e?.message || '保存到 PostgreSQL 失败'
+    } finally {
+      syncState.saving = false
+      syncInflight = null
+      if (syncQueued) {
+        syncQueued = false
+        schedulePush()
+      }
+    }
+  })()
+  await syncInflight
+}
+
+function schedulePush() {
+  if (typeof window === 'undefined') return // node 单测里没有浏览器（也不该发请求）
+  if (!syncState.available) return
+  if (syncTimer) clearTimeout(syncTimer)
+  syncTimer = setTimeout(() => {
+    syncTimer = null
+    pushState()
+  }, SYNC_DEBOUNCE)
+}
+
+/** 启动时对一次账：PG 有账本就拉下来当本地状态；PG 是空的就把本地账本搬上去 */
+export async function initPersistence({ timeoutMs = 3000 } = {}) {
+  if (syncState.available !== null) return syncState
+  syncState.available = false
+  try {
+    const data = await withTimeout(fetchJson('/api/state'), timeoutMs, '连接 PostgreSQL 超时')
+    if (!data.available) {
+      syncState.error = data.error || 'PostgreSQL 未配置或连不上'
+      return syncState
+    }
+    syncState.available = true
+    syncState.rev = data.rev || 0
+    syncState.updatedAt = data.updatedAt || 0
+    syncState.at = Date.now()
+    syncState.error = ''
+    if (data.state) {
+      Object.assign(state, normalizeState(data.state))
+      saveState(state) // 本地缓存跟着对齐服务器
+      lastSentBody = stateBody()
+      showToast('已从 PostgreSQL 加载账本数据')
+    } else if (hasLocalLedger()) {
+      // 第一次接 PG：把浏览器 localStorage 里的账本搬进库
+      await pushState()
+      if (!syncState.error) showToast('本地账本已保存到 PostgreSQL')
+    } else {
+      lastSentBody = stateBody()
+    }
+  } catch (e) {
+    syncState.error = e?.message || 'PostgreSQL 未连接，账本只存本地浏览器'
+  }
+  return syncState
+}
+
 export function persist() {
   saveState(state)
+  schedulePush()
 }
 
 // ---------- Toast ----------
