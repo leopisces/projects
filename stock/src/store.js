@@ -305,6 +305,25 @@ export async function loadEtf() {
   }
 }
 
+// ---------- 综合推荐（A 股 + ETF 合并，按推荐优先级） ----------
+
+export const recommendState = reactive({ loading: false, error: '', rows: [], data: null })
+
+export async function loadRecommend() {
+  recommendState.loading = true
+  recommendState.error = ''
+  try {
+    const limit = screenLimitFor(state.paperSim?.maxPositions)
+    const data = await fetchJson(`/api/recommend?${strategyToQuery(state.strategy)}&limit=${limit}`)
+    recommendState.data = data
+    recommendState.rows = data.rows || []
+  } catch (e) {
+    recommendState.error = e?.message || '综合推荐获取失败'
+  } finally {
+    recommendState.loading = false
+  }
+}
+
 // ---------- 自选 ----------
 
 export const watchState = reactive({ loading: false, error: '', rows: [], updatedAt: 0 })
@@ -407,6 +426,7 @@ export function saveStrategy(next, note = '') {
   persist()
   showToast(`策略已保存为 v${strategy.version}`)
   loadScreen()
+  loadRecommend() // 综合推荐（A 股 + ETF）也跟着策略重拉
   if (state.watchlist.length) loadWatch()
   return strategy
 }

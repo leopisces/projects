@@ -1,21 +1,23 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import StockRow from './StockRow.vue'
-import { state, screenState, etfState, loadScreen, loadEtf, openDetail, loadPresetStrategy, saveStrategy, recordFromRow, hasPredictionToday, showToast, paperSummary } from '../store.js'
+import { state, screenState, etfState, recommendState, loadScreen, loadEtf, loadRecommend, openDetail, loadPresetStrategy, saveStrategy, recordFromRow, hasPredictionToday, showToast, paperSummary } from '../store.js'
 import { PRESETS, FACTORS, REFERENCES, REF_BY_ID } from '../lib/screen.js'
 import { lotCost } from '../lib/sim.js'
+import { QUICK_FILTERS, QUICK_TOGGLES, QUICK_INDUSTRY_KEY, defaultFilters, activeFilterCount, passQuickFilters, industriesOf } from '../lib/filters.js'
 import { fmtTime, fmtNumber } from '../lib/format.js'
 
 const showRefs = ref(false)
 const stanceFilter = ref('all')
 const budgetOnly = ref(false) // 只看买得起的（1 手 ≤ 模拟账户可用资金）
-const market = ref('a') // 'a' = A 股因子选股；'etf' = ETF 池（技术面买卖点）
+const market = ref('recommend') // 'recommend' = 综合推荐（A 股 + ETF 合并）；'a' = A 股因子选股；'etf' = ETF 池（技术面买卖点）
 const strategy = computed(() => state.strategy)
 const isEtf = computed(() => market.value === 'etf')
-const rows = computed(() => (isEtf.value ? etfState.rows : screenState.rows) || [])
-const meta = computed(() => (isEtf.value ? etfState : screenState.data) || {})
-const loading = computed(() => (isEtf.value ? etfState.loading : screenState.loading))
-const errorMsg = computed(() => (isEtf.value ? etfState.error : screenState.error))
+const isRecommend = computed(() => market.value === 'recommend')
+const rows = computed(() => (isRecommend.value ? recommendState.rows : isEtf.value ? etfState.rows : screenState.rows) || [])
+const meta = computed(() => (isRecommend.value ? recommendState.data : isEtf.value ? etfState : screenState.data) || {})
+const loading = computed(() => (isRecommend.value ? recommendState.loading : isEtf.value ? etfState.loading : screenState.loading))
+const errorMsg = computed(() => (isRecommend.value ? recommendState.error : isEtf.value ? etfState.error : screenState.error))
 
 function switchMarket(m) {
   if (market.value === m) return
@@ -23,10 +25,12 @@ function switchMarket(m) {
   stanceFilter.value = 'all'
   if (m === 'etf' && !etfState.rows.length) loadEtf()
   if (m === 'a' && !screenState.rows.length) loadScreen()
+  if (m === 'recommend' && !recommendState.rows.length) loadRecommend()
 }
 
 function reload() {
-  if (isEtf.value) loadEtf()
+  if (isRecommend.value) loadRecommend()
+  else if (isEtf.value) loadEtf()
   else loadScreen()
 }
 
@@ -54,12 +58,22 @@ const cheapestLot = computed(() => {
   return list[0] || null
 })
 
+// 条件筛选（前端即时筛，不改策略）：质量 / 成长 / 不追高 / 流动性 / 1 手成本 / 费用门槛 / 上升趋势 / 行业
+const showFilters = ref(false)
+const filters = reactive(defaultFilters())
+const industryOptions = computed(() => industriesOf(rows.value))
+const filterCount = computed(() => activeFilterCount(filters))
+function resetFilters() {
+  Object.assign(filters, defaultFilters())
+}
+
 // 保留原始排名（分数序），过滤只是隐藏
 const visibleRows = computed(() => {
   let list = rows.value.map((row, i) => ({ row, rank: i + 1 }))
   if (budgetOnly.value) list = list.filter((x) => { const c = lotOf(x.row); return c > 0 && c <= cash.value })
-  if (stanceFilter.value === 'all') return list
-  return list.filter((x) => x.row.tech?.plan?.stance === stanceFilter.value)
+  if (stanceFilter.value !== 'all') list = list.filter((x) => x.row.tech?.plan?.stance === stanceFilter.value)
+  if (filterCount.value > 0) list = list.filter((x) => passQuickFilters(x.row, filters).ok)
+  return list
 })
 
 function usePreset(p) {
@@ -85,7 +99,12 @@ async function onPredict(row) {
     <header class="view-head">
       <div>
         <h2>选股 <span class="chip">{{ isEtf ? 'ETF 池 · 技术面买卖点' : '策略 v' + strategy.version }}</span></h2>
-        <p class="view-sub" v-if="!isEtf">
+        <p class="view-sub" v-if="isRecommend">
+          <b>综合推荐 = A 股（因子选股）+ ETF（技术面买卖点）合并</b>：先看买入时机可执行性
+          （回踩到位 &gt; 等回踩 &gt; 震荡超跌 &gt; 等突破 &gt; 观望），<b>同一时机档里 A 股（按评分）与 ETF（按成交额）交替排</b> ——
+          两类都能进前排，不是只有股票。越靠前越推荐（不是推荐买入）。
+        </p>
+        <p class="view-sub" v-else-if="!isEtf">
           {{ strategy.name }}：按公开文献里的长期有效因子给全市场 A 股打分排队（不是推荐买入）。
           <b>排序 = 推荐优先级</b>：先看买入时机可执行性（回踩到位 &gt; 等回踩 &gt; 等突破 &gt; 震荡超跌），同档按综合评分降序，观望垫底 —— 越靠前越推荐。
         </p>
@@ -96,17 +115,19 @@ async function onPredict(row) {
       </div>
       <div class="view-actions">
         <button class="btn btn-ghost" :disabled="loading" @click="reload()">
-          {{ loading ? (isEtf ? '拉取中…' : '筛选中…') : isEtf ? '刷新 ETF' : '重新筛选' }}
+          {{ loading ? (isEtf ? '拉取中…' : '筛选中…') : isRecommend ? '刷新推荐' : isEtf ? '刷新 ETF' : '重新筛选' }}
         </button>
       </div>
     </header>
 
     <div class="market-switch" role="group" aria-label="标的类型">
+      <button class="preset" :class="{ on: market === 'recommend' }" @click="switchMarket('recommend')">综合推荐（A 股 + ETF）</button>
       <button class="preset" :class="{ on: market === 'a' }" @click="switchMarket('a')">A 股（因子选股）</button>
       <button class="preset" :class="{ on: market === 'etf' }" @click="switchMarket('etf')">ETF（技术面买卖点）</button>
     </div>
 
     <div class="preset-row" role="group" aria-label="策略模板" v-if="!isEtf">
+      <span class="muted" v-if="isRecommend" style="font-size: 12px; align-self: center">A 股部分的策略模板：</span>
       <button
         v-for="p in PRESETS"
         :key="p.id"
@@ -147,7 +168,51 @@ async function onPredict(row) {
       </span>
     </div>
 
-    <div class="screen-meta" v-if="!isEtf">
+    <div class="quick-filters" v-if="rows.length">
+      <div class="qf-head">
+        <button class="stance-chip" :class="{ on: showFilters || filterCount > 0 }" @click="showFilters = !showFilters" :aria-expanded="showFilters">
+          条件筛选 <b class="num">{{ filterCount }}</b>
+        </button>
+        <span class="muted" v-if="filterCount > 0">命中 <b class="num">{{ visibleRows.length }}</b> / {{ rows.length }} 只</span>
+        <span class="muted" v-else>质量 / 成长 / 不追高 / 流动性 / 1 手成本 / 费用门槛 / 上升趋势 / 行业</span>
+        <button class="link-btn" v-if="filterCount > 0" @click="resetFilters">清空条件</button>
+      </div>
+      <div class="qf-panel" v-if="showFilters">
+        <div class="thresholds">
+          <label class="field" v-for="f in QUICK_FILTERS" :key="f.key" :title="f.hint">
+            <span>{{ f.label }} <small class="muted">{{ f.unit }}</small></span>
+            <input type="number" :min="0" :max="f.max" :step="f.step" v-model.number="filters[f.key]" :placeholder="'不限'" :aria-label="f.label + '（' + f.unit + '，0 = 不限）'" />
+          </label>
+          <label class="field" :title="'只看某个行业（按当前结果里出现过的行业）'">
+            <span>行业</span>
+            <select v-model="filters[QUICK_INDUSTRY_KEY]" aria-label="按行业筛选">
+              <option value="">全部行业</option>
+              <option v-for="it in industryOptions" :key="it.name" :value="it.name">{{ it.name }}（{{ it.count }}）</option>
+            </select>
+          </label>
+        </div>
+        <div class="qf-toggles">
+          <button
+            v-for="t in QUICK_TOGGLES"
+            :key="t.key"
+            class="stance-chip"
+            :class="{ on: filters[t.key] }"
+            :title="t.hint"
+            :aria-pressed="filters[t.key]"
+            @click="filters[t.key] = !filters[t.key]"
+          >{{ t.label }}</button>
+        </div>
+        <p class="fineprint">
+          这些是<b>临时筛选</b>（只筛当前列表，不改策略、不存策略版本）：数值填 0 = 不限。
+          每条的含义 ——
+          <template v-for="(f, i) in QUICK_FILTERS" :key="f.key">{{ i ? '；' : '' }}<b>{{ f.label.replace(' ≥', '').replace(' ≤', '') }}</b>：{{ f.hint }}</template>；
+          <template v-for="t in QUICK_TOGGLES" :key="t.key"><b>{{ t.label }}</b>：{{ t.hint }}；</template>
+          缺数据的会被筛掉（缺什么会写在原因里）。要改「永久门槛」请到「复盘校准 → 策略校准」。
+        </p>
+      </div>
+    </div>
+
+    <div class="screen-meta" v-if="!isEtf && !isRecommend">
       <span>命中 <b class="num">{{ meta.matched ?? '—' }}</b> / 全市场 <span class="num">{{ meta.total ?? '—' }}</span> 只</span>
       <span v-if="meta.reportDate">财报期 <span class="num">{{ meta.reportDate }}</span></span>
       <span v-if="meta.dividendYear">股息按 <span class="num">{{ meta.dividendYear }}</span> 年报</span>
@@ -158,10 +223,19 @@ async function onPredict(row) {
       </span>
       <button class="link-btn" @click="showRefs = !showRefs">{{ showRefs ? '收起策略依据' : '策略依据（文献）' }}</button>
     </div>
-    <div class="screen-meta" v-else>
+    <div class="screen-meta" v-if="isRecommend">
+      <span>综合推荐 <b class="num">{{ rows.length }}</b> 条（A 股 <span class="num">{{ meta.counts?.stock ?? '—' }}</span> + ETF <span class="num">{{ meta.counts?.etf ?? '—' }}</span>）</span>
+      <span>全市场 <span class="num">{{ meta.total ?? '—' }}</span> 只 · 命中 <span class="num">{{ meta.matched ?? '—' }}</span></span>
+      <span v-if="meta.snapshotAt">快照 <span class="num">{{ fmtTime(meta.snapshotAt) }}</span></span>
+      <span class="muted">同一时机档内 A 股按评分、ETF 按成交额交替排</span>
+    </div>
+    <div class="screen-meta" v-else-if="isEtf">
       <span>ETF 池 <span class="num">{{ meta.total ?? '—' }}</span> 只（按成交额取前 40 只算技术面）</span>
       <span>ETF 无财报：按技术面买卖点 + 成交额排序</span>
       <span class="muted">想找更多 ETF / 指数 / 黄金（黄金9999）等：直接用右上角搜索框（支持代码 / 名称，非 A 股也能搜到）</span>
+    </div>
+    <div class="degrade-note" v-if="isRecommend && meta.etfDegraded">
+      ETF 池当前走内置观察池（东财 ETF 接口被限流），ETF 部分只覆盖 28 只常见 ETF；A 股部分照常。
     </div>
     <div class="degrade-note" v-if="isEtf && meta.degraded">
       东财 ETF 板块接口暂时被限流：已自动改用<strong>内置 ETF 观察池（28 只）+ 新浪行情</strong>兜底（行情 / 日 K 走新浪），买卖点照常计算；限流解除后自动回到东财全量 ETF 池。
@@ -218,7 +292,7 @@ async function onPredict(row) {
         :key="x.row.symbol"
         :row="x.row"
         :rank="x.rank"
-        :mode="market"
+        :mode="isRecommend ? (x.row.kind === 'ETF' ? 'etf' : 'a') : market"
         :predicted="hasPredictionToday(x.row.symbol)"
         @select="openDetail(x.row.symbol)"
         @predict="onPredict"
@@ -232,6 +306,10 @@ async function onPredict(row) {
           最便宜的一手是 {{ cheapestLot.row.name }} 约 {{ fmtNumber(cheapestLot.cost, 2) }} 元（100 股 + 费用）→
           把总资金 / 追加资金调到 ≥ {{ Math.ceil(cheapestLot.cost) }} 元，或等更便宜的候选。
         </p>
+      </template>
+      <template v-else-if="filterCount > 0">
+        <p>当前条件筛完没有命中（共 {{ rows.length }} 只候选都被条件筛掉了）。</p>
+        <p class="muted">放宽条件或点上面的「清空条件」；条件太严时也会把缺数据的票（如银行缺毛利率）一起筛掉。</p>
       </template>
       <template v-else>
         <p>这个时机下没有股票。</p>

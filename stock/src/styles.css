@@ -2396,3 +2396,40 @@ kbd {
 .fund-badge.f-D { border-color: #c0504d; color: #8e2f2c; background: #fbeeee; }
 .fund-table td { vertical-align: top; }
 .fund-table small { font-size: 11.5px; }
+
+/* ---------- 选股页：条件筛选（前端即时筛） ---------- */
+.quick-filters {
+  margin: 10px 0 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-lg);
+  background: var(--sheet);
+}
+.qf-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+.qf-head .muted { font-size: 12px; }
+.qf-panel { margin-top: 10px; }
+.qf-panel .thresholds { margin-bottom: 10px; }
+.qf-panel select {
+  width: 100%;
+  height: 34px;
+  padding: 0 8px;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-sm);
+  background: var(--card);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+}
+.qf-panel select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.qf-toggles {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 4px 0 8px;
+}

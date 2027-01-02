@@ -9,7 +9,7 @@ import StockDetail from './components/StockDetail.vue'
 import PaperView from './components/PaperView.vue'
 import SystemView from './components/SystemView.vue'
 import CloakView from './components/CloakView.vue'
-import { state, ui, loadMarket, loadScreen, loadWatch, loadReviews, toast, searchStocks, openDetail, closeDetail, paperView, pollPaperLive, autoPaperTick, initPersistence, syncState } from './store.js'
+import { state, ui, loadMarket, loadScreen, loadRecommend, loadWatch, loadReviews, toast, searchStocks, openDetail, closeDetail, paperView, pollPaperLive, autoPaperTick, initPersistence, syncState } from './store.js'
 import { isMarketOpen } from './lib/market.js'
 
 const tabs = computed(() => [
@@ -95,6 +95,7 @@ onMounted(async () => {
   // 先把 PostgreSQL 里的账本拉下来（账本只在 PG 里，浏览器不存副本；连不上/超时就报错，不落本地）
   await initPersistence()
   loadScreen().finally(() => autoPaperTick())
+  loadRecommend() // 选股页默认「综合推荐」（A 股 + ETF 合并）
   if (state.watchlist.length) loadWatch()
   loadReviews()
   pollPaperLive()

@@ -47,6 +47,7 @@ stock/
 │   ├── indicators.js         # sma/ema/macd/rsi/kdj/boll/atr + analyzeTechnicals（信号、参考位、biasScore）
 │   ├── review.js             # evaluatePrediction / summarizeReviews / suggestAdjustments / buildEquityCurve
 │   ├── persist.js            # 账本归一（预测、策略版本历史、自选、模拟账户）+ snapshotState + emptyState + takeLegacyState（旧 localStorage 一次性迁移后删除）+ 导出/导入
+│   ├── filters.js            # 选股页「条件筛选」（前端即时筛，不改策略）：QUICK_FILTERS（毛利率/现金流÷EPS/营收增速/净利增速/60日涨幅/成交额/1手成本）+ QUICK_TOGGLES（过费用门槛/只看上升趋势）+ 行业；passQuickFilters / filterRows / industriesOf
 │   ├── chart.js              # K 线 SVG 几何（蜡烛、均线路径、成交量、网格、坐标）
 │   ├── market.js             # 市场宽度（涨跌家数 / 大涨大跌 / 成交额 / 中位涨幅）+ isMarketOpen / afterTradingOpen / marketSession（市况状态：盘前/集合竞价/上午交易中/午间休市/下午交易中/收盘集合竞价/已收盘/周末休市，未接节假日日历；顶部指数条 + 模拟账户标出）
 │   ├── format.js             # 数字/金额/百分比/时间格式化、round、toNum（null → 缺失）、pnlTone（红涨绿跌）
@@ -149,6 +150,8 @@ stock/
   - APK：`android/`（Java，零第三方依赖，minSdk 26 / targetSdk 36，包名 `top.yaowoo.stock`，应用名「**赚点钱**」(2027-01-04 用户定名，先提过「股神」，最后用「赚点钱」；别再改回「工作台」)）；**界面是全原生像素风视图**（`MainActivity` + `Ui` 调色板/像素面板 + `PriceLadderView` 像素价位标尺 + `AlertItem`；**不用 WebView、没有 assets/ui**）；常驻提醒靠 `AlertsService`（前台服务，`foregroundServiceType="dataSync"`）；构建 `node android/build-apk.mjs` → `apk/stock-watch.apk`（gitignored）；服务端 `GET /apk/stock-watch.apk` 直发 APK（不是 `/api/*`，要在「非 /api 交给下一个中间件」之前处理）；
   - **APK 界面走设计令牌**（和网页版同一套：冷白纸 `#f3f4f1` / 白卡 / 墨 `#131a22` / 墨蓝 `#1d4e89` / 红涨 `#c2352c` / 绿跌 `#0b7a55`），签名细节 = 卡片里的**价位标尺**（止损 · 现价 · 目标 1/2 同一根轴 + 买入区浅蓝带）；不用 emoji / 渐变 / 玻璃拟态，`prefers-reduced-motion` 兜底；四态齐全（列表 / 空 / 错误+重试 / 盯盘中·已停止）；
   - 测试守着：`tests/alerts.test.mjs`（纯函数 + `/api/alerts` + `/apk/stock-watch.apk` 路由）。
+- **综合推荐（A 股 + ETF 合并；2027-01-04 用户：「我不仅仅买股票，ETF 也要给我推荐，综合推荐进来」）**：`GET /api/recommend` = A 股（`screenRows` + `annotateTech` + `sortByRecommendation`，策略来自查询串/账本）+ ETF 池（`loadEtfRanked()`：东财 ETF 板块按成交额前 40 → 技术面 → 推荐优先级，`score:null`）→ `plan.js` 的 `mergeRecommendations(stocks, etfs, {limit})` **先按时机桶、同一桶里 A 股（评分降序）与 ETF（成交额降序）交替排**（两类都能进前排）；每行带 `kind: 'A股' | 'ETF' / recommendRank / recommendBucket / stancePriority`，响应带 `counts { stock, etf, merged } / etfDegraded / etfError`；**ETF 池挂了只回 A 股 + etfError，不整页报错**。选股页三个 tab：**综合推荐（默认）/ A 股（因子选股）/ ETF（技术面买卖点）**；`store.js` 的 `recommendState` + `loadRecommend()`（`App.vue` onMounted、`saveStrategy`、切换 tab 都会拉）；综合推荐里每行按自身 `kind` 选 `StockRow` 的 mode（ETF 行不显示因子评分/基本面）。`/api/alerts` 也把 ETF 候选（`loadEtfRanked(20)`）并进提醒 → **手机 APK 的「今日操作指引」/ 通知里 ETF 也会出现**（`item.asset: 'ETF'`、`why` 带 `· ETF`，`counts.etf`、`universe: {stock, etf}`）；费用门槛/买不起 1 手不提醒对 ETF 同样生效（ETF 手续费沿用同一费率含印花税，偏保守——真实 ETF 卖出免印花税）。模拟账户自动买卖仍只用 A 股（`/api/screen`）。测试：`tests/recommend.test.mjs`。
+- **选股页「条件筛选」口径只在 `src/lib/filters.js`**（2027-01-04 用户：「选股那里多加下有意义的条件筛选」）：**前端即时筛**（只筛当前列表，不改策略 / 不保存策略版本 / 不刷服务器），**默认全关**（0 / '' / false，0 = 不限），关掉恢复原样；条件必须「有意义」并写清理由（质量：毛利率 ≥、现金流 ÷ EPS ≥；成长：营收 / 净利增速 ≥；纪律：60 日涨幅 ≤；流动性：成交额 ≥ 亿；小资金：1 手（100 股 + 买入费 = `lotCost`）≤ 元；`过费用门槛`：1 手到目标 1 扣往返手续费净赚 ≥ 本金 `MIN_NET_PROFIT_PCT`%（复用 `tradeEconomics` + `target1Of`，和模拟账户/手机提醒同一道门槛）；`只看上升趋势`；行业下拉）；**缺数据的会被筛掉**且原因写实际值（毛利率对银行等金融本来就缺→会被筛掉，文案要提醒）；改「永久门槛」仍走 `THRESHOLDS` + 策略版本（在复盘校准 → 策略校准），别把即时筛选和策略门槛混成一套。测试：`tests/filters.test.mjs`。
 - **回测不许有未来函数**：信号日 i 只用 `bars[0..i]`，成交一律在 i 之后（buy_now 次日开盘；限价/突破在 `pendingDays` 内按盘中 high/low 判触发）；同日既破止损又到目标 → 保守按止损；回测结果要明确写「历史表现不代表未来」。
 - **失败案例库**（`lessons.js`）：`collectFailures` 汇总三本账亏损样本 → `summarizeFailures` 归因 → `deriveLessons` 出教训；样本 < 3 只提示、不下结论；教训是规则化文案，不自动改参数。
 - **文献/教材依据要可查**：论文必须 DOI（Crossref 核对过）、教材 `publisher` + 作者书名、规则给官网 URL；`tests/screen.test.mjs` 守着「≥36 条、论文≥20、教材≥14、教材必须有出版社、每个因子引用可解析」。
@@ -168,7 +171,7 @@ stock/
 cd stock
 npm install
 npm run dev       # :5191  开发（Vite dev + /api/* 中间件；首次拉全市场约 2–4 秒，之后走内存/磁盘缓存；:5190 留给本机常驻生产服务，别撞端口）
-npm test          # node --test tests/*.test.mjs（318 条；除 pg-state 的真实 PG 落库用例——连不上本机 PG 自动 skip——外全离线，不访问网络）
+npm test          # node --test tests/*.test.mjs（334 条；除 pg-state 的真实 PG 落库用例——连不上本机 PG 自动 skip——外全离线，不访问网络）
 npm run build     # → dist/（gitignored）
 npm run preview   # :5190  预览产物（同样挂 /api/*）
 npm start         # :5190  生产：单进程托管 dist/ + /api/*（server/index.mjs，PORT 可改）

@@ -148,6 +148,31 @@ export function recommendBucket(row) {
 }
 
 /** 按推荐优先级排序（返回新数组）：时机分档 → 评分降序 → 市值降序 */
+/** 综合推荐排序（2027-01-04 用户：「我不仅仅买股票，ETF 也要给我推荐，综合推荐进来」）：
+ *  先按时机分档（回踩到位 > 等回踩 > 震荡超跌 > 等突破 > 观望），同一档内 A 股与 ETF 交替出现
+ *  （A 股按评分降序、ETF 按成交额降序，各自保持原顺序）→ 两类都能进推荐前排，不会一边把另一边全挤掉。 */
+export function mergeRecommendations(stocks = [], etfs = [], { limit = 30 } = {}) {
+  const buckets = new Map()
+  const put = (row, side) => {
+    const b = recommendBucket(row)
+    if (!buckets.has(b)) buckets.set(b, { stock: [], etf: [] })
+    buckets.get(b)[side].push(row)
+  }
+  for (const r of Array.isArray(stocks) ? stocks : []) put(r, 'stock')
+  for (const r of Array.isArray(etfs) ? etfs : []) put(r, 'etf')
+  const out = []
+  for (const b of [...buckets.keys()].sort((x, y) => x - y)) {
+    const { stock, etf } = buckets.get(b)
+    let i = 0
+    let j = 0
+    while (i < stock.length || j < etf.length) {
+      if (i < stock.length) out.push(stock[i++])
+      if (j < etf.length) out.push(etf[j++])
+    }
+  }
+  return out.slice(0, Math.max(1, limit))
+}
+
 export function sortByRecommendation(rows = []) {
   return [...(Array.isArray(rows) ? rows : [])].sort((a, b) => {
     const ba = recommendBucket(a)

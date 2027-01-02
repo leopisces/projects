@@ -84,7 +84,8 @@ export function buyAlertFor(row, { capital = 0, now = Date.now() } = {}) {
   const date = todayStr(now)
   // 买不起 1 手的（1 手成本 > 账本本金）不提醒去买 —— 与 planSimOrders「买不起 1 手就跳过」同口径
   const affordable = !(Number(capital) > 0) || estCost <= Number(capital) + 1e-6
-  const why = `${stanceLabel(stance)}${row?.score?.total ? ` · 评分 ${round2(row.score.total)}` : ''}${row?.industry ? ` · ${row.industry}` : ''}`
+  const isEtf = String(row?.kind || '') === 'ETF'
+  const why = `${stanceLabel(stance)}${row?.score?.total ? ` · 评分 ${round2(row.score.total)}` : ''}${row?.industry ? ` · ${row.industry}` : isEtf ? ' · ETF' : ''}`
 
   const parts = [
     where,
@@ -122,6 +123,7 @@ export function buyAlertFor(row, { capital = 0, now = Date.now() } = {}) {
     stance,
     stanceLabel: stanceLabel(stance),
     score: row?.score?.total ?? null,
+    asset: isEtf ? 'ETF' : 'A股',
     title: `买入点：${row?.name || row?.code || symbol} ${row?.code || codeOf(symbol)}`,
     body: parts.join(' · '),
     action: `买入 ${qty} 股（约 ${estCost} 元）`,

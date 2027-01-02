@@ -37,7 +37,7 @@ import { fetchTencentKline, fetchTencentQuote, fetchTencentQuotes } from './tenc
 import { seedEtfList } from './fallback.mjs'
 import { mergeRows, screenRows, strategyFromQuery, scoreRow } from '../src/lib/screen.js'
 import { analyzeTechnicals } from '../src/lib/indicators.js'
-import { buildTradePlan, sortByRecommendation, recommendBucket, STANCE_PRIORITY } from '../src/lib/plan.js'
+import { buildTradePlan, sortByRecommendation, recommendBucket, mergeRecommendations, STANCE_PRIORITY } from '../src/lib/plan.js'
 import { runBacktest, summarizeBacktest, benchmarkReturn, backtestVerdict } from '../src/lib/backtest.js'
 import { computeBreadth, isMarketOpen, marketSession } from '../src/lib/market.js'
 import { isSymbol, normalizeSymbol, codeOf, isSgeSymbol, isEmSymbol, kindOfSymbol } from '../src/lib/codes.js'
@@ -393,6 +393,32 @@ export function createStockApi({ loaders = {}, now = () => Date.now(), ttl = {},
   const marketTtl = (ms, scale = 6) => (isMarketOpen(now()) ? ms : Math.max(ms, ms * scale))
 
   /** 行情快照是否已陈旧：上游刷新失败退回旧缓存（stale）或快照超过 15 分钟（例如收盘后仍拿不到新快照） */
+  /**
+   * ETF 池（按成交额取前 40 → 技术面 / 买卖点 → 推荐优先级排序）：/api/etf 与 /api/recommend、/api/alerts 共用
+   * 返回 { rows, total, degraded }；拿不到就抛（调用方决定降级）
+   */
+  async function loadEtfRanked(limit = 40) {
+    const pool = await cached('etfList', 30 * 60_000, () => L.etfList(), { disk: 'etf-list.json', diskTtlMs: 12 * 3600_000 })
+    const list = (Array.isArray(pool) ? pool : []).filter((r) => r && Number(r.price) > 0)
+    if (!list.length) throw new Error('ETF 池为空')
+    const degraded = list.length <= 50
+    const top = [...list].sort((a, b) => (Number(b.amount) || 0) - (Number(a.amount) || 0)).slice(0, 40)
+    await annotateTech(top)
+    for (const r of top) {
+      if (r.chg60 == null && r.tech?.chg60 != null) r.chg60 = r.tech.chg60 // 内置池没有 f24，用日 K 算的 60 日涨幅补
+    }
+    const ranked = sortByRecommendation(top).slice(0, limit)
+    const rows = ranked.map((r, i) => ({
+      ...r,
+      score: null, // ETF 没有财报与因子评分，按「时机分档 → 成交额」排
+      recommendRank: i + 1,
+      recommendBucket: recommendBucket(r),
+      stancePriority: r.tech?.plan?.stance ? STANCE_PRIORITY[r.tech.plan.stance] ?? 9 : 9,
+      kind: 'ETF',
+    }))
+    return { rows, total: list.length, degraded }
+  }
+
   function snapshotIsStale(merged) {
     if (!merged) return false
     if (merged.snapshotStale) return true
@@ -630,6 +656,50 @@ export function createStockApi({ loaders = {}, now = () => Date.now(), ttl = {},
         })
       }
 
+      // 综合推荐（2027-01-04 用户：「我不仅仅买股票，ETF 也要给我推荐，综合推荐进来」）
+      // A 股候选（因子打分） + ETF 池（技术面买卖点）→ 按推荐优先级合并：先看时机桶，同一桶 A 股（评分）与 ETF（成交额）交替排
+      if (pathname === '/api/recommend') {
+        const strategy = strategyFromQuery(url.searchParams)
+        const limit = Math.round(clamp(Number(url.searchParams.get('limit') ?? 30), 1, 80))
+        const stockLimit = Math.round(clamp(Number(url.searchParams.get('stocks') ?? 40), 1, 200))
+        const merged = await loadMerged()
+        const { rows: scored } = screenRows(merged.rows, strategy, { limit: Math.max(stockLimit, 60), now: now() })
+        await annotateTech(scored)
+        const rankedStocks = sortByRecommendation(scored).slice(0, stockLimit)
+        const stale = snapshotIsStale(merged)
+        const priceRefreshed = stale ? await refreshPricesWithLive(rankedStocks) : false
+        let etfRes = { rows: [], total: 0, degraded: false, error: '' }
+        try {
+          etfRes = await loadEtfRanked(20)
+        } catch (e) {
+          etfRes = { rows: [], total: 0, degraded: false, error: String(e?.message || e || 'ETF 池获取失败') }
+        }
+        const stocks = rankedStocks.map((r) => ({ ...r, kind: r.kind || 'A股' }))
+        const mergedRows = mergeRecommendations(stocks, etfRes.rows, { limit })
+        const rows = mergedRows.map((r, i) => ({
+          ...r,
+          recommendRank: i + 1,
+          recommendBucket: recommendBucket(r),
+          stancePriority: r.tech?.plan?.stance ? STANCE_PRIORITY[r.tech.plan.stance] ?? 9 : 9,
+          kind: String(r.kind || '').includes('ETF') ? 'ETF' : 'A股',
+        }))
+        return send(200, {
+          ok: true,
+          total: merged.rows.length,
+          matched: scored.length,
+          rows,
+          counts: { stock: stocks.length, etf: etfRes.rows.length, merged: rows.length },
+          etfDegraded: !!etfRes.degraded,
+          etfError: etfRes.error || '',
+          degraded: !!merged.degraded,
+          stale,
+          snapshotAt: merged.snapshotAt || 0,
+          priceRefreshed,
+          strategyVersion: strategy.version,
+          updatedAt: now(),
+        })
+      }
+
       // 买卖点提醒（手机 APK 轮询 / 页面「今日操作指引」）：写成能照着做的指引
       // 只用账本里的策略（PG）+ 实时价 + 模拟账户持仓，口径与模拟盘完全一致（费用门槛 / checkAutoSell 同一套）
       if (pathname === '/api/alerts') {
@@ -651,6 +721,14 @@ export function createStockApi({ loaders = {}, now = () => Date.now(), ttl = {},
         // 快照陈旧 → 展示价用实时行情刷成最新（否则“到位了没到位”判不准）
         const stale = snapshotIsStale(merged)
         const priceRefreshed = stale ? await refreshPricesWithLive(ranked) : false
+        // ETF 也进「今日操作指引」（用户 2027-01-04：不只买股票，ETF 也要推荐）
+        let etfRows = []
+        try {
+          etfRows = (await loadEtfRanked(20)).rows
+        } catch {
+          etfRows = []
+        }
+        const alertRows = [...ranked.map((r) => ({ ...r, kind: 'A股' })), ...etfRows]
 
         const trades = Array.isArray(doc?.paperTrades) ? doc.paperTrades : []
         const orders = Array.isArray(doc?.paperOrders) ? doc.paperOrders : []
@@ -674,7 +752,7 @@ export function createStockApi({ loaders = {}, now = () => Date.now(), ttl = {},
             }
           }
         }
-        const items = collectAlerts({ rows: ranked, holdings, quotes, orders, capital, now: now() })
+        const items = collectAlerts({ rows: alertRows, holdings, quotes, orders, capital, now: now() })
         const session = marketSession(now())
         return send(200, {
           ok: true,
@@ -682,7 +760,13 @@ export function createStockApi({ loaders = {}, now = () => Date.now(), ttl = {},
           marketOpen: isMarketOpen(now()),
           session: session.label,
           canOrder: !!session.canOrder,
-          counts: { total: items.length, buy: items.filter((x) => x.type === 'buy').length, sell: items.filter((x) => x.type === 'sell').length },
+          counts: {
+            total: items.length,
+            buy: items.filter((x) => x.type === 'buy').length,
+            sell: items.filter((x) => x.type === 'sell').length,
+            etf: items.filter((x) => x.asset === 'ETF').length,
+          },
+          universe: { stock: ranked.length, etf: etfRows.length },
           holdings: holdings.map((h) => ({ symbol: h.symbol, name: h.name, shares: h.shares, avgCost: h.avgCost, price: Number(quotes?.[h.symbol]?.price) || null })),
           capital,
           items,
@@ -817,31 +901,18 @@ export function createStockApi({ loaders = {}, now = () => Date.now(), ttl = {},
       if (pathname === '/api/etf') {
         // ETF 池：东财 ETF 板块按成交额降序取前 40 只，补技术面 / 买卖点，再按推荐优先级排序（时机 → 成交额）
         const limit = Math.round(clamp(Number(url.searchParams.get('limit') ?? 30), 1, 60))
-        const pool = await cached('etfList', 30 * 60_000, () => L.etfList(), { disk: 'etf-list.json', diskTtlMs: 12 * 3600_000 })
-        const list = (Array.isArray(pool) ? pool : []).filter((r) => r && Number(r.price) > 0)
-        if (!list.length) return send(502, { ok: false, error: 'ETF 池获取失败（东财 ETF 接口与新浪备用行情都不可用）' })
-        // 东财全量 ETF 板块有几百只；走到内置观察池（28 只）说明东财接口被限流了 → 标 degraded
-        const degraded = list.length <= 50
-        const top = [...list].sort((a, b) => (Number(b.amount) || 0) - (Number(a.amount) || 0)).slice(0, 40)
-        await annotateTech(top)
-        for (const r of top) {
-          if (r.chg60 == null && r.tech?.chg60 != null) r.chg60 = r.tech.chg60 // 内置池没有 f24，用日 K 算的 60 日涨幅补
+        let res = null
+        try {
+          res = await loadEtfRanked(limit)
+        } catch {
+          return send(502, { ok: false, error: 'ETF 池获取失败（东财 ETF 接口与新浪备用行情都不可用）' })
         }
-        const ranked = sortByRecommendation(top).slice(0, limit)
-        const rows = ranked.map((r, i) => ({
-          ...r,
-          score: null, // ETF 没有财报与因子评分，按「时机分档 → 成交额」排
-          recommendRank: i + 1,
-          recommendBucket: recommendBucket(r),
-          stancePriority: r.tech?.plan?.stance ? STANCE_PRIORITY[r.tech.plan.stance] ?? 9 : 9,
-          kind: 'ETF',
-        }))
         return send(200, {
           ok: true,
-          total: list.length,
-          rows,
-          degraded,
-          source: degraded ? 'seed+sina' : 'eastmoney',
+          total: res.total,
+          rows: res.rows,
+          degraded: res.degraded,
+          source: res.degraded ? 'seed+sina' : 'eastmoney',
           sort: 'recommendation-priority',
           updatedAt: now(),
         })
