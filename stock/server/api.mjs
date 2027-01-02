@@ -39,11 +39,16 @@ import { mergeRows, screenRows, strategyFromQuery, scoreRow } from '../src/lib/s
 import { analyzeTechnicals } from '../src/lib/indicators.js'
 import { buildTradePlan, sortByRecommendation, recommendBucket, STANCE_PRIORITY } from '../src/lib/plan.js'
 import { runBacktest, summarizeBacktest, benchmarkReturn, backtestVerdict } from '../src/lib/backtest.js'
-import { computeBreadth, isMarketOpen } from '../src/lib/market.js'
+import { computeBreadth, isMarketOpen, marketSession } from '../src/lib/market.js'
 import { isSymbol, normalizeSymbol, codeOf, isSgeSymbol, isEmSymbol, kindOfSymbol } from '../src/lib/codes.js'
 import { clamp, round2 } from '../src/lib/format.js'
 import { normalizeState } from '../src/lib/persist.js'
+import { buildPaperBook } from '../src/lib/paper.js'
+import { collectAlerts } from '../src/lib/alerts.js'
 import { createPgStateStore } from './pg.mjs'
+
+// 手机端 APK（构建产物，gitignored：stock/apk/stock-watch.apk）→ GET /apk/stock-watch.apk 直接下载
+const APK_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'apk', 'stock-watch.apk')
 
 // 账本请求体上限：账本 JSON（预测台账 + 委托 + 成交 + 快照 + 策略历史）现在几十 KB，留足到 2MB
 const STATE_BODY_LIMIT = 2 * 1024 * 1024
@@ -482,6 +487,30 @@ export function createStockApi({ loaders = {}, now = () => Date.now(), ttl = {},
       return next ? next() : undefined
     }
     const pathname = url.pathname
+
+    // 手机端 APK 下载（不是 /api/*，所以要在「非 /api 交给下一个中间件」之前处理）
+    if (pathname === '/apk' || pathname === '/apk/stock-watch.apk') {
+      let stat = null
+      try {
+        stat = fs.statSync(APK_FILE)
+      } catch {
+        stat = null
+      }
+      if (!stat || !stat.isFile()) {
+        res.statusCode = 404
+        res.setHeader('Content-Type', 'application/json; charset=utf-8')
+        res.end(JSON.stringify({ ok: false, error: 'APK 还没构建：在 stock 目录执行 node scripts/build-apk.mjs' }))
+        return undefined
+      }
+      res.statusCode = 200
+      res.setHeader('Content-Type', 'application/vnd.android.package-archive')
+      res.setHeader('Content-Length', String(stat.size))
+      res.setHeader('Content-Disposition', 'attachment; filename="stock-watch.apk"')
+      res.setHeader('Cache-Control', 'no-store')
+      if (String(req.method || 'GET').toUpperCase() === 'HEAD') return res.end()
+      return fs.createReadStream(APK_FILE).pipe(res)
+    }
+
     if (!pathname.startsWith('/api/')) return next ? next() : undefined
 
     const send = (status, body) => {
@@ -596,6 +625,68 @@ export function createStockApi({ loaders = {}, now = () => Date.now(), ttl = {},
           degraded: !!merged.degraded,
           stale,
           snapshotAt: merged.snapshotAt || 0,
+          priceRefreshed,
+          updatedAt: now(),
+        })
+      }
+
+      // 买卖点提醒（手机 APK 轮询 / 页面「今日操作指引」）：写成能照着做的指引
+      // 只用账本里的策略（PG）+ 实时价 + 模拟账户持仓，口径与模拟盘完全一致（费用门槛 / checkAutoSell 同一套）
+      if (pathname === '/api/alerts') {
+        const store = await getStateStore()
+        let doc = null
+        if (store) {
+          try {
+            doc = (await store.load())?.doc || null
+          } catch {
+            doc = null
+          }
+        }
+        const strategy = doc?.strategy || strategyFromQuery(url.searchParams)
+        const limit = Math.round(clamp(Number(url.searchParams.get('limit') ?? 60), 1, 200))
+        const merged = await loadMerged()
+        const { rows: scored } = screenRows(merged.rows, strategy, { limit: Math.max(limit, 60), now: now() })
+        await annotateTech(scored)
+        const ranked = sortByRecommendation(scored).slice(0, limit)
+        // 快照陈旧 → 展示价用实时行情刷成最新（否则“到位了没到位”判不准）
+        const stale = snapshotIsStale(merged)
+        const priceRefreshed = stale ? await refreshPricesWithLive(ranked) : false
+
+        const trades = Array.isArray(doc?.paperTrades) ? doc.paperTrades : []
+        const orders = Array.isArray(doc?.paperOrders) ? doc.paperOrders : []
+        const book = buildPaperBook(trades)
+        const holdings = book.positions.filter((p) => p.shares > 0).map((p) => ({ symbol: p.symbol, name: p.name, shares: p.shares, avgCost: p.avgCost }))
+        const capital = Number(doc?.paperSim?.capitalTotal) || 0
+        // 持仓用实时批量行情（腾讯→新浪），拿不到就用快照价兜底
+        let quotes = {}
+        if (holdings.length) {
+          const syms = holdings.map((h) => h.symbol)
+          try {
+            const live = await cached(`live:${[...syms].sort().join(',')}`, 2_000, () => L.liveQuotes(syms))
+            quotes = live || {}
+          } catch {
+            quotes = {}
+          }
+          for (const h of holdings) {
+            if (!(Number(quotes?.[h.symbol]?.price) > 0)) {
+              const r = merged.bySymbol.get(h.symbol)
+              if (r && Number(r.price) > 0) quotes[h.symbol] = { symbol: h.symbol, name: r.name, price: Number(r.price), changePct: r.changePct ?? null }
+            }
+          }
+        }
+        const items = collectAlerts({ rows: ranked, holdings, quotes, orders, capital, now: now() })
+        const session = marketSession(now())
+        return send(200, {
+          ok: true,
+          at: now(),
+          marketOpen: isMarketOpen(now()),
+          session: session.label,
+          canOrder: !!session.canOrder,
+          counts: { total: items.length, buy: items.filter((x) => x.type === 'buy').length, sell: items.filter((x) => x.type === 'sell').length },
+          holdings: holdings.map((h) => ({ symbol: h.symbol, name: h.name, shares: h.shares, avgCost: h.avgCost, price: Number(quotes?.[h.symbol]?.price) || null })),
+          capital,
+          items,
+          stale,
           priceRefreshed,
           updatedAt: now(),
         })

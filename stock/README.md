@@ -116,9 +116,20 @@ stock/
 │   ├── components/         # ScreenView / StockRow / StockDetail / KlineChart / CurveChart /
 │   │                       # PredictionView / ReviewView / StrategyPanel / MarketStrip / WatchView
 │   ├── App.vue / main.js / styles.css
-├── tests/                  # node:test 308 条（含 fees / deploy / pg-state 真实 PG 用例；结果可复现，大部分离线）
+├── android/                # 手机端 APK（原生壳 + 内置界面 + 常驻盯盘服务 + 通知；node androiduild-apk.mjs 构建）
+├── tests/                  # node:test 318 条（含 alerts / fees / deploy / pg-state 真实 PG 用例；结果可复现，大部分离线）
 └── vite.config.js          # base './'；把 /api/* 挂到 dev 与 preview
 ```
+
+## 手机端 APK（到了买卖点发通知）
+
+装到手机上，**价格到了买卖点就响铃提醒**，通知内容是一句能照着做的话：买/卖方向 · 多少股 · 大概多少钱 · 止损 · 目标 · 最多亏多少 · 依据。
+
+- 下载安装：手机浏览器打开 **`http://stock.yaowoo.top/apk/stock-watch.apk`**（或把 `stock/apk/stock-watch.apk` 传到手机），应用名「工作台」，Android 8.0+，约 30 KB。
+- 打开 App → 右上角胶囊点一下变「盯盘中」（允许通知权限）→ 之后锁屏也会提醒（前台常驻服务，状态栏有一条「工作台 · 盯盘中」）。
+- 设置里可改服务器地址（默认 `http://stock.yaowoo.top`）和轮询间隔（默认 60 秒）；同一信号同一天只响一次。
+- 提醒口径和模拟账户同一套：买入 = 买卖点到位 + 费用门槛过；卖出 = 止损 / 目标 1（过费用门槛）/ 目标 2。数据来自 `GET /api/alerts`（服务器按你库里的策略 + 持仓算）。
+- 重新构建：`node androiduild-apk.mjs`（细节见 `android/README.md`；界面在 `android/assets/ui/`，与网页版同一套设计令牌）。
 
 ## 本地部署（Windows + frp）
 

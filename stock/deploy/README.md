@@ -67,6 +67,17 @@ powershell -ExecutionPolicy Bypass -File deploy\deploy.ps1     # 4) 构建 + 启
 
 卸载自启：`powershell -ExecutionPolicy Bypass -File deploy\install-autostart.ps1 -Uninstall`
 
+## 手机端 APK
+
+```powershell
+cd D:\Deployed\stock
+node androiduild-apk.mjs          # → apk\stock-watch.apk（打印 aapt2 / apksigner 校验结果）
+```
+
+- 下载地址（服务在跑就有）：`http://stock.yaowoo.top/apk/stock-watch.apk`（路由在 `server/api.mjs`，直接发 `stockpk\stock-watch.apk`；没构建时返回 404 JSON）。
+- 构建依赖：JDK 17+、Android SDK（platform 36 + build-tools）、Gradle 8.13+、AGP 8.13.0；首次构建会在 `~/.stock-apk/keystore.jks` 生成签名密钥（**同一个密钥才能覆盖安装**）。
+- 说明 / 提醒口径 / 界面：`stock/android/README.md`。
+
 ## 验证
 
 ```powershell

@@ -5,6 +5,14 @@ node_modules/
 dist/
 .vite/
 
+# ---- 手机端 APK（构建产物 + Gradle 临时文件；源码 android/ 入库，产物不入库）----
+apk/
+android/build/
+android/.gradle/
+android/local.properties
+*.keystore
+*.jks
+
 # ---- 服务端磁盘缓存（东方财富数据快照，可重新拉取）----
 .cache/
 

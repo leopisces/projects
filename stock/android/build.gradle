@@ -1,0 +1,54 @@
+plugins {
+    id 'com.android.application' version '8.13.0'
+}
+
+// 工作台 · 买卖点提醒（手机端 APK）：原生壳（WebView + 前台常驻盯盘服务 + 通知），零第三方依赖（只用 Android 框架）
+android {
+    namespace 'top.yaowoo.stock'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'top.yaowoo.stock'
+        minSdk 26
+        targetSdk 36
+        versionCode ((project.findProperty('appVersionCode') ?: '1').toString().toInteger())
+        versionName (project.findProperty('appVersionName') ?: '1.0.0').toString()
+    }
+
+    signingConfigs {
+        release {
+            // 签名密钥不入库：脚本 build-apk.mjs 会在 ~/.stock-apk/keystore.jks 自动生成
+            def ks = System.getenv('STOCK_APK_KEYSTORE') ?: new File(System.getProperty('user.home'), '.stock-apk/keystore.jks')
+            storeFile file(ks)
+            storePassword System.getenv('STOCK_APK_KEYSTORE_PASS') ?: 'stockwatch'
+            keyAlias 'stockwatch'
+            keyPassword System.getenv('STOCK_APK_KEYSTORE_PASS') ?: 'stockwatch'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    sourceSets {
+        main {
+            manifest.srcFile 'AndroidManifest.xml'
+            java.srcDirs = ['src']
+            res.srcDirs = ['res']
+            assets.srcDirs = ['assets']
+        }
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+}
