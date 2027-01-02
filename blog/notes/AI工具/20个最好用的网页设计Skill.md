@@ -73,3 +73,4 @@ order: 1
 
 - 本机已装的同类技能：`frontend-design`（Anthropic 官方）、`ui-ux-pro-max`、`web-craft-pro`（滚动 / 液态玻璃）。
 - 2026-12-25 已按这篇文章做了本机技能 `frontend-page-design`（四阶段流水线 + `slop_scan.py` 静态扫描器，25 条规则）。
+- 2027-01-02 又整理了一个速查版技能 `ai-frontend-design`（`~/.pi/agent/skills/ai-frontend-design/`）：五步流程 + 方向卡/令牌模板 + 去 AI 味 16 条 + 截图验法 + 交付汇报格式，并带 `references/20-skills.md`（20 个技能全表 + 本机已装标注）。

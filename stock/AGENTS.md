@@ -16,7 +16,7 @@
 账本（策略 / 预测台账 / 自选 / 模拟账户）存 **本机 PostgreSQL**（`127.0.0.1:5434`，单独的库 `stock`，表 `stock_state` / `stock_state_history`，2026-01-02 起）；
 **账本只存 PostgreSQL、浏览器不留副本**（用户 2027-01-02：「把需要存储的都给搞下，数据不要放在前端或者本地存储」）——
 前端不用 localStorage / sessionStorage / IndexedDB；旧版本存过的 `localStorage['stock.v1']` 只在首次接上线时读一次搬进库并立刻删掉。
-**手机端 APK（2027-01-04 用户：「做个手机端 apk 到了买卖点给我发通知」+「可以用来指导我实际操作」+「界面要好看美观大方高级、简约而不简单」）**：`android/` 里是原生壳（WebView 载入 `assets/ui/` + 前台常驻服务轮询 `/api/alerts` + 高优先级通知），构建 `node android/build-apk.mjs` → `apk/stock-watch.apk`，手机下载 `http://stock.yaowoo.top/apk/stock-watch.apk`。
+**手机端 APK（2027-01-04 用户：「做个手机端 apk 到了买卖点给我发通知」+「可以用来指导我实际操作」+「界面要好看美观大方高级、简约而不简单」）**：`android/` 里是**全原生像素风界面**（纯 Android 视图，不用 WebView —— 2027-01-04 用户「界面弄个原生的免得不够丝滑」+「界面弄个像素风」；图标换成像素铜钱「图标换好看点」）+ 前台常驻服务轮询 `/api/alerts` + 高优先级通知；构建 `node android/build-apk.mjs` → `apk/stock-watch.apk`，手机下载 `http://stock.yaowoo.top/apk/stock-watch.apk`。
 
 ## STRUCTURE
 ```text
@@ -33,8 +33,8 @@ stock/
 │   │                         #   createPgStateStore()、SCHEMA_SQL、pgConfig()、loadEnvFile()；连接参数读 stock/.env（gitignored，模板 .env.example）
 │   └── index.mjs             # 生产入口（npm start）：单进程托管 dist/ + /api/*；未知 /api/* → 404 JSON，其余回落 index.html
 ├── android/                  # 手机端 APK（原生壳 + 内置界面 + 常驻盯盘服务 + 通知）：
-│                             #   build-apk.mjs（构建脚本）、MainActivity/WebBridge/AlertsService/Api/Notifier/Prefs/BootReceiver.java
-│                             #   assets/ui/（index.html / app.css / app.js，preview.js 仅电脑预览）、res/（应用名「工作台」+ 三横线图标）
+│                             #   build-apk.mjs（构建脚本）、MainActivity（原生像素风界面）/Ui（令牌+像素面板/按钮）/PriceLadderView（像素价位标尺）/AlertItem（模型）
+│                             #   AlertsService（前台常驻盯盘）/Api/Notifier/Prefs/BootReceiver.java、res/（应用名「赚点钱」+ 深墨蓝渐变底 + 金色上升箭头图标 + 通知小图标 ic_stat + 页内小图标 ic_glyph）
 │                             #   README.md（装到手机 / 提醒口径 / 界面 / 重新构建 / 限制）
 ├── deploy/                   # 部署文件 + 记录（本项目统一放这里）：
 │                             #   deploy.ps1（一键部署：pull → install → build → 重启 → 健康检查 → 追加 DEPLOYMENTS.md）
@@ -146,7 +146,7 @@ stock/
   - 口径与模拟账户同源：买入用 `plan.stance`（`buy_now` 现价在买入区 / `wait_pullback`·`left_watch` 现价 ≤ 买入区上沿 / `breakout_watch` 现价 ≥ 突破触发价 / `avoid` 不提醒）+ **费用门槛**（`tradeEconomics`，目标 1 扣往返费用净赚 < 本金 `MIN_NET_PROFIT_PCT`% 的不提醒去买）+ **买不起 1 手的不提醒**（1 手含费成本 > 账本本金 → `affordable:false`，`collectAlerts` 过滤掉；没本金信息时不判定）；卖出直接用 `checkAutoSell`；**不许在 APK 或 alerts.js 里另写一套买卖规则**；
   - `/api/alerts` 用**账本里的策略**（PG，`doc.strategy`）而不是默认策略；持仓/资金来自账本（`buildPaperBook` / `paperSim.capitalTotal`）；持仓价用 `L.liveQuotes`（拿不到用快照价）；PG 连不上也要照常回（只是没有持仓部分）；
   - 每条 item 的 `id` 含日期（`buy:<symbol>:<date>:<stance>` / `sell:<symbol>:<date>:<kind>`）→ 手机端 `Prefs` 记已通知 id，**同一天同一信号只响一次**；
-  - APK：`android/`（Java，零第三方依赖，minSdk 26 / targetSdk 36，包名 `top.yaowoo.stock`，应用名「**赚点钱**」(2027-01-04 用户定名，先提过「股神」，最后用「赚点钱」；别再改回「工作台」)）；界面在 `assets/ui/`（WebView 壳 + `AndroidBridge` 桥）；常驻提醒靠 `AlertsService`（前台服务，`foregroundServiceType="dataSync"`）；构建 `node androiduild-apk.mjs` → `apk/stock-watch.apk`（gitignored）；服务端 `GET /apk/stock-watch.apk` 直发 APK（不是 `/api/*`，要在「非 /api 交给下一个中间件」之前处理）；
+  - APK：`android/`（Java，零第三方依赖，minSdk 26 / targetSdk 36，包名 `top.yaowoo.stock`，应用名「**赚点钱**」(2027-01-04 用户定名，先提过「股神」，最后用「赚点钱」；别再改回「工作台」)）；**界面是全原生像素风视图**（`MainActivity` + `Ui` 调色板/像素面板 + `PriceLadderView` 像素价位标尺 + `AlertItem`；**不用 WebView、没有 assets/ui**）；常驻提醒靠 `AlertsService`（前台服务，`foregroundServiceType="dataSync"`）；构建 `node android/build-apk.mjs` → `apk/stock-watch.apk`（gitignored）；服务端 `GET /apk/stock-watch.apk` 直发 APK（不是 `/api/*`，要在「非 /api 交给下一个中间件」之前处理）；
   - **APK 界面走设计令牌**（和网页版同一套：冷白纸 `#f3f4f1` / 白卡 / 墨 `#131a22` / 墨蓝 `#1d4e89` / 红涨 `#c2352c` / 绿跌 `#0b7a55`），签名细节 = 卡片里的**价位标尺**（止损 · 现价 · 目标 1/2 同一根轴 + 买入区浅蓝带）；不用 emoji / 渐变 / 玻璃拟态，`prefers-reduced-motion` 兜底；四态齐全（列表 / 空 / 错误+重试 / 盯盘中·已停止）；
   - 测试守着：`tests/alerts.test.mjs`（纯函数 + `/api/alerts` + `/apk/stock-watch.apk` 路由）。
 - **回测不许有未来函数**：信号日 i 只用 `bars[0..i]`，成交一律在 i 之后（buy_now 次日开盘；限价/突破在 `pendingDays` 内按盘中 high/low 判触发）；同日既破止损又到目标 → 保守按止损；回测结果要明确写「历史表现不代表未来」。
@@ -172,7 +172,7 @@ npm test          # node --test tests/*.test.mjs（318 条；除 pg-state 的真
 npm run build     # → dist/（gitignored）
 npm run preview   # :5190  预览产物（同样挂 /api/*）
 npm start         # :5190  生产：单进程托管 dist/ + /api/*（server/index.mjs，PORT 可改）
-node androiduild-apk.mjs   # 构建手机端 APK → apk/stock-watch.apk（手机下载 http://stock.yaowoo.top/apk/stock-watch.apk）
+node android/build-apk.mjs   # 构建手机端 APK → apk/stock-watch.apk（手机下载 http://stock.yaowoo.top/apk/stock-watch.apk）
 ```
 
 本地部署（本机 `D:\Deployed\stock` → `:5190`；frp 子域名 `stock` → `http://stock.yaowoo.top`）：

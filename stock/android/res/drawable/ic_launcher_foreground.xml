@@ -3,20 +3,15 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- 三条横线的文档图标（三条横线的文档图标；不用红绿 K 线） -->
+    <!-- 三根 K 线柱（淡白，垫在折线后面） -->
+    <path android:fillColor="#29FFFFFF" android:pathData="M30,62h8v16h-8zM44,54h8v24h-8zM58,44h8v34h-8z" />
+    <!-- 金色上升折线 -->
     <path
-        android:strokeColor="#e9eef4"
-        android:strokeWidth="5.2"
+        android:pathData="M30,74 L45,60 L55,67 L70,44"
+        android:strokeColor="#F4C14E"
+        android:strokeWidth="7"
         android:strokeLineCap="round"
-        android:pathData="M36,40 L72,40" />
-    <path
-        android:strokeColor="#e9eef4"
-        android:strokeWidth="5.2"
-        android:strokeLineCap="round"
-        android:pathData="M36,54 L63,54" />
-    <path
-        android:strokeColor="#e9eef4"
-        android:strokeWidth="5.2"
-        android:strokeLineCap="round"
-        android:pathData="M36,68 L67,68" />
+        android:strokeLineJoin="round" />
+    <!-- 箭头（指向右上，沿最后一段方向） -->
+    <path android:fillColor="#FFD86E" android:pathData="M77.65,32.27 L78.09,48.08 L63.01,38.24 Z" />
 </vector>

@@ -6,11 +6,8 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
-import android.graphics.Bitmap;
-import android.graphics.Canvas;
-import android.graphics.Color;
-import android.graphics.Paint;
-import android.graphics.drawable.Icon;
+import android.Manifest;
+import android.content.pm.PackageManager;
 import android.os.Build;
 
 /** 通知：常驻的「盯盘中」低优先级 + 买卖点提醒高优先级（响铃/振动），点开回到 App */
@@ -41,9 +38,19 @@ final class Notifier {
         nm.createNotificationChannel(alerts);
     }
 
-    private static Icon icon(Context c) {
-        // 用系统自带小图标（存在）；再保底画一个：三条横线的文档 → 取不到就返回 null
-        return Icon.createWithResource(c, android.R.drawable.ic_menu_view);
+    /** 通知权限有没有给（Android 13+ 是运行时权限；再检查通知总开关） */
+    static boolean notifyAllowed(Context c) {
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                if (c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return false;
+            }
+            NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return false;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !nm.areNotificationsEnabled()) return false;
+            return true;
+        } catch (Throwable t) {
+            return true;
+        }
     }
 
     private static PendingIntent tap(Context c) {
@@ -57,7 +64,7 @@ final class Notifier {
     static Notification ongoing(Context c, String text) {
         ensureChannels(c);
         Notification.Builder b = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ? new Notification.Builder(c, CH_ONGOING) : new Notification.Builder(c);
-        b.setSmallIcon(android.R.drawable.ic_menu_view)
+        b.setSmallIcon(R.drawable.ic_stat)
                 .setContentTitle("赚点钱 · 盯盘中")
                 .setContentText(text == null ? "" : text)
                 .setOngoing(true)
@@ -69,7 +76,7 @@ final class Notifier {
     static Notification alert(Context c, String title, String body) {
         ensureChannels(c);
         Notification.Builder b = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ? new Notification.Builder(c, CH_ALERTS) : new Notification.Builder(c);
-        b.setSmallIcon(android.R.drawable.ic_menu_view)
+        b.setSmallIcon(R.drawable.ic_stat)
                 .setContentTitle(title == null ? "赚点钱 · 买卖点" : title)
                 .setContentText(body == null ? "" : body)
                 .setStyle(new Notification.BigTextStyle().bigText(body == null ? "" : body))

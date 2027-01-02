@@ -1,0 +1,15 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="28dp"
+    android:height="28dp"
+    android:viewportWidth="28"
+    android:viewportHeight="28">
+    <!-- 页内小图标（跟桌面图标同一套：淡 K 线柱 + 金色上升折线 + 箭头） -->
+    <path android:fillColor="#29FFFFFF" android:pathData="M5,16h3v7h-3zM10.5,13.5h3v9.5h-3zM16,10h3v13h-3z" />
+    <path
+        android:pathData="M5,20 L10,15.5 L13,17.5 L18.5,11"
+        android:strokeColor="#F4C14E"
+        android:strokeWidth="2.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path android:fillColor="#FFD86E" android:pathData="M20.6,8.6 L20.9,13.2 L17.4,10.5 Z" />
+</vector>

@@ -33,14 +33,18 @@
 - **买不起 1 手的不提醒**：1 手（100 股 + 费用）超过你账本里的总资金时不下提醒（比如本金 2000 元时，94 元的美的 1 手要 9417 元 → 不提醒）。想多收到提醒，把模拟账户总资金调大一点（或追加资金）。
 - 数据来源：`/api/alerts`（选股候选带技术面 + 持仓实时行情），快照旧时用实时行情刷新价格再判断。
 
-## 界面
+## 界面（全原生 + 像素风，不用 WebView）
 
-四个状态都做了：有提醒的卡片列表 / 没有到点提醒（空状态） / 连不上服务器（错误 + 重试）/ 盯盘中 vs 已停止。
-每张卡片中间有一条**价位标尺**：把「止损（绿）· 现价（黑三角）· 目标 1 / 目标 2（红）」画在同一根轴上，买入区是一段浅蓝色带——一眼看出现在在哪儿、离止损和目标各多远。
-界面与网页版共用设计令牌（冷白纸 `#f3f4f1`、白卡、墨色 `#131a22`、墨蓝 `#1d4e89`、红涨 `#c2352c`、绿跌 `#0b7a55`），等宽数字、`prefers-reduced-motion` 兜底。
+2027-01-04 用户：「界面弄个原生的免得不够丝滑」+「界面弄个像素风看看」→ 界面从 WebView 换成**纯 Android 视图**（`MainActivity` 里搭 ScrollView + LinearLayout + 自定义 `PriceLadderView`），滚动/点击都是原生手感。
 
-界面文件在 `assets/ui/`（`index.html` / `app.css` / `app.js`；`preview.js` 只在电脑浏览器预览时加载，真机不加载）。
-电脑上预览界面：在 `assets/ui/` 起个静态服务，浏览器打开 `index.html`（`?demo=empty|error|watching|settings` 看各状态）。
+- **像素风限色**（`Ui.java` 令牌）：深墨底 `#12161F`、像素面板 `#1B2130`、2dp 硬边框 `#2B3446`、米白字 `#E8E6DF`、次字 `#98A1B6`、**铜钱金** `#F2C14E`（动作行/盯盘胶囊/主按钮）、红 `#E2554A`（涨 / 买入）、绿 `#4BB07A`（跌 / 卖出 / 止损）
+- **硬边方块**：所有面板/按钮用自绘 `Ui.PixelFrame`——四角各削一格（2dp 切角）+ 2dp 描边 + 右下 3dp **硬阴影**（不模糊）；按下时向右下压 2dp、阴影收掉（方块感按压反馈）
+- **字体**：等宽（`Typeface.MONOSPACE`）+ `tnum` 等宽数字；大号现价 30sp，标题 21sp
+- **签名细节 = 像素价位标尺**（`PriceLadderView`）：止损（绿柱）· 现价（三层方块堆的像素三角 + 价格）· 目标 1 / 目标 2（红柱）画在同一根轴上，买入区是一段蓝色错位像素带
+- **卡片**：方向标签（买入红 / 止损·减半止盈·清仓绿）→ 名称 + 代码 → 大号现价 + 涨跌 → 金色动作行（「买入 100 股（约 579.01 元）」）→ 价位标尺 → 四列数值（止损/目标1/目标2/最多亏 或 成本/止损/目标1/预计盈亏）→ 依据 + 时间
+- **图标**（2027-01-04 改版：用户「这个图标太难看了」，像素铜钱换掉）：深墨蓝渐变底（`ic_launcher_background`，左上柔光）+ 三根淡白 K 线柱 + **金色上升折线 + 箭头**（`ic_launcher_foreground`），自适应图标 + Android 13+ 单色图层；通知栏小图标 `ic_stat`（白色上升折线+箭头）；页内小图标 `ic_glyph`（同款）
+- **状态**：列表 / 空状态（没有到点的买卖点）/ 错误 + 重试按钮 / 盯盘中·已停止胶囊（盯盘中方块点呼吸闪烁、金色描边）/ 设置面板（服务器地址、间隔、保存设置、发一条测试通知、通知权限提示）/ 休市 tape / 页脚戳`
+- 深色主题：状态栏/导航栏都是深墨底（`edge-to-edge` 由 `onApplyWindowInsetsListener` 处理状态栏/挖孔/导航栏内边距）
 
 ## 重新构建
 
@@ -70,15 +74,16 @@ stock/android/
 ├── build.gradle / settings.gradle / gradle.properties
 ├── AndroidManifest.xml          # 权限、MainActivity、AlertsService（前台服务）、BootReceiver
 ├── src/top/yaowoo/stock/
-│   ├── MainActivity.java        # WebView 壳（载入 assets/ui）+ 通知权限申请
-│   ├── WebBridge.java           # JS 桥：getConfig / saveConfig / startWatch / stopWatch / refresh / testNotify
+│   ├── MainActivity.java        # 原生像素风界面（搭视图 + 交互 + 拉数据渲染）
+│   ├── Ui.java                  # 像素风令牌（调色板）+ PixelFrame（削角硬边 + 硬阴影 + 按压反馈）+ 文本工具
+│   ├── PriceLadderView.java     # 像素价位标尺（自绘 Canvas）
+│   ├── AlertItem.java           # /api/alerts 一条提醒的模型
 │   ├── AlertsService.java       # 前台常驻服务：每 N 秒拉 /api/alerts，新提醒发通知（按天去重）
 │   ├── Api.java                 # HttpURLConnection GET /api/alerts（8 秒超时）
-│   ├── Notifier.java            # 通知渠道（watch 低优先级常驻 / alerts 高优先级响铃）+ 点开回 App
+│   ├── Notifier.java            # 通知渠道（watch 低优先级常驻 / alerts 高优先级响铃）+ 点开回 App + 权限检查
 │   ├── Prefs.java               # SharedPreferences：服务器地址、间隔、是否盯盘中、已通知 id
 │   └── BootReceiver.java        # 开机后如果上次开着 → 自动拉起常驻服务
-├── assets/ui/                   # 界面（HTML/CSS/JS，设计令牌同网页版；preview.js 仅电脑预览用）
-└── res/                         # 应用名「赚点钱」、主题（冷白纸）、图标（三横线文档）
+└── res/                         # 应用名「赚点钱」、上升箭头图标（渐变底/前景/单色）、通知小图标 ic_stat、页内 ic_glyph、深色主题
 ```
 
 ## 限制 / 注意

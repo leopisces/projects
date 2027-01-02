@@ -116,7 +116,7 @@ stock/
 │   ├── components/         # ScreenView / StockRow / StockDetail / KlineChart / CurveChart /
 │   │                       # PredictionView / ReviewView / StrategyPanel / MarketStrip / WatchView
 │   ├── App.vue / main.js / styles.css
-├── android/                # 手机端 APK（原生壳 + 内置界面 + 常驻盯盘服务 + 通知；node androiduild-apk.mjs 构建）
+├── android/                # 手机端 APK（原生壳 + 内置界面 + 常驻盯盘服务 + 通知；node android/build-apk.mjs 构建）
 ├── tests/                  # node:test 318 条（含 alerts / fees / deploy / pg-state 真实 PG 用例；结果可复现，大部分离线）
 └── vite.config.js          # base './'；把 /api/* 挂到 dev 与 preview
 ```
@@ -129,7 +129,8 @@ stock/
 - 打开 App → 右上角胶囊点一下变「盯盘中」（允许通知权限）→ 之后锁屏也会提醒（前台常驻服务，状态栏有一条「赚点钱 · 盯盘中」）。
 - 设置里可改服务器地址（默认 `http://stock.yaowoo.top`）和轮询间隔（默认 60 秒）；同一信号同一天只响一次。
 - 提醒口径和模拟账户同一套：买入 = 买卖点到位 + 费用门槛过；卖出 = 止损 / 目标 1（过费用门槛）/ 目标 2。数据来自 `GET /api/alerts`（服务器按你库里的策略 + 持仓算）。
-- 重新构建：`node androiduild-apk.mjs`（细节见 `android/README.md`；界面在 `android/assets/ui/`，与网页版同一套设计令牌）。
+- 界面：**全原生像素风**（深墨底 + 硬边像素面板 + 铜钱金动作行 + 红涨绿跌 + 像素价位标尺；不用 WebView，滚动/点击都是原生手感）；桌面图标是**深墨蓝渐变底 + 金色上升箭头**（+ 淡 K 线柱）。
+- 重新构建：`node android/build-apk.mjs`（细节见 `android/README.md`）。
 
 ## 本地部署（Windows + frp）
 
