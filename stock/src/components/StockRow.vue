@@ -31,58 +31,61 @@ const forecast = computed(() => forecastTrend({ row: props.row, tech: props.row.
 const buyValue = computed(() => judgeBuyValue({ forecast: forecast.value, plan: plan.value, price: props.row.price }))
 const signedPct = (v) => (v == null || !Number.isFinite(Number(v)) ? '—' : (Number(v) > 0 ? '+' : '') + Number(v).toFixed(2)) // 不带 %：模板里自己写
 const valueTone = (v) => (v === 'worth' ? 'bull' : v === 'avoid' ? 'bear' : 'flat')
+// 因子指纹：5 根小柱（质量 / 成长 / 估值 / 分红 / 趋势，来自 score.parts）
+const FINGER = [
+  { key: 'quality', label: '质量' },
+  { key: 'growth', label: '成长' },
+  { key: 'value', label: '估值' },
+  { key: 'dividend', label: '分红' },
+  { key: 'trend', label: '趋势' },
+]
 </script>
 
 <template>
-  <li class="stock-row">
-    <div class="row-top" role="button" tabindex="0" @click="emit('select', row)" @keydown.enter="emit('select', row)">
-      <span class="rank num">{{ rank || '·' }}</span>
-      <span class="cell-name">
-        <strong>{{ row.name }}</strong>
-        <small class="num">{{ row.code }}<template v-if="row.industry"> · {{ row.industry }}</template><template v-else-if="mode === 'etf'"> · ETF</template></small>
-      </span>
-      <span class="cell-price">
-        <b class="num">{{ fmtNumber(row.price, 2) }}</b>
-        <small class="num" :class="pnlTone(row.changePct)">{{ fmtPct(row.changePct) }}</small>
-      </span>
-      <span class="cell-score" v-if="showScore && mode !== 'etf'">
-        <template v-if="score">
-          <b class="num">{{ score.total.toFixed(1) }}</b>
-          <span class="bar" aria-hidden="true"><i :style="{ width: Math.max(0, Math.min(100, score.total)) + '%' }" /></span>
-        </template>
-        <span v-else class="num muted">—</span>
-      </span>
-      <span class="cell-facts num" v-if="mode === 'etf'">
-        <span>成交额 <b>{{ fmtBigMoney(row.amount) }}</b></span>
-        <span>60日 <b :class="pnlTone(row.chg60)">{{ row.chg60 == null ? '—' : fmtPct(row.chg60) }}</b></span>
-        <span>时机 <b>{{ row.tech?.plan?.label || '—' }}</b></span>
-      </span>
-      <span class="cell-facts num" v-else>
-        <span class="fund-badge" :class="'f-' + fund.grade" :title="fund.summary">基本面 <b>{{ fund.grade }}</b><!-- {{ fundLabel[fund.grade] || '数据不足' }} --></span>
-        <span>ROE <b>{{ row.roe == null ? '—' : fmtNumber(row.roe, 1) + '%' }}</b></span>
-        <span>PE <b>{{ pe == null ? '—' : fmtNumber(pe, 1) }}</b></span>
-        <span>股息 <b>{{ row.divYield == null ? '—' : fmtNumber(row.divYield, 2) + '%' }}</b></span>
-        <span>市值 <b>{{ fmtBigMoney(row.marketCap) }}</b></span>
-      </span>
-    </div>
-    <div class="row-bottom">
-      <div class="row-meta">
-        <div class="row-tags">
-          <span v-for="t in strengths" :key="'s-' + t.key" class="tag up">{{ t.label }}</span>
-          <span v-for="t in risks" :key="'r-' + t.key" class="tag warn">{{ t.label }}</span>
-        </div>
-        <div class="row-plan" v-if="plan">
-          <span class="plan-chip" :class="plan.tone">{{ plan.label }}</span>
-          <span class="plan-item" v-if="buyZoneText">买入区 <b class="num">{{ buyZoneText }}</b></span>
-          <span class="plan-item" v-if="plan.stopLoss != null">止损 <b class="num">{{ f2(plan.stopLoss) }}</b></span>
-          <span class="plan-item" v-if="targetsText">目标 <b class="num">{{ targetsText }}</b></span>
-          <span class="plan-item" v-if="forecast.ok">走势 <b class="num">{{ forecast.horizonDays }}日{{ forecast.directionLabel }} {{ signedPct(forecast.expectedReturnPct) }}%（上涨概率 {{ forecast.upProb }}%）</b></span>
-          <span class="plan-item" v-if="buyValue.ok">购买价值 <b class="chip" :class="valueTone(buyValue.verdict)">{{ buyValue.verdictLabel }}</b><span class="num muted"> 期望 {{ signedPct(buyValue.evPct) }}%</span></span>
-        </div>
+  <li class="sp-row" :class="'st-' + (row.tech?.plan?.tone || 'flat')">
+    <span class="sp-rank num">{{ rank || '' }}</span>
+    <div class="sp-body" role="button" tabindex="0" @click="emit('select', row)" @keydown.enter="emit('select', row)">
+      <div class="sp-titles">
+        <b class="sp-name">{{ row.name }}</b>
+        <span class="sp-code num">{{ row.code }}</span>
+        <span class="sp-ind">{{ row.industry || (mode === 'etf' ? 'ETF' : '') }}</span>
+        <span class="sp-timing" v-if="plan" :class="plan.tone">{{ plan.label }}</span>
       </div>
-      <button v-if="showPredict" class="btn btn-ghost btn-sm" :class="{ done: predicted }" @click="emit('predict', row)">
-        {{ predicted ? '今日已记录' : '记入预测' }}
-      </button>
+      <div class="sp-data num">
+        <template v-if="mode !== 'etf'">
+          <span><i>ROE</i><b>{{ row.roe == null ? '—' : fmtNumber(row.roe, 1) + '%' }}</b></span>
+          <span><i>PE</i><b>{{ pe == null ? '—' : fmtNumber(pe, 1) }}</b></span>
+          <span><i>息</i><b>{{ row.divYield == null ? '—' : fmtNumber(row.divYield, 2) + '%' }}</b></span>
+          <span><i>市值</i><b>{{ fmtBigMoney(row.marketCap) }}</b></span>
+        </template>
+        <template v-else>
+          <span><i>成交额</i><b>{{ fmtBigMoney(row.amount) }}</b></span>
+          <span><i>60日</i><b :class="pnlTone(row.chg60)">{{ row.chg60 == null ? '—' : fmtPct(row.chg60) }}</b></span>
+        </template>
+        <span v-if="plan?.stopLoss != null"><i>止</i><b class="down">{{ f2(plan.stopLoss) }}</b></span>
+        <span v-if="plan?.targets?.[0]"><i>目</i><b class="up">{{ f2(plan.targets[0]) }}</b></span>
+      </div>
+      <div class="sp-marks">
+        <span class="sp-fingers" v-if="score?.parts" aria-hidden="true">
+          <i
+            v-for="f in FINGER"
+            :key="f.key"
+            :style="{ height: Math.max(3, Math.round(((Number(score.parts[f.key]) || 0) / 100) * 14)) + 'px' }"
+            :title="f.label + ' ' + Math.round(Number(score.parts[f.key]) || 0)"
+          ></i>
+        </span>
+        <span class="sp-prob num" v-if="forecast.ok" :title="`未来 ${forecast.horizonDays} 日上涨概率 ${forecast.upProb}%（预期 ${signedPct(forecast.expectedReturnPct)}%）`">▲ {{ forecast.upProb }}%</span>
+        <span class="sp-verdict" :class="valueTone(buyValue.verdict)" v-if="buyValue.ok" :title="buyValue.reason">{{ buyValue.verdictLabel }}</span>
+      </div>
     </div>
+    <div class="sp-quote">
+      <b class="sp-price num">{{ fmtNumber(row.price, 2) }}</b>
+      <span class="sp-chg num" :class="pnlTone(row.changePct)">{{ fmtPct(row.changePct) }}</span>
+    </div>
+    <div class="sp-score num" v-if="score">
+      <b>{{ score.total.toFixed(1) }}</b>
+      <span class="sp-scorebar" aria-hidden="true"><i :style="{ transform: 'scaleX(' + Math.max(0, Math.min(100, score.total)) / 100 + ')' }"></i></span>
+    </div>
+    <button v-if="showPredict" class="sp-btn" :class="{ done: predicted }" @click.stop="emit('predict', row)">{{ predicted ? '已记录' : '记入预测' }}</button>
   </li>
 </template>

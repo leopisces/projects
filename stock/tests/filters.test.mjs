@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import {
   QUICK_FILTERS,
   QUICK_TOGGLES,
+  QUICK_SELECTS,
   QUICK_INDUSTRY_KEY,
   defaultFilters,
   normalizeFilters,
@@ -11,6 +12,7 @@ import {
   passQuickFilters,
   filterRows,
   industriesOf,
+  rowInsight,
 } from '../src/lib/filters.js'
 
 function row(over = {}) {
@@ -177,4 +179,161 @@ test('条件定义齐全：每条都有 label / unit / hint（说明意义）', 
     assert.ok(f.key && f.label && f.unit && f.hint.length > 6, `${f.key} 缺说明`)
   }
   for (const t of QUICK_TOGGLES) assert.ok(t.key && t.label && t.hint.length > 6)
+})
+
+
+// ---------- 2027-01-04 追加：购买价值 / 走势判断 / 盈亏比 / 上涨空间 / 上涨概率 / RSI / 市值上限 ----------
+
+/** 一只「值得买入」的候选：偏多 + 上涨空间 12% + 止损 5% → 盈亏比 2.4、期望值 8.26% */
+function worthRow(over = {}) {
+  return {
+    symbol: 'sh600000',
+    code: '600000',
+    name: '甲',
+    industry: '银行',
+    price: 10,
+    score: { total: 80, strengths: [], risks: [] },
+    marketCap: 2e11,
+    tech: {
+      trend: 'up',
+      trendLabel: '上升趋势',
+      rsi: 55,
+      price: 10,
+      bias: 'bull',
+      biasScore: 50,
+      ma: { ma20: 9.8, ma60: 9.5 },
+      plan: { stance: 'buy_now', label: '回踩到位', buyZone: [9.7, 10.1], stopLoss: 9.5, targets: [11.2, 12.0], triggerPrice: null },
+    },
+    ...over,
+  }
+}
+
+test('购买价值（verdict）：值得买入 / 观察 / 不值得 —— 作为筛选条件', () => {
+  const worth = worthRow()
+  const ins = rowInsight(worth)
+  assert.equal(ins.buyValue.verdict, 'worth', '夹具本身应是「值得买入」')
+  assert.equal(passQuickFilters(worth, { verdict: 'worth' }).ok, true)
+  const w2 = passQuickFilters(worth, { verdict: 'watch' })
+  assert.equal(w2.ok, false)
+  assert.match(w2.reasons[0], /购买价值 值得买入（要的是 观察）/)
+
+  // 基础夹具（row()）：上涨空间 3.66% vs 止损 11.15% → 期望值为负 → 不值得
+  const avoid = row()
+  assert.equal(rowInsight(avoid).buyValue.verdict, 'avoid')
+  assert.equal(passQuickFilters(avoid, { verdict: 'avoid' }).ok, true)
+  assert.equal(passQuickFilters(avoid, { verdict: 'worth' }).ok, false)
+
+  // 没有价格 / 没法判断走势（forecast.ok=false）→ 购买价值「数据不足」→ 一律筛掉（连「不值得」也不算）
+  const noPrice = worthRow({ tech: null, price: 0 })
+  assert.equal(rowInsight(noPrice).forecast.ok, false)
+  const unk = passQuickFilters(noPrice, { verdict: 'worth' })
+  assert.equal(unk.ok, false)
+  assert.match(unk.reasons[0], /购买价值 数据不足/)
+  assert.equal(passQuickFilters(noPrice, { verdict: 'avoid' }).ok, false)
+})
+
+test('未来 20 日走势（direction）：偏多 / 中性 / 偏空', () => {
+  const up = worthRow()
+  assert.equal(rowInsight(up).forecast.direction, 'up')
+  assert.equal(passQuickFilters(up, { direction: 'up' }).ok, true)
+  const d = passQuickFilters(up, { direction: 'down' })
+  assert.equal(d.ok, false)
+  assert.match(d.reasons[0], /走势判断 偏多（要的是 偏空）/)
+
+  // 下降趋势的票（偏空）
+  const down = worthRow({ tech: { ...worthRow().tech, trend: 'down', trendLabel: '下降趋势', bias: 'bear', biasScore: -50, plan: { stance: 'avoid', targets: [], stopLoss: 9.5 } } })
+  assert.equal(rowInsight(down).forecast.direction, 'down')
+  assert.equal(passQuickFilters(down, { direction: 'down' }).ok, true)
+  assert.equal(passQuickFilters(down, { direction: 'up' }).ok, false)
+  // 没有走势判断（forecast.ok=false）→ 筛掉
+  const nt = passQuickFilters(worthRow({ tech: null, price: 0 }), { direction: 'up' })
+  assert.equal(nt.ok, false)
+  assert.match(nt.reasons[0], /走势判断 数据不足/)
+})
+
+test('距目标空间 / 盈亏比 / 上涨概率（用同一套 forecast + judgeBuyValue 口径）', () => {
+  const w = worthRow()
+  const ins = rowInsight(w)
+  assert.equal(ins.buyValue.upsidePct, 12)
+  assert.equal(ins.buyValue.rewardRisk, 2.4)
+  assert.equal(ins.forecast.upProb, 78)
+
+  assert.equal(passQuickFilters(w, { minUpsidePct: 10 }).ok, true)
+  const u = passQuickFilters(w, { minUpsidePct: 15 })
+  assert.equal(u.ok, false)
+  assert.match(u.reasons[0], /距目标空间 12% < 15%/)
+  // 没有目标位时改用「预期价」算空间（forecast.expectedPrice，仍能算时要按它算出来的值过滤 —— 与界面展示一致）
+  const noTarget = worthRow({ tech: { ...worthRow().tech, plan: { stance: 'buy_now', stopLoss: 9.5, targets: [] } } })
+  const ntUp = rowInsight(noTarget).buyValue.upsidePct
+  assert.equal(passQuickFilters(noTarget, { minUpsidePct: Math.max(0.1, ntUp - 1) }).ok, true)
+  assert.equal(passQuickFilters(noTarget, { minUpsidePct: ntUp + 1 }).ok, false)
+  // 连价格都没有 → 缺上涨空间
+  assert.match(passQuickFilters(worthRow({ tech: null, price: 0 }), { minUpsidePct: 5 }).reasons.join(' '), /缺上涨空间|数据不足|没有价格/)
+
+  assert.equal(passQuickFilters(w, { minRewardRisk: 2 }).ok, true)
+  const rr = passQuickFilters(w, { minRewardRisk: 3 })
+  assert.equal(rr.ok, false)
+  assert.match(rr.reasons[0], /盈亏比 2\.4 < 3/)
+  // 基础夹具：0.33（涨 3.66% vs 跌 11.15%）→ 盈亏比 ≥ 1 过不了
+  const badRr = passQuickFilters(row(), { minRewardRisk: 1 })
+  assert.equal(badRr.ok, false)
+  assert.match(badRr.reasons[0], /盈亏比 0\.33 < 1/)
+
+  assert.equal(passQuickFilters(w, { minUpProb: 70 }).ok, true)
+  const p = passQuickFilters(w, { minUpProb: 85 })
+  assert.equal(p.ok, false)
+  assert.match(p.reasons[0], /上涨概率 78% < 85%/)
+})
+
+test('RSI 上限（低吸位）+ 市值上限（中小盘）', () => {
+  const w = worthRow()
+  assert.equal(passQuickFilters(w, { maxRsi: 60 }).ok, true)
+  const rsi = passQuickFilters(w, { maxRsi: 40 })
+  assert.equal(rsi.ok, false)
+  assert.match(rsi.reasons[0], /RSI 55 > 40/)
+  // 基础夹具 rsi 52
+  assert.equal(passQuickFilters(row({ tech: { ...row().tech, rsi: 28 } }), { maxRsi: 35 }).ok, true)
+  // 缺 RSI → 筛掉
+  assert.match(passQuickFilters(row({ tech: { ...row().tech, rsi: null } }), { maxRsi: 50 }).reasons[0], /缺 RSI/)
+
+  // 市值上限：worthRow marketCap 2e11 = 2000 亿
+  assert.equal(passQuickFilters(w, { maxMarketCapYi: 3000 }).ok, true)
+  const cap = passQuickFilters(w, { maxMarketCapYi: 500 })
+  assert.equal(cap.ok, false)
+  assert.match(cap.reasons[0], /市值 2000 亿 > 500 亿/)
+  assert.equal(passQuickFilters(row({ marketCap: null }), { maxMarketCapYi: 500 }).ok, false)
+})
+
+test('选项型条件也参与归一并计数（QUICK_SELECTS：verdict / direction）', () => {
+  const n = normalizeFilters({ verdict: 'worth', direction: 'down' })
+  assert.equal(n.verdict, 'worth')
+  assert.equal(n.direction, 'down')
+  assert.equal(activeFilterCount(n), 2)
+  // 非法值当「全部」
+  const bad = normalizeFilters({ verdict: 'bullish', direction: 'sideways' })
+  assert.equal(bad.verdict, '')
+  assert.equal(bad.direction, '')
+  assert.equal(activeFilterCount(bad), 0)
+  // 默认全关
+  const d = defaultFilters()
+  for (const x of QUICK_SELECTS) {
+    assert.equal(d[x.key], '')
+    assert.ok(x.label && x.hint && x.options.length >= 3, `${x.key} 定义不全`)
+  }
+  // 新的数值条件也都要有 label / unit / hint
+  for (const k of ['maxMarketCapYi', 'minUpsidePct', 'minRewardRisk', 'minUpProb', 'maxRsi']) {
+    const def = QUICK_FILTERS.find((x) => x.key === k)
+    assert.ok(def && def.hint.length > 6, `${k} 缺定义`)
+  }
+})
+
+test('传 calibration 时走势判断跟策略校准一致（和页面展示同一套）', () => {
+  const w = worthRow()
+  const withCal = passQuickFilters(w, { minUpProb: 70 }, { calibration: { biasPct: 15, rangeScale: 1.5 } })
+  const base = passQuickFilters(w, { minUpProb: 70 })
+  assert.equal(base.ok, true)
+  // biasPct +15% 会把预期收益/概率改高 → 仍然通过（不断言方向，只断言不崩且与 rowInsight 一致）
+  const ins = rowInsight(w, { biasPct: 15, rangeScale: 1.5 })
+  assert.equal(passQuickFilters(w, { direction: ins.forecast.direction }, { calibration: { biasPct: 15, rangeScale: 1.5 } }).ok, true)
+  assert.ok(withCal.ok === true || withCal.reasons.length > 0)
 })
