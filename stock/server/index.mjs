@@ -9,6 +9,7 @@ import http from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createStockApi } from './api.mjs'
+import { createAuth, isPublicApi } from './auth.mjs'
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const DEFAULT_DIST_DIR = path.join(projectRoot, 'dist')
@@ -80,15 +81,22 @@ export function serveStatic(req, res, distDir = DEFAULT_DIST_DIR) {
  * 请求入口：先给 /api/* 数据接口（createStockApi 中间件），不是 API 才落到 dist/ 静态文件。
  * 未知 /api/* 返回 404 JSON（不能掉回 index.html，否则前端拿到 HTML 解析失败）。
  */
-export function createHandler({ api = createStockApi(), distDir = DEFAULT_DIST_DIR } = {}) {
+export function createHandler({ api = createStockApi(), distDir = DEFAULT_DIST_DIR, auth = createAuth() } = {}) {
   return (req, res) => {
+    let pathname = '/'
+    try {
+      pathname = new URL(req.url || '/', 'http://localhost').pathname
+    } catch {
+      pathname = '/'
+    }
+    // 登录鉴权：公开的只有 /api/login /api/logout /api/session /api/alerts；其余 /api/* 必须带有效会话
+    if (auth) {
+      if (pathname === '/api/login') return auth.handleLogin(req, res)
+      if (pathname === '/api/logout') return auth.handleLogout(req, res)
+      if (pathname === '/api/session') return auth.handleSession(req, res)
+      if (pathname.startsWith('/api/') && !isPublicApi(pathname) && !auth.isAuthed(req)) return auth.reject(res)
+    }
     api(req, res, () => {
-      let pathname = '/'
-      try {
-        pathname = new URL(req.url || '/', 'http://localhost').pathname
-      } catch {
-        pathname = '/'
-      }
       if (pathname.startsWith('/api/')) return writeJson(res, 404, { ok: false, error: `未知接口：${pathname}` })
       return serveStatic(req, res, distDir)
     })

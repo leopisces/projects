@@ -24,9 +24,9 @@ frp 子域名 `stock` → `http://stock.yaowoo.top`。
    ```sql
    CREATE DATABASE stock OWNER "fortoo-ee" ENCODING 'UTF8' TEMPLATE template0;
    ```
-   表（13 张按业务实体分的表：`stock_strategy` / `stock_strategy_current` / `stock_predictions` / `stock_watchlist` /
-   `stock_paper_sim` / `stock_paper_trades` / `stock_paper_orders` / `stock_paper_snapshots` / `stock_paper_capital_log` /
-   `stock_auto_evolve` / `stock_evolve_runs` / `stock_ledger_meta` / `stock_ledger_history`）由 `server/pg.mjs` 首次连库时自动幂等创建。
+   表（13 张按业务实体分的表：`strategy` / `strategy_now` / `forecasts` / `watchlist` /
+   `paper_cfg` / `trades` / `orders` / `snapshots` / `capital_log` /
+   `evolve_cfg` / `evolve_runs` / `meta` / `history`）由 `server/pg.mjs` 首次连库时自动幂等创建。
    连接参数写 `stock\.env`（已 gitignore，不入库；提交用 `.env.example` 模板）：
    ```
    STOCK_PGHOST=127.0.0.1
@@ -101,17 +101,17 @@ cd D:\Deployed\stock
 powershell -ExecutionPolicy Bypass -File deploy\deploy.ps1 -SkipPull
 ```
 
-账本数据（PostgreSQL 库 `stock`，13 张按实体分的表）每次保存都会把上一版整本账写进 `stock_ledger_history`（保留最近 50 版）：
+账本数据（PostgreSQL 库 `stock`，13 张按实体分的表）每次保存都会把上一版整本账写进 `history`（保留最近 50 版）：
 
 ```sql
 -- 看历史留档（每次保存的上一版整本账，doc 里是完整 JSON）
 SELECT rev, saved_at, jsonb_array_length(doc->'predictions') AS predictions, jsonb_array_length(doc->'watchlist') AS watchlist
-  FROM stock_ledger_history ORDER BY rev DESC LIMIT 5;
+  FROM history ORDER BY rev DESC LIMIT 5;
 -- 把某一版整本账导出来看（或拿去页面上「复盘校准 → 导入 JSON」旧账就回来了）
-SELECT doc FROM stock_ledger_history WHERE rev = <要回到的 rev>;
+SELECT doc FROM history WHERE rev = <要回到的 rev>;
 ```
-> 单表改坏了就直接改对应表（表结构/列名看 `server/pg.mjs` 的 `SCHEMA_SQL`：预测 `stock_predictions`、自选 `stock_watchlist`、成交 `stock_paper_trades`、委托 `stock_paper_orders`、快照 `stock_paper_snapshots`、入金 `stock_paper_capital_log`、策略 `stock_strategy` / `stock_strategy_current`、模拟账户设置 `stock_paper_sim`、自进化 `stock_auto_evolve` / `stock_evolve_runs`）；
-> 整本账要回去 → 取 `stock_ledger_history.doc` 在页面「复盘校准 → 导入 JSON」导进去即可。
+> 单表改坏了就直接改对应表（表结构/列名看 `server/pg.mjs` 的 `SCHEMA_SQL`：预测 `forecasts`、自选 `watchlist`、成交 `trades`、委托 `orders`、快照 `snapshots`、入金 `capital_log`、策略 `strategy` / `strategy_now`、模拟账户设置 `paper_cfg`、自进化 `evolve_cfg` / `evolve_runs`）；
+> 整本账要回去 → 取 `history.doc` 在页面「复盘校准 → 导入 JSON」导进去即可。
 >
 > **浏览器不存任何账本副本**（不用 localStorage / IndexedDB），所以数据备份 = PG 库备份（`pg_dump -h 127.0.0.1 -p 5434 -U fortoo-ee -d stock > stock-backup.sql`）或页面导出 JSON。
 > 旧版本存在 `localStorage['stock.v1']` 的账本：升级后首次打开页面会自动搬进库、并立刻删掉本地那份。

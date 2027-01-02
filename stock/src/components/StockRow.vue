@@ -1,4 +1,5 @@
 <script setup>
+import Icon from './Icon.vue'
 import { computed } from 'vue'
 import { fmtNumber, fmtPct, fmtBigMoney, pnlTone } from '../lib/format.js'
 import { analyzeFundamentals } from '../lib/screen.js'
@@ -11,9 +12,10 @@ const props = defineProps({
   predicted: { type: Boolean, default: false },
   showScore: { type: Boolean, default: true },
   showPredict: { type: Boolean, default: true },
+  watched: { type: Boolean, default: false },
   mode: { type: String, default: 'a' }, // 'a' = A 股（因子评分）；'etf' = ETF（无财报，按时机 + 成交额）
 })
-const emit = defineEmits(['select', 'predict'])
+const emit = defineEmits(['select', 'predict', 'watch'])
 
 const score = computed(() => props.row.score || null)
 const plan = computed(() => props.row.tech?.plan || null)
@@ -89,7 +91,27 @@ const FINGER = [
         <span class="sp-scorebar" aria-hidden="true"><i :style="{ transform: 'scaleX(' + Math.max(0, Math.min(100, score.total)) / 100 + ')' }"></i></span>
       </template>
     </div>
-    <button v-if="showPredict" class="sp-btn" :class="{ done: predicted }" @click.stop="emit('predict', row)">{{ predicted ? '已记录' : '记入预测' }}</button>
-    <span v-else class="sp-btn-holder" aria-hidden="true"></span>
+    <div class="sp-actions">
+      <button
+        class="sp-watch"
+        :class="{ on: watched }"
+        type="button"
+        :aria-pressed="watched"
+        :title="watched ? '已在自选，点一下移出' : '加入自选（在「06 自选」里看）'"
+        :aria-label="watched ? `移出自选：${row.name || row.code}` : `加入自选：${row.name || row.code}`"
+        @click.stop="emit('watch', row)"
+      ><Icon name="watch" :size="15" /></button>
+      <button
+        v-if="showPredict"
+        class="sp-btn"
+        :class="{ done: predicted }"
+        type="button"
+        :title="predicted ? '已记入预测' : '记入预测'"
+        :aria-label="predicted ? '已记入预测' : '记入预测'"
+        :aria-pressed="predicted"
+        @click.stop="emit('predict', row)"
+      ><Icon :name="predicted ? 'predicted' : 'predict'" :size="15" /></button>
+      <span v-else class="sp-btn-holder" aria-hidden="true"></span>
+    </div>
   </li>
 </template>

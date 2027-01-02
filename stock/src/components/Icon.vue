@@ -17,6 +17,8 @@ const ICONS = {
   plus: 'M12 5v14M5 12h14',
   warn: 'M12 4l9 16H3L12 4zM12 10v4M12 17h.01',
   back: 'M15 6l-6 6 6 6',
+  predict: 'M6 4h12v16l-6-4-6 4V4zM12 8v5M9.5 10.5h5',
+  predicted: 'M5 13l4 4L19 7',
 }
 defineProps({
   name: { type: String, required: true },

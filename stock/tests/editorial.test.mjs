@@ -92,3 +92,17 @@ test('长文案收进折叠 / i 气泡：体系要点默认收起、文献依据
   assert.match(paper, /label="模拟账户玩法"/)
   assert.equal(/<p class="view-sub">/.test(paper), false, '旧的长段落导语已替换为 sec-lede + i 气泡')
 })
+
+test('选股 / 自选行：每行有「加自选」星标（点一下加/移出），自选页不再有「管理自选」折叠块', () => {
+  const row = read('../src/components/StockRow.vue')
+  const screen = read('../src/components/ScreenView.vue')
+  const watch = read('../src/components/WatchView.vue')
+  assert.match(row, /class="sp-watch"/, 'StockRow 里要有自选星标按钮')
+  assert.match(row, /:class="\{ on: watched \}"/, '已自选要高亮')
+  assert.match(row, /emit\('watch', row\)/, '点了要抛 watch 事件')
+  assert.match(screen, /:watched="inWatchlist\(x\.row\.symbol\)"/, '选股页要传当前是否已自选')
+  assert.match(screen, /@watch="onWatch\(x\.row\)"/, '选股页要处理 watch')
+  assert.match(screen, /toggleWatch\(row\.symbol\)/, 'onWatch 要调用 toggleWatch')
+  assert.match(watch, /:watched="true"/, '自选页里星标默认亮着（点一下即移出）')
+  assert.equal(/管理自选/.test(watch), false, '自选页不再有「管理自选」折叠块（改为行内星标删除）')
+})

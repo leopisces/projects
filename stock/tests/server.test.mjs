@@ -24,7 +24,8 @@ const passthrough = (req, res, next) => next()
 
 // 起一个只监听回环临时端口的测试服务；api 中间件默认什么都不干（直接 next() 落到静态托管）
 async function withServer(opts, fn) {
-  const server = createServer({ distDir: mkDist(), api: passthrough, ...opts })
+  // 这些用例只测静态托管 / api 中间件顺序：auth: null 关掉登录鉴权（登录鉴权在 tests/auth.test.mjs / auth-db.test.mjs 里测）
+  const server = createServer({ distDir: mkDist(), api: passthrough, auth: null, ...opts })
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   const base = `http://127.0.0.1:${server.address().port}`
   try {

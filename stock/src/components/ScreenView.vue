@@ -4,7 +4,7 @@ import { computed, reactive, ref } from 'vue'
 import StockRow from './StockRow.vue'
 import TweenNum from './TweenNum.vue'
 import InfoTip from './InfoTip.vue'
-import { state, screenState, etfState, recommendState, loadScreen, loadEtf, loadRecommend, openDetail, loadPresetStrategy, saveStrategy, recordFromRow, hasPredictionToday, showToast, paperSummary } from '../store.js'
+import { state, screenState, etfState, recommendState, inWatchlist, toggleWatch, loadScreen, loadEtf, loadRecommend, openDetail, loadPresetStrategy, saveStrategy, recordFromRow, hasPredictionToday, showToast, paperSummary } from '../store.js'
 import { PRESETS, FACTORS, REFERENCES, REF_BY_ID } from '../lib/screen.js'
 import { lotCost } from '../lib/sim.js'
 import { QUICK_CHIPS, QUICK_SELECTS, QUICK_INDUSTRY_KEY, defaultFilters, activeFilterCount, passQuickFilters, industriesOf, toggleChip, chipActive } from '../lib/filters.js'
@@ -100,6 +100,10 @@ function usePreset(p) {
   saveStrategy(next, `套用模板：${p.name}`)
 }
 
+function onWatch(row) {
+  toggleWatch(row.symbol)
+}
+
 async function onPredict(row) {
   if (hasPredictionToday(row.symbol)) {
     showToast('这只股票今天已经记录过预测了', 'warn')
@@ -170,22 +174,6 @@ async function onPredict(row) {
         </button>
       </div>
 
-      <!-- 时机光谱：按只数分段的细条（点一段也筛） -->
-      <div class="sp-spectrum" v-if="stanceCounts.length && rows.length" role="group" aria-label="时机占比">
-        <div class="sp-bars">
-          <button
-            v-for="s in stanceCounts"
-            :key="'bar-' + s.stance"
-            class="sp-seg"
-            :class="['s-' + s.stance, { on: stanceFilter === s.stance, dim: stanceFilter !== 'all' && stanceFilter !== s.stance }]"
-            :style="{ flexGrow: Math.max(1, s.count) }"
-            :title="`${s.label} ${s.count} 只`"
-            :aria-label="`${s.label} ${s.count} 只`"
-            :aria-pressed="stanceFilter === s.stance"
-            @click="stanceFilter = stanceFilter === s.stance ? 'all' : s.stance"
-          ></button>
-        </div>
-      </div>
     </div>
 
     <!-- 工具条：模板 + 快捷筛选（chips）+ 行业 -->
@@ -273,8 +261,10 @@ async function onPredict(row) {
         :rank="x.rank"
         :mode="isRecommend ? (x.row.kind === 'ETF' ? 'etf' : 'a') : market"
         :predicted="hasPredictionToday(x.row.symbol)"
+        :watched="inWatchlist(x.row.symbol)"
         @select="openDetail(x.row.symbol)"
         @predict="onPredict(x.row)"
+        @watch="onWatch(x.row)"
       />
     </ul>
 

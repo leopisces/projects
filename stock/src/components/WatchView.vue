@@ -45,8 +45,10 @@ async function onPredict(row) {
         :row="row"
         :rank="i + 1"
         :predicted="hasPredictionToday(row.symbol)"
+        :watched="true"
         @select="openDetail(row.symbol)"
         @predict="onPredict"
+        @watch="toggleWatch(row.symbol)"
       />
     </ul>
 
@@ -58,14 +60,6 @@ async function onPredict(row) {
       <a class="btn btn-primary btn-sm" href="#sec-screen">去选股</a>
     </div>
 
-    <details class="ed-details" v-if="rows.length">
-      <summary>管理自选 <span class="muted num">{{ rows.length }} 只</span></summary>
-      <ul class="watch-remove">
-        <li v-for="r in rows" :key="r.symbol">
-          <span>{{ r.name || r.code }} <small class="num muted">{{ r.code }}</small></span>
-          <button class="link-btn" @click="toggleWatch(r.symbol)">移出</button>
-        </li>
-      </ul>
-    </details>
+
   </section>
 </template>

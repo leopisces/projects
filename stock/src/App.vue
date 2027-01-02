@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import MarketStrip from './components/MarketStrip.vue'
 import ScreenView from './components/ScreenView.vue'
 import PredictionView from './components/PredictionView.vue'
@@ -10,8 +10,11 @@ import PaperView from './components/PaperView.vue'
 import SystemView from './components/SystemView.vue'
 import CloakView from './components/CloakView.vue'
 import Icon from './components/Icon.vue'
+import LoginView from './components/LoginView.vue'
+import BrandMark from './components/BrandMark.vue'
 import { state, ui, loadMarket, loadScreen, loadRecommend, loadWatch, loadReviews, toast, searchStocks, openDetail, closeDetail, paperView, pollPaperLive, autoPaperTick, initPersistence, syncState } from './store.js'
 import { isMarketOpen } from './lib/market.js'
+import { auth, checkSession, logout } from './auth.js'
 
 // 分模块查看（不再用 tab 条）：左侧「栏目目录」当导航，右侧一次只渲染一个模块。
 // 地址栏 hash 记当前栏目（#sec-screen / #sec-system …），刷新 / 后退 / 手机返回键都能用。
@@ -126,10 +129,12 @@ function onKeydown(e) {
 // pollPaperLive 刷实时行情 + 自动检查挂单触发 + 自动止损/止盈；autoPaperTick 交易日 9:15 后自动按今日选股找买卖点买入
 let autoTimer = null
 let autoTick = 0
-onMounted(async () => {
-  window.addEventListener('keydown', onKeydown)
-  window.addEventListener('hashchange', onHashChange)
-  applySection(sectionFromHash())
+let appStarted = false
+
+/** 登录之后才拉数据（未登录时服务端把 /api/* 全挡在 401，拉也白拉） */
+async function startApp() {
+  if (appStarted) return
+  appStarted = true
   loadMarket()
   // 先把 PostgreSQL 里的账本拉下来（账本只在 PG 里，浏览器不存副本；连不上/超时就报错，不落本地）
   await initPersistence()
@@ -146,6 +151,32 @@ onMounted(async () => {
     pollPaperLive()
     autoPaperTick()
   }, 5000)
+}
+
+async function onLogout() {
+  await logout()
+  appStarted = false
+  if (autoTimer) {
+    clearInterval(autoTimer)
+    autoTimer = null
+  }
+  if (ui.symbol) closeDetail()
+}
+
+// 登录页那边登录成功后（auth.authed 由 false 变 true）才拉数据 —— 之前只挂在 onMounted 上，点登录按钮不会触发
+watch(
+  () => auth.authed,
+  (ok) => {
+    if (ok) startApp()
+  }
+)
+
+onMounted(async () => {
+  window.addEventListener('keydown', onKeydown)
+  window.addEventListener('hashchange', onHashChange)
+  applySection(sectionFromHash())
+  // 先问服务端有没有会话：没登录就只显示登录页
+  if (await checkSession()) await startApp()
 })
 onUnmounted(() => {
   window.removeEventListener('keydown', onKeydown)
@@ -155,17 +186,17 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="app">
+  <!-- 没登录：只渲染登录页（服务端同时把 /api/* 全挡在 401） -->
+  <LoginView v-if="auth.checked && !auth.authed" />
+  <div v-else-if="!auth.checked" class="boot" aria-hidden="true">
+    <span class="boot-mark"><BrandMark :size="40" /></span>
+    <span class="skel skel-label"></span>
+    <span class="skel skel-big"></span>
+  </div>
+  <div v-else class="app">
     <header class="masthead">
       <div class="brand">
-        <span class="logo" aria-hidden="true">
-          <svg viewBox="0 0 64 64" width="34" height="34">
-            <rect width="64" height="64" rx="14" fill="#2b3644" />
-            <g fill="none" stroke="#e9eef4" stroke-width="3.4" stroke-linecap="round">
-              <path d="M17 21h30M17 32h21M17 43h26" />
-            </g>
-          </svg>
-        </span>
+        <span class="logo" aria-hidden="true"><BrandMark :size="34" /></span>
         <div>
           <h1>工作台</h1>
           <p>研究与复盘工作台</p>
@@ -239,6 +270,7 @@ onUnmounted(() => {
       </p>
       <p class="muted">策略、预测台账、自选股、模拟账户只存在 PostgreSQL（stock 库），浏览器不留副本（不用 localStorage / IndexedDB）；「复盘校准」页可导出 JSON 备份。</p>
       <p class="muted" id="storage-note">{{ storageNote }}</p>
+      <p class="muted">已登录：<b>{{ auth.user }}</b> · <button class="link-btn" type="button" @click="onLogout">退出登录</button></p>
       <p class="muted">快捷键：<kbd>Alt</kbd>+<kbd>Q</kbd> 切换工作台视图（再按一次或 Esc 返回）。</p>
     </footer>
 

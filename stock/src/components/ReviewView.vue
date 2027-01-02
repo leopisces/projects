@@ -49,8 +49,11 @@ async function onImport(e) {
         <button class="sp-refresh" :disabled="reviews.loading" @click="loadReviews({ force: true })"><Icon name="refresh" :size="14" />{{ reviews.loading ? '回填中…' : '用最新行情回填' }}</button>
       </template>
       <template #title>
-        胜率 <b class="sec-num">{{ stats.winRate == null ? '—' : stats.winRate + '%' }}</b>，平均收益
-        <b class="sec-num" :class="pnlTone(stats.avgRet)">{{ stats.avgRet == null ? '—' : fmtPct(stats.avgRet) }}</b>
+        <template v-if="stats.closed">
+          胜率 <b class="sec-num">{{ stats.winRate == null ? '—' : stats.winRate + '%' }}</b>，平均收益
+          <b class="sec-num" :class="pnlTone(stats.avgRet)">{{ stats.avgRet == null ? '—' : fmtPct(stats.avgRet) }}</b>
+        </template>
+        <template v-else>还没有已结算样本<template v-if="stats.open">，跟踪中 {{ stats.open }} 条</template></template>
       </template>
       <p class="sec-lede">
         系统决策（预测台账）× 真实走势（日 K 线）逐条对账：胜率、平均收益、回撤、因子归因，再据此改策略并记版本。

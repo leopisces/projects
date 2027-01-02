@@ -80,10 +80,10 @@ npm start        # 生产：http://localhost:5190（dist/ + /api/*，单进程�
 ## 数据与存储
 
 - **账本（用户数据）只存在本机 PostgreSQL**：单独的库 `stock`（本机 PG 16，`127.0.0.1:5434`），**13 张按业务实体分的表**，首次连库自动建表：
-  `stock_strategy`（策略版本历史）/ `stock_strategy_current`（当前策略）/ `stock_predictions`（预测台账）/ `stock_watchlist`（自选）/
-  `stock_paper_sim`（模拟账户设置）/ `stock_paper_trades`（成交）/ `stock_paper_orders`（委托）/ `stock_paper_snapshots`（每日资产快照）/
-  `stock_paper_capital_log`（入金流水）/ `stock_auto_evolve`（自进化开关）/ `stock_evolve_runs`（自进化记录）/
-  `stock_ledger_meta`（版本号 rev）/ `stock_ledger_history`（每次保存留档上一版整本账，保留 50 版可回滚）。
+  `strategy`（策略版本历史）/ `strategy_now`（当前策略）/ `forecasts`（预测台账）/ `watchlist`（自选）/
+  `paper_cfg`（模拟账户设置）/ `trades`（成交）/ `orders`（委托）/ `snapshots`（每日资产快照）/
+  `capital_log`（入金流水）/ `evolve_cfg`（自进化开关）/ `evolve_runs`（自进化记录）/
+  `meta`（版本号 rev）/ `history`（每次保存留档上一版整本账，保留 50 版可回滚）。
   连接参数放 `stock/.env`（已 gitignore，模板 `.env.example`：`STOCK_PGHOST/PGPORT/PGUSER/PGPASSWORD/PGDATABASE`）；**口令不入库**。
 - **浏览器不保存账本副本**（不用 localStorage / sessionStorage / IndexedDB）：页面每次打开从 `/api/state` 拉，改动 500ms 防抖 `PUT /api/state`（内容没变不写），
   页脚「账本存储」显示「PostgreSQL（stock 库）· 第 N 版 · 已同步 HH:MM:SS · 浏览器不留副本」。
