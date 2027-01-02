@@ -26,16 +26,12 @@ public class WebBridge {
         try {
             o.put("serverUrl", Prefs.serverUrl(act));
             o.put("intervalSec", Prefs.intervalSec(act));
-            o.put("watching", Prefs.watching(act) && AlertsServiceIsRunning());
+            o.put("watching", Prefs.watching(act)); // 以 Prefs 为准：startWatch/stopWatch 都改它；MainActivity.onResume 会补拉服务
             o.put("canNotify", hasNotifyPermission());
             o.put("versionName", act.versionName());
         } catch (Exception ignored) {
         }
         return o.toString();
-    }
-
-    private boolean AlertsServiceIsRunning() {
-        return act.serviceRunning;
     }
 
     @JavascriptInterface
@@ -102,10 +98,10 @@ public class WebBridge {
         try {
             if (!hasNotifyPermission()) {
                 o.put("ok", false);
-                o.put("error", "没有通知权限（系统设置 → 应用 → 工作台 → 通知 里允许）");
+                o.put("error", "没有通知权限（系统设置 → 应用 → 赚点钱 → 通知 里允许）");
                 return o.toString();
             }
-            Notifier.show(act, Notifier.ID_TEST, Notifier.alert(act, "工作台 · 测试通知", "这是测试：真到了买卖点，会写成「买入 100 股（约 579.01 元）· 止损 5.10 · 目标 5.95」这样能照着做的提醒。"));
+            Notifier.show(act, Notifier.ID_TEST, Notifier.alert(act, "赚点钱 · 测试通知", "这是测试：真到了买卖点，会写成「买入 100 股（约 579.01 元）· 止损 5.10 · 目标 5.95」这样能照着做的提醒。"));
             o.put("ok", true);
         } catch (Exception e) {
             putError(o, e);

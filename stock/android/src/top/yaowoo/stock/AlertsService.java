@@ -85,7 +85,7 @@ public class AlertsService extends Service {
             String id = it.optString("id", "");
             if (id.isEmpty()) continue;
             if (notified.contains(id)) continue;
-            String title = it.optString("title", "工作台 · 买卖点");
+            String title = it.optString("title", "赚点钱 · 买卖点");
             String text = it.optString("body", "");
             int nid = 2000 + Math.abs(id.hashCode()) % 1000000;
             Notifier.show(this, nid, Notifier.alert(this, title, text));

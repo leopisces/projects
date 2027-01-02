@@ -3,7 +3,7 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- 三条横线的文档图标（和网页版「工作台」同一套低调外观；不用红绿 K 线） -->
+    <!-- 三条横线的文档图标（三条横线的文档图标；不用红绿 K 线） -->
     <path
         android:strokeColor="#e9eef4"
         android:strokeWidth="5.2"

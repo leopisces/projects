@@ -15,7 +15,7 @@ import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 
 /**
- * 工作台 · 买卖点提醒（APK 壳）：WebView 载入内置界面（assets/ui/index.html），
+ * 赚点钱 · 买卖点提醒（APK 壳）：WebView 载入内置界面（assets/ui/index.html），
  * 数据 / 通知 / 后台盯盘都走原生（AndroidBridge + AlertsService）。
  */
 public class MainActivity extends Activity {
@@ -84,7 +84,15 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        // 上次开着盯盘（或系统把服务回收了 / 刚覆盖安装）→ 进 App 就把它拉起来，保证「盯盘中」状态和实际一致
         serviceRunning = Prefs.watching(this);
+        if (serviceRunning) {
+            try {
+                AlertsService.start(this);
+            } catch (Throwable ignored) {
+                // 后台启动受限就等用户手动点一下胶囊
+            }
+        }
         refreshPage();
     }
 

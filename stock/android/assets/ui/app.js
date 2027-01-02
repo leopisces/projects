@@ -1,4 +1,4 @@
-/* 工作台 · 买卖点提醒（手机端 UI）
+/* 赚点钱 · 买卖点提醒（手机端 UI）
    数据来自 /api/alerts（原生壳通过 AndroidBridge.refresh() 同步取；浏览器预览走 window.__MOBILE_PREVIEW__ mock）
    提醒写成能照着做的一句话：买/卖方向 · 多少股 · 大概多少钱 · 止损 · 目标 · 最多亏多少 · 依据 */
 (function () {
@@ -220,7 +220,7 @@
     if (lastData.ok === false) {
       stack.innerHTML = ''
       show('empty', false); show('error', true)
-      $('errorText').textContent = '连不上工作台：' + (lastData.error || '网络错误') + '（检查服务器地址 / 手机与电脑在同一网络或在公网可达）'
+      $('errorText').textContent = '连不上服务器：' + (lastData.error || '网络错误') + '（检查服务器地址 / 手机与电脑在同一网络或在公网可达）'
       $('count').textContent = '—'
       return
     }
@@ -268,7 +268,7 @@
     if (!cfg.canNotify) {
       perm.hidden = false
       perm.className = 'hint warn'
-      perm.textContent = '通知权限没开：到系统设置 → 应用 → 工作台 → 通知 里允许，不然到点也收不到提醒。'
+      perm.textContent = '通知权限没开：到系统设置 → 应用 → 赚点钱 → 通知 里允许，不然到点也收不到提醒。'
     } else {
       perm.hidden = true
     }
@@ -323,7 +323,7 @@
   })
 
   // 原生壳回到前台时会调它（WebView 里不一定触发 visibilitychange）
-  window.__refresh = function () { syncSettingsUi(); reload() }
+  window.__refresh = function () { getConfig(); syncSettingsUi(); reload() } // 回前台：先重新读一遍配置（盯盘中状态），再刷列表
 
   // ---------- 启动 ----------
   async function boot() {

@@ -58,7 +58,7 @@ final class Notifier {
         ensureChannels(c);
         Notification.Builder b = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ? new Notification.Builder(c, CH_ONGOING) : new Notification.Builder(c);
         b.setSmallIcon(android.R.drawable.ic_menu_view)
-                .setContentTitle("工作台 · 盯盘中")
+                .setContentTitle("赚点钱 · 盯盘中")
                 .setContentText(text == null ? "" : text)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
@@ -70,7 +70,7 @@ final class Notifier {
         ensureChannels(c);
         Notification.Builder b = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ? new Notification.Builder(c, CH_ALERTS) : new Notification.Builder(c);
         b.setSmallIcon(android.R.drawable.ic_menu_view)
-                .setContentTitle(title == null ? "工作台 · 买卖点" : title)
+                .setContentTitle(title == null ? "赚点钱 · 买卖点" : title)
                 .setContentText(body == null ? "" : body)
                 .setStyle(new Notification.BigTextStyle().bigText(body == null ? "" : body))
                 .setAutoCancel(true)
